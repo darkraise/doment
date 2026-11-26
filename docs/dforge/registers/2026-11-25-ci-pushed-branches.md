@@ -5,13 +5,13 @@
 
 | # | Item | Assigned | Acceptance | State | Note |
 |---|---|---|---|---|---|
-| 1 | R8 Every pushed branch is built and tested on CI on Linux, including the NativeAOT publish. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A1-A4, A14, A20 | verify | A14 owed: the CI run of the finishing master push (row 7) |
+| 1 | R8 Every pushed branch is built and tested on CI on Linux, including the NativeAOT publish. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A1-A4, A14, A20 | done | A14 ok: push run 45875030522, both jobs success (row 7) |
 | 2 | Install the SDK from global.json (actions/setup-dotnet with global-json-file), have clang on the runner, run dotnet tool restore, then build/check.sh and build/gate.sh. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A2, A11 | done | - |
 | 3 | Check out the framework at the pin into external/darkraise-framework with a read-only credential for the private repository, with LFS downloads skipped. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A3, A9, A10, A21, A23 | done | - |
 | 4 | Build with FrameworkPinStrict=true. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A3 | done | - |
 | 5 | On the main branch and on pull requests into it, fail when the pin is not an ancestor of the framework's remote master. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A5, A6, A20 | done | - |
 | 6 | Never run on pull_request_target. | docs/dforge/plans/2026-11-25-ci-pushed-branches.md | A7, A22, A24 | done | - |
-| 7 | After the finishing merge, push doment master and verify A13, A14 and A17 | - | - | open | pushed 2026-11-26 (0517fcb..ad1799e). A13 ok: local '^A(17\|20)$' printed ok A17, ok A20. A17 ok: dispatch run 45875050920 started check and acceptance. A14 owed: push run 45875030522 check success, acceptance still running at 19:07 UTC; verify with gh api repos/darkraise/doment/actions/runs/45875030522/jobs, then set rows 7 and 1 |
+| 7 | After the finishing merge, push doment master and verify A13, A14 and A17 | - | - | done | pushed 2026-11-26 (0517fcb..ad1799e). A13 ok: local '^A(17\|20)$' printed ok A17, ok A20. A17 ok: dispatch run 45875050920 started check and acceptance. A14 ok: push run 45875030522 check success 18:34:57 UTC, acceptance success 19:27:08 UTC (2026-11-26) |
 | 8 | The CI pool probe note states facts the probe did not print without saying where they came from (docs/dforge/research/2026-11-25-ci-pool-probe.md) | - | - | done | each fact the probe step did not print now names its source; disk size corrected to GiB; wrong "same host" claims replaced |
 | 9 | Find why file disappeared from the ghr host twice on 2026-11-26 (check job of run 45735004164, attempts 1 and 2) | - | - | done | it did not disappear: the pool has two machines; attempts 1 and 2 ran on secondary-25-10-2028, which lacked file until run 45842901420 passed verify there; recorded in the probe note |
 | 10 | The probe note publishes runner host details | - | - | deferred | final review: the same host name, runner names and hook paths are in every public job log |
