@@ -1,0 +1,58 @@
+# Gates
+
+The gates every change to doment passes, in run order. dforge:running-gates reads this file at a plan's final review,
+at finishing and at a milestone close.
+
+Before the gates, a checkout (a new clone or a plan's worktree) is synced with `bash tools/framework.sh sync` and has
+`dotnet tool restore` run; gate 1 fails with DOMENT001, DOMENT003 or DOMENT032 when either is missing, each naming its
+remedy. Gate 5 takes about 28 minutes on this host and about 63 minutes on CI, so a session runs it in the background.
+
+**Applies from M7, not yet gates.** The latency measures SM1 (wired LAN), SM2 (Wi-Fi 6 LAN) and SM3 (internet, direct
+path) and the sharpness measure SM4, as section 3 of `docs/dforge/specs/2026-11-24-doment-design.md` states them, run
+on the owner's Windows machines and apply from M7; the sharpness measurement joins the measurement harness in M9. They
+have no gate number because no command can run them yet. The first epic, in M7 or later, that runs one of them end to
+end on the owner's Windows machines adds it here as a numbered gate, with the measure's thresholds as its `Green`, and
+removes it from this paragraph.
+
+## 1. Build
+Command: `bash build/check.sh build portable`
+Green: `check: 2 steps run, 0 failed`
+Applies: always
+Evidence: output
+Why: the Release build with the framework's format, analyzer and audit checks, and the portable build that keeps the
+  portable projects free of platform APIs, are what every later gate builds on.
+
+## 2. Tests
+Command: `bash build/check.sh test`
+Green: `check: 1 steps run, 0 failed`
+Applies: always
+Evidence: output
+Why: the solution's test projects, under Microsoft.Testing.Platform.
+
+## 3. NativeAOT publish
+Command: `bash build/check.sh aot`
+Green: `check: 1 steps run, 0 failed`
+Applies: always
+Evidence: output
+Why: every executable ships with NativeAOT (SM8); trim and AOT warnings fail this step and nothing else catches them.
+
+## 4. Exception register
+Command: `bash build/gate.sh`
+Green: a line `gate: <n> projects checked, <m> packages seen, 0 violations`
+Applies: always
+Evidence: output
+Why: every component that is not doment, darkraise-framework, .NET, an operating-system API or a GPU-driver interface
+  must have an entry in `docs/third-party-exceptions.md` (R4, SM8). On master the gate also fetches the framework's
+  remote to check the pin's ancestry, so a milestone close needs network access to it; a failed fetch is only a
+  warning.
+
+## 5. Build-system acceptance
+Command: `bash build/ci.sh acceptance`
+Green: a `ci: suite <path> exit=0` line for every `ci: suite <path>` line, and no `exit=` value other than 0
+Applies: changes touching any file other than these two kinds: C# source (`*.cs`) under `src/` or under `tests/`
+  outside `tests/build/`; Markdown (`*.md`) under `docs/` other than `docs/architecture.md`,
+  `docs/third-party-exceptions.md` and `docs/dforge/gates.md`
+Evidence: output
+Why: the build scripts, the build checks' own C# source under `build/`, the MSBuild targets, the framework pin, the CI
+  workflow and this manifest are tested only by these suites; the command is the one CI's acceptance job runs, so a
+  local run and CI agree. It takes about 28 minutes here and 63 on CI.
