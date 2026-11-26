@@ -108,7 +108,7 @@ check() {
 acceptance() {
   local rc=0 suite suite_rc
   for suite in tests/build/repository-build.acceptance.sh tests/build/repository-build-nativeaot.acceptance.sh \
-    tests/build/ci-pushed-branches.acceptance.sh; do
+    tests/build/ci-pushed-branches.acceptance.sh tests/build/gates-declared.acceptance.sh; do
     echo "ci: suite $suite"
     bash "$ROOT/$suite" && suite_rc=0 || suite_rc=$?
     echo "ci: suite $suite exit=$suite_rc"

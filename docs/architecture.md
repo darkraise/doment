@@ -533,8 +533,9 @@ with stand-ins (`tests/build/ci-pushed-branches.acceptance.sh`).
 - `verify` checks that the deploy key is gone, that the framework checkout is clean and holds no LFS objects, that
   the runner has the packages above, and that the workspace has at least 20 GB free; it prints every failure.
 - `check` runs `build/check.sh`, then always `build/gate.sh`, and fails when either failed.
-- `acceptance` runs `tests/build/repository-build.acceptance.sh`, `tests/build/repository-build-nativeaot.acceptance.sh`
-  and `tests/build/ci-pushed-branches.acceptance.sh`, each whatever the previous result.
+- `acceptance` runs `tests/build/repository-build.acceptance.sh`,
+  `tests/build/repository-build-nativeaot.acceptance.sh`, `tests/build/ci-pushed-branches.acceptance.sh` and
+  `tests/build/gates-declared.acceptance.sh`, each whatever the previous result.
 
 ### `DOMENT_GATE_PIN_ON_MASTER`
 
@@ -544,14 +545,26 @@ and `0` otherwise. `build/ci.sh check` passes it to the gate call alone as `DOME
 detached merge commit, which the gate's own master-or-main rule never matches. Every `tests/build` runner unsets the
 variable.
 
+## Gates
+
+`docs/dforge/gates.md` holds the gates every change passes, in run order, and
+`tests/build/gates-declared.acceptance.sh` checks the file.
+
+- Gates 1 to 4 always run: `build/check.sh build portable`, `test` and `aot`, each its own call, then `build/gate.sh`.
+- Gate 5, `build/ci.sh acceptance`, runs `tests/build/run.sh` (inside the NativeAOT suite) and the build acceptance
+  suites when a change touches build files: any file other than C# source under `src/` or `tests/` (outside
+  `tests/build/`) and Markdown under `docs/` other than the three files its `Applies` line names. It replaces the
+  earlier rule that they are part of the tests gate, because they take about 28 minutes here and 63 on CI.
+- The latency and sharpness measures SM1 to SM4 are named in the file as applying from M7; they are not gates.
+
 ## Rules handed to later epics
 
-### Gates declared
+### M7 measurement gates
 
-- The exception-register gate is `build/gate.sh`; `tests/build/run.sh` and
-  `tests/build/repository-build.acceptance.sh` are part of the tests gate.
-- The build, tests and NativeAOT gates are `build/check.sh build`, `test` and `aot`, with `portable` part of the
-  build gate.
+- The first epic, in M7 or later, that runs SM1, SM2, SM3 or SM4 end to end on the owner's Windows machines adds it
+  to `docs/dforge/gates.md` as a numbered gate, with the measure's thresholds from section 3 of the product spec as
+  its `Green`, and removes it from the file's "Applies from M7" paragraph. This subsection stays until that paragraph
+  names no measure.
 
 ### Device identity, pairing and encrypted sessions
 
