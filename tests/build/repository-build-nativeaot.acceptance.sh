@@ -584,13 +584,14 @@ t_A18() {
   rc_is 2
 }
 
-qa_procs() { # PIDs whose environment holds the marker $1
-  local e p
-  for e in /proc/[0-9]*/environ; do
-    p=${e#/proc/}
+qa_procs() { # PIDs whose environment holds the marker $1; QA_PROC_ROOT stands in for /proc
+  local e p root=${QA_PROC_ROOT:-/proc}
+  for e in "$root"/[0-9]*/environ; do
+    p=${e#"$root"/}
     p=${p%/environ}
     [[ $p == "$$" || $p == "$BASHPID" ]] && continue
-    tr '\0' '\n' < "$e" 2>/dev/null | grep -qx "QA_MARK=$1" && echo "$p"
+    # The group's redirect also silences the failed open, which a 2>/dev/null after `< "$e"` does not.
+    { tr '\0' '\n' < "$e"; } 2>/dev/null | grep -qx "QA_MARK=$1" && echo "$p"
   done
 }
 
@@ -605,7 +606,15 @@ procs_left() { # procs_left <marker>: prints the marked PIDs still running after
 }
 
 t_A19() {
-  local d mark pids left
+  local d mark pids left proc out
+  case_ "unreadable environ"
+  proc=$OUTSIDE/a19-proc
+  mkdir -p "$proc/4242" "$proc/4343"
+  ln -s "$proc/missing/environ" "$proc/4242/environ"
+  printf 'QA_MARK=x\0' > "$proc/4343/environ"
+  out=$(QA_PROC_ROOT=$proc qa_procs x 2> "$proc/stderr")
+  eq "$out" 4343 "stdout"
+  eq "$(<"$proc/stderr")" "" "stderr"
   d=$(standin a19 outside)
   fx "$d" Fx '' '<Target Name="QaSlow" BeforeTargets="CoreCompile"><Exec Command="sleep 40" /></Target>' "$CLEAN_SRC"
   printf '<Solution>\n  <Folder Name="/src/">\n    <Project Path="src/Fx/Fx.csproj" />\n  </Folder>\n</Solution>\n' > "$d/doment.slnx"
