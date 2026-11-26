@@ -11,7 +11,10 @@ GATES=$REPO_ROOT/docs/dforge/gates.md
 unset DOMENT_GATE_PIN_ON_MASTER DOMENT_GATE_NO_FETCH GITHUB_ACTIONS
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
-OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-gates-qa.XXXXXX")
+OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-gates-qa.XXXXXX") && [[ -n $OUTSIDE ]] || {
+  echo "cannot create a temporary directory" >&2
+  exit 1
+}
 trap 'rm -rf "$OUTSIDE"' EXIT
 trap 'exit 143' TERM INT
 
@@ -93,35 +96,38 @@ tracked_file() {
 
 # manifest_findings <file>: one line per defect of the manifest; nothing for a clean one.
 manifest_findings() {
-  local file=$1 line h1=0 g=0 i k p want words=
+  local file=$1 line h1=0 g=0 in_gate=0 i k p want words=
   local -a num=() cmds=() greens=() cmdv=() sms=()
   local -A seen
   mapfile -t sms < <(m7_measures "$file")
   while IFS= read -r line; do
     if [[ $line == '# '* ]]; then
       h1=$((h1 + 1))
+      continue
     elif [[ $line == '##' || $line == '## '* ]]; then
       if [[ $line =~ ^##\ ([0-9]+)\.\  ]]; then
-        g=$((g + 1))
+        g=$((g + 1)) in_gate=1
         num[g]=${BASH_REMATCH[1]} cmds[g]=0 greens[g]=0 cmdv[g]=
       else
         echo "findings: not a gate heading: $line"
-        g=-1
+        in_gate=0
+        continue
       fi
-    elif ((g > 0)); then
+    elif ((in_gate)); then
       if [[ $line == 'Command: '* || $line == 'Command:' ]]; then
         cmds[g]=$((cmds[g] + 1))
         ((cmds[g] == 1)) && cmdv[g]=${line#Command:}
       elif [[ $line == 'Green: '* || $line == 'Green:' ]]; then
         greens[g]=$((greens[g] + 1))
       fi
-      for k in "${sms[@]}"; do
-        if [[ -z ${seen[$g.$k]:-} ]] && grep -qw -- "$k" <<<"$line"; then
-          seen[$g.$k]=1
-          words+="$g $k"$'\n'
-        fi
-      done
     fi
+    ((in_gate)) || continue
+    for k in "${sms[@]}"; do
+      if [[ -z ${seen[$g.$k]:-} ]] && grep -qw -- "$k" <<<"$line"; then
+        seen[$g.$k]=1
+        words+="$g $k"$'\n'
+      fi
+    done
   done < <(unfenced "$file")
   ((h1 == 0)) && echo "findings: no H1"
   ((h1 > 1)) && echo "findings: more than one H1"
@@ -255,6 +261,16 @@ t_A7() {
   eq "$OUT" "findings: gate 3: names SM4, which the Applies from M7 paragraph still names" "findings"
   mutate "a heading that is not a gate" "echo '## Notes' >> \"\$m\""
   eq "$OUT" "findings: not a gate heading: ## Notes" "findings"
+  mutate "a heading that is not a gate, between gates" "sed -i 's/^## 3\\. /## Notes\\n&/' \"\$m\""
+  eq "$OUT" "findings: not a gate heading: ## Notes" "findings"
+  mutate "gate 3's title names SM4" "sed -i 's/^## 3\\. .*/& SM4/' \"\$m\""
+  eq "$OUT" "findings: gate 3: names SM4, which the Applies from M7 paragraph still names" "findings"
+  mutate "no H1" "sed -i '/^# /d' \"\$m\""
+  eq "$OUT" "findings: no H1" "findings"
+  mutate "a second H1" "echo '# More' >> \"\$m\""
+  eq "$OUT" "findings: more than one H1" "findings"
+  mutate "gate 1 with two Command lines" "sed -i '/^## 1\\. /a Command: \`bash build/check.sh build\`' \"\$m\""
+  eq "$OUT" "findings: gate 1: 2 Command lines" "findings"
   mutate "a heading inside a fence" "printf '%s\\n' '\`\`\`' '## Notes' '\`\`\`' >> \"\$m\""
   eq "$OUT" "" "findings"
   mutate "the clean copy" ":"
