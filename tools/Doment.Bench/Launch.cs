@@ -205,7 +205,8 @@ internal static class Launch
 
         byte[] bytes = File.ReadAllBytes(scenarioPath);
         string sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
-        if (ScenarioLoader.Load(Encoding.UTF8.GetString(bytes)) is ScenarioError error)
+        var loaded = ScenarioLoader.Load(Encoding.UTF8.GetString(bytes));
+        if (loaded is ScenarioError error)
         {
             Console.Error.WriteLine($"doment-bench inner: {scenarioPath}: {error.JsonPath}: {error.Message}");
             return 2;
@@ -221,8 +222,30 @@ internal static class Launch
             return 3;
         }
 
-        report.Write(reportPath, seed, sha256, 0);
-        return 0;
+        var scenario = (Scenario)loaded;
+        var clock = new MonotonicClock();
+        using var nodes = Nodes.Start(scenario, output, clock);
+        if (nodes.Failure is { } failure)
+        {
+            nodes.StopAll();
+            report.SetupFailure(failure.Node, failure.Step, failure.Command, failure.Stderr);
+            report.Write(reportPath, seed, sha256, 5);
+            Console.Error.WriteLine(
+                $"doment-bench inner: node {failure.Node} failed at step {failure.Step}: `{failure.Command}`: {failure.Stderr}"
+            );
+            return 5;
+        }
+
+        // Until the run loop: wait for the waited nodes, then stop the rest.
+        nodes.Release();
+        while (!stop.IsStopped && nodes.All.Any(n => n.Spec.Wait && !n.IsReaped))
+        {
+            stop.Wait(TimeSpan.FromMilliseconds(10));
+        }
+        nodes.StopAll();
+        int exitCode = stop.IsStopped ? 3 : 0;
+        report.Write(reportPath, seed, sha256, exitCode);
+        return exitCode;
     }
 
     private static int Refuse(string message)
@@ -348,7 +371,11 @@ internal sealed class StopRequest : IDisposable
         reader.Start();
     }
 
+    public bool IsStopped => _stopped.IsSet;
+
     public void Wait() => _stopped.Wait();
+
+    public bool Wait(TimeSpan timeout) => _stopped.Wait(timeout);
 
     private void Signal(PosixSignalContext context)
     {

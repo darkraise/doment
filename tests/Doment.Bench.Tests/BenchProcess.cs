@@ -14,26 +14,38 @@ internal static class BenchProcess
     public static BenchResult Run(
         IEnumerable<string> arguments,
         IReadOnlyDictionary<string, string?>? environment = null,
-        TimeSpan? timeout = null
+        TimeSpan? timeout = null,
+        bool ignoreInterrupts = false
     )
     {
-        using var bench = Start(arguments, environment, timeout);
+        using var bench = Start(arguments, environment, timeout, ignoreInterrupts);
         return bench.Wait();
     }
 
+    /// <param name="ignoreInterrupts">
+    /// Starts the bench through a shell that ignores SIGINT and SIGQUIT, as a background job of
+    /// <c>build/check.sh</c> inherits them.
+    /// </param>
     public static RunningBench Start(
         IEnumerable<string> arguments,
         IReadOnlyDictionary<string, string?>? environment = null,
-        TimeSpan? timeout = null
+        TimeSpan? timeout = null,
+        bool ignoreInterrupts = false
     )
     {
-        var info = new ProcessStartInfo(DotnetHost())
+        var info = new ProcessStartInfo(ignoreInterrupts ? "sh" : DotnetHost())
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        if (ignoreInterrupts)
+        {
+            info.ArgumentList.Add("-c");
+            info.ArgumentList.Add("trap \"\" INT QUIT; exec \"$0\" \"$@\"");
+            info.ArgumentList.Add(DotnetHost());
+        }
         info.ArgumentList.Add(BenchDll);
         foreach (string argument in arguments)
         {

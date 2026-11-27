@@ -7,6 +7,7 @@ namespace Doment.Bench;
 internal static unsafe partial class Native
 {
     public const int SigKill = 9;
+    public const int SigTerm = 15;
     public const int WaitNoHang = 1;
     public const int OCloexec = 0x80000;
     public const int AccessExecute = 1;
@@ -55,6 +56,9 @@ internal static unsafe partial class Native
     [LibraryImport("libc")]
     private static partial int posix_spawn_file_actions_adddup2(void* actions, int fd, int newFd);
 
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int posix_spawn_file_actions_addchdir_np(void* actions, string path);
+
     [LibraryImport("libc", SetLastError = true)]
     public static partial int waitpid(int pid, int* status, int options);
 
@@ -80,13 +84,14 @@ internal static unsafe partial class Native
     /// Starts <paramref name="argv"/> from the calling thread (a parent-death signal is tied to that thread).
     /// Each pair in <paramref name="dups"/> is duplicated onto its target descriptor in the child. With
     /// <paramref name="defaultSignals"/>, every signal starts at its default disposition; the child's signal
-    /// mask is always empty.
+    /// mask is always empty. A <paramref name="directory"/> is the child's working directory.
     /// </summary>
     public static int Spawn(
         IReadOnlyList<string> argv,
         IReadOnlyList<string> environment,
         IReadOnlyList<(int From, int To)> dups,
-        bool defaultSignals
+        bool defaultSignals,
+        string? directory = null
     )
     {
         var strings = new List<nint>();
@@ -113,6 +118,10 @@ internal static unsafe partial class Native
             foreach (var (from, to) in dups)
             {
                 Check(posix_spawn_file_actions_adddup2(actions, from, to), "posix_spawn_file_actions_adddup2");
+            }
+            if (directory is not null)
+            {
+                Check(posix_spawn_file_actions_addchdir_np(actions, directory), "posix_spawn_file_actions_addchdir_np");
             }
             Check(posix_spawnp(out int pid, argv[0], actions, attributes, args, envp), "posix_spawnp " + argv[0]);
             return pid;
