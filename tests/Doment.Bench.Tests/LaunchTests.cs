@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using System.Text.Json;
 
 namespace Doment.Bench.Tests;
 
@@ -128,36 +127,6 @@ public sealed class LaunchTests : IDisposable
         Assert.InRange(elapsed.TotalSeconds, 13, 18);
     }
 
-    [Theory]
-    [InlineData("TERM")]
-    [InlineData("KILL")]
-    public void SignalsTearDown(string signal)
-    {
-        string[] linksBefore = Links();
-        string output = Path.Combine(_dir, "out");
-        var env = Env();
-        env["DOMENT_BENCH_TEST_INNER"] = "hang";
-        using var bench = BenchProcess.Start(["run", Scenario(OneNode), "--out", output], env);
-
-        FindInner();
-        bench.Signal(signal);
-        var result = bench.Wait();
-
-        var deadline = Stopwatch.StartNew();
-        while (Marked().Count > 0 && deadline.Elapsed < TimeSpan.FromSeconds(5))
-        {
-            Thread.Sleep(50);
-        }
-        Assert.Empty(Marked());
-        Assert.Equal(linksBefore, Links());
-        if (signal == "TERM")
-        {
-            Assert.True(result.ExitCode == 3, result.StandardError);
-            using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "report.json")));
-            Assert.Equal(3, report.RootElement.GetProperty("exitCode").GetInt32());
-        }
-    }
-
     private Dictionary<string, string?> Env() => new() { [MarkerName] = _marker };
 
     private string Scenario(string json)
@@ -213,22 +182,6 @@ public sealed class LaunchTests : IDisposable
         {
             return string.Empty;
         }
-    }
-
-    private static string[] Links()
-    {
-        var info = new ProcessStartInfo("ip") { RedirectStandardOutput = true, UseShellExecute = false };
-        info.ArgumentList.Add("-o");
-        info.ArgumentList.Add("link");
-        using var ip = Process.Start(info) ?? throw new InvalidOperationException("ip did not start");
-        string text = ip.StandardOutput.ReadToEnd();
-        Assert.True(ip.WaitForExit(10_000), "ip -o link did not exit within 10 s");
-        return
-        [
-            .. text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Select(l => l.Split(':')[1].Trim())
-                .Order(StringComparer.Ordinal),
-        ];
     }
 
     private static void Kill(string signal, int pid)

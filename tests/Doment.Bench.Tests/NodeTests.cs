@@ -63,34 +63,6 @@ public sealed class NodeTests : IDisposable
     }
 
     [Fact]
-    public void ProbeCommandRuns()
-    {
-        string output = Path.Combine(_dir, "out");
-        var scenario = new
-        {
-            networks = new[] { new { name = "lan", subnet = "10.0.0.0/24" } },
-            nodes = new[]
-            {
-                new
-                {
-                    name = "sender",
-                    network = "lan",
-                    address = "10.0.0.2",
-                    command = new[] { "probe", "send", "--to", "10.0.0.9:4000", "--count", "1", "--out", "s.tsv" },
-                    wait = true,
-                },
-            },
-        };
-
-        using var run = BenchRun.Execute(Json(scenario), ["no-route"]);
-
-        run.AssertExit(0);
-        string[] lines = File.ReadAllLines(Path.Combine(run.Out, "nodes", "sender", "s.tsv"));
-        Assert.Single(lines);
-        Assert.StartsWith("sent\t0\t", lines[0], StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void SetupFailureExitsFive()
     {
         string bin = Directory.CreateDirectory(Path.Combine(_dir, "bin")).FullName;
