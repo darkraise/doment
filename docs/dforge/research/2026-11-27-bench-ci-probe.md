@@ -296,6 +296,12 @@ jobs:
 `report.json`: `sender/up` `latenessUs` p50 0 µs and p99 42 µs (the limit is 1,000 µs), `delayUs` p50 and p99
 20,000 µs; `receiver/down` `latenessUs` p50 0 µs and p99 42 µs.
 
+## Bench test duration (A17)
+
+2026-11-27, on this host after the final review's fixes: `Doment.Bench.Tests` without the acceptance class
+(`--filter-not-class "*NetworkTestBenchAcceptance"`) ran 116 tests in 63 s. The whole project, which now also holds
+`network-test-bench.acceptance.cs`, ran 139 tests in 3 min 10 s, so A17's 120 s holds for the bench's own tests only.
+
 ## Epic branch CI (A18)
 
 Not run. The plan ran unattended without the owner's consent to push, so `auto/network-test-bench` was not pushed and

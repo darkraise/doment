@@ -520,7 +520,10 @@ The outer bench starts `setpriv --pdeathsig KILL -- unshare --user --map-root-us
 starts each node with `posix_spawn` (default signal dispositions, nothing blocked) in a network namespace of its own
 behind a TUN device. It holds each namespace through a descriptor until the report is written, so a node's device and
 counters outlive its process. The router reads every device; each packet passes the sender's `up` queue and the
-receiver's `down` queue on each hop, and crosses NATs in series. Every random draw is SplitMix64 keyed by the seed,
+receiver's `down` queue on each hop, and crosses NATs in series. A NAT translates, filters and opens or refreshes a
+mapping when the packet leaves the queue in front of it, so a packet lost or still queued on the way never reaches
+the NAT's table. Both benches set SIGCHLD to its default disposition at start, whatever their parent left, so they
+can reap their children. Every random draw is SplitMix64 keyed by the seed,
 the queue and the packet's identity (sender, source and destination names, sequence), so a seed replays the same
 fates.
 
@@ -531,8 +534,8 @@ device is read empty; the bench then stops the other nodes (SIGTERM, 2 s, SIGKIL
 
 Exit codes, in this order: 2 usage or scenario error, 4 missing prerequisite, 5 node setup failed, 3 stopped (INT or
 TERM to the outer bench) or `timeoutSeconds` passed, 1 a node exited non-zero, 0 otherwise; 6 from the outer bench
-when the inner bench ended by a signal, exited with a code outside 0 to 5 (7 when a delivery could not be written to
-its node's device), or was killed `timeoutSeconds` plus 10 s after the launch.
+when the inner bench ended by a signal, exited with a code outside 0 to 5 (7 when a node's device could not be read, or a
+delivery not written to it; no report is written then), or was killed `timeoutSeconds` plus 10 s after the launch.
 
 ### Prerequisites
 
@@ -556,6 +559,8 @@ missing prerequisite fails them.
 - A node whose first sends from two unbound sockets race does not get the same port ordinals on every run.
 - A packet addressed to an ephemeral port before its owner has sent from it, or to a mapping that does not exist when
   the packet is read (expired, or guessed ahead), is keyed by the raw port number, and its draws are not repeatable.
+- A run that is stopped or passes `timeoutSeconds` writes no fate line for the packets still queued; its trace and
+  report counts leave them out.
 - Each node's TUN device has a transmit queue of 10,000 packets; a router stall longer than that queue at a node's
   send rate loses packets before the router reads them, counted in the node's `tunTxDropped`.
 
