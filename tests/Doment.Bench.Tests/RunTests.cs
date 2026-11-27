@@ -337,6 +337,27 @@ public sealed class RunTests
         Assert.False(File.Exists(Path.Combine(run.Out, "report.json")));
     }
 
+    [Fact]
+    public void DeviceReadFailureFailsRun()
+    {
+        // Deleting the device detaches the router's descriptor, so its next read fails with EBADFD.
+        var started = Stopwatch.StartNew();
+        using var run = BenchRun.Execute(
+            S.Scenario(
+                [Net("lan", "10.0.0.0/24")],
+                [Node("gone", "lan", "10.0.0.2", ["sh", "-c", "sleep 0.5 && ip link delete tun0 && exec sleep 30"], wait: true)],
+                timeoutSeconds: 20
+            ),
+            []
+        );
+
+        run.AssertExit(6);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(15), $"took {started.Elapsed}");
+        Assert.Contains("inner bench exited 7", run.Result.StandardError, StringComparison.Ordinal);
+        Assert.Contains("reading node gone's device failed", run.Result.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(run.Out, "report.json")));
+    }
+
     [Theory]
     [InlineData("TERM")]
     [InlineData("KILL")]

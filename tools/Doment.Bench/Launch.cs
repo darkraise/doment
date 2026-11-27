@@ -237,7 +237,7 @@ internal static class Launch
         }
 
         int exitCode = RunLoop.Run(scenario, seed, nodes, stop, clock, report, output);
-        if (exitCode == RunLoop.DeviceWriteFailed)
+        if (exitCode == RunLoop.DeviceFailed)
         {
             // No report: its fates would count the unwritten packet as delivered.
             return exitCode;

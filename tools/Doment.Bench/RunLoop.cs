@@ -1,5 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace Doment.Bench;
 
@@ -19,9 +21,10 @@ internal sealed class RunClock : IBenchClock
 /// </summary>
 internal sealed class RunLoop : IDisposable
 {
-    /// <summary>The inner bench's exit code when a delivery could not be written to its node's device.</summary>
-    public const int DeviceWriteFailed = 7;
+    /// <summary>The inner bench's exit code when a node's device could not be read, or a delivery not written to it.</summary>
+    public const int DeviceFailed = 7;
 
+    private const int Eintr = 4;
     private const int ReadPollMilliseconds = 20;
     private const long SpinMicroseconds = 200;
     private const int MaxWaitMilliseconds = 2;
@@ -39,7 +42,7 @@ internal sealed class RunLoop : IDisposable
     private readonly HashSet<string> _exited = new(StringComparer.Ordinal);
     private readonly HashSet<string> _readEmptyAfterExit = new(StringComparer.Ordinal);
     private volatile bool _done;
-    private string? _writeFailure;
+    private string? _deviceFailure;
 
     private RunLoop(Scenario scenario, ulong seed, Nodes nodes, StopRequest stop, IBenchClock clock, ITraceSink sink)
     {
@@ -52,7 +55,7 @@ internal sealed class RunLoop : IDisposable
     }
 
     /// <summary>
-    /// Runs the scenario's started nodes; returns the run's exit code (0, 1 or 3), or <see cref="DeviceWriteFailed"/>.
+    /// Runs the scenario's started nodes; returns the run's exit code (0, 1 or 3), or <see cref="DeviceFailed"/>.
     /// </summary>
     public static int Run(
         Scenario scenario,
@@ -84,7 +87,7 @@ internal sealed class RunLoop : IDisposable
         while (true)
         {
             Deliver();
-            if (_writeFailure is not null)
+            if (Volatile.Read(ref _deviceFailure) is not null)
             {
                 break;
             }
@@ -117,10 +120,10 @@ internal sealed class RunLoop : IDisposable
         _nodes.StopAll();
         _done = true;
         readers.ForEach(r => r.Join());
-        if (_writeFailure is not null)
+        if (Volatile.Read(ref _deviceFailure) is { } deviceFailure)
         {
-            Console.Error.WriteLine("doment-bench inner: " + _writeFailure);
-            return DeviceWriteFailed;
+            Console.Error.WriteLine("doment-bench inner: " + deviceFailure);
+            return DeviceFailed;
         }
 
         bool failed = false;
@@ -181,7 +184,7 @@ internal sealed class RunLoop : IDisposable
             catch (IOException e)
             {
                 // The router has already traced this packet as delivered, so the run cannot go on.
-                _writeFailure = $"writing to node {name}'s device failed: {e.Message}";
+                FailDevice($"writing to node {name}'s device failed: {e.Message}");
                 return;
             }
         }
@@ -234,7 +237,8 @@ internal sealed class RunLoop : IDisposable
                 }
                 catch (IOException e)
                 {
-                    Console.Error.WriteLine($"doment-bench inner: reading node {node.Spec.Name}'s device failed: {e.Message}");
+                    // Every later packet from this node would go unread and untraced, so the run cannot go on.
+                    FailDevice($"reading node {node.Spec.Name}'s device failed: {e.Message}");
                     return;
                 }
                 lock (_lock)
@@ -242,6 +246,11 @@ internal sealed class RunLoop : IDisposable
                     _router.Read(node.Spec.Name, buffer[..n]);
                 }
                 _wake.Set();
+            }
+            else if (ready == -1 && Marshal.GetLastPInvokeError() is int errno && errno != Eintr)
+            {
+                FailDevice($"polling node {node.Spec.Name}'s device failed: {new Win32Exception(errno).Message}");
+                return;
             }
             else if (ready == 0 && exitedBefore)
             {
@@ -251,6 +260,12 @@ internal sealed class RunLoop : IDisposable
                 }
             }
         }
+    }
+
+    private void FailDevice(string message)
+    {
+        _ = Interlocked.CompareExchange(ref _deviceFailure, message, null);
+        _wake.Set();
     }
 
     public void Dispose() => _wake.Dispose();
