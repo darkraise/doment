@@ -295,6 +295,20 @@ public sealed class RouterTests
     }
 
     [Fact]
+    public void ExitedNodeDrainsAfterRunEnd()
+    {
+        var s = Build([Net("lan", "10.0.0.0/24")], [], [Node("a", "lan", "10.0.0.2"), Node("b", "lan", "10.0.0.3")]);
+        var (router, _, sink) = Start(s);
+
+        router.NodeExited("a");
+        router.MarkRunEnd();
+        router.Read("a", PacketTests.Udp("10.0.0.2", 5000, "10.0.0.3", 6000, [1]));
+
+        Assert.Equal("b", Assert.Single(router.Release()).Node);
+        Assert.Empty(sink.Router);
+    }
+
+    [Fact]
     public void PacketLostBeforeNatOpensNoMapping()
     {
         var lossy = QueueProfile.None with { LossPercent = 100 };

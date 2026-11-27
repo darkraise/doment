@@ -61,6 +61,11 @@ public sealed class NatTests
         Assert.Equal(first, a);
         Assert.NotEqual(a, b);
         Assert.InRange(b, 1024, 65535);
+
+        // The draw follows the port-name key, never the inside port number the kernel picked.
+        Assert.Equal(first, RandomPort(42, Endpoint("192.168.1.2:41234")));
+        Assert.Equal(first, RandomPort(42, Endpoint("192.168.1.2:52000"), "same key"));
+        Assert.NotEqual(first, RandomPort(42, Inside, "other key"));
     }
 
     [Theory]
@@ -126,9 +131,9 @@ public sealed class NatTests
         Assert.Null(nat.TryFindMapping(port));
     }
 
-    private static int RandomPort(ulong seed, IPEndPoint inside) =>
+    private static int RandomPort(ulong seed, IPEndPoint inside, string key = "same key") =>
         new NatTable(Spec(NatBehaviour.EndpointIndependent, NatBehaviour.EndpointIndependent, PortPolicy.Random), seed)
-            .Outbound(inside, R1P1, "same key", 0)!
+            .Outbound(inside, R1P1, key, 0)!
             .Value.Outside.Port;
 
     private static NatSpec Spec(

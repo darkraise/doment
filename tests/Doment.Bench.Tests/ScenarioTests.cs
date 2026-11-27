@@ -15,7 +15,7 @@ public sealed class ScenarioTests
           ],
           "nats": [
             { "name": "home-nat", "inside": "home", "outside": "internet", "address": "203.0.113.10",
-              "type": "port-restricted-cone", "ports": "preserve", "mappingTimeoutSeconds": 120 }
+              "type": "port-restricted-cone", "ports": "preserve", "mappingTimeoutSeconds": 7 }
           ],
           "nodes": [
             { "name": "reflector", "network": "internet", "address": "203.0.113.20",
@@ -23,7 +23,7 @@ public sealed class ScenarioTests
             { "name": "client", "network": "home", "address": "192.168.1.2", "wait": true,
               "command": ["probe", "send", "--to", "203.0.113.20:4000", "--count", "1000", "--interval-us", "500",
                           "--out", "client.tsv"],
-              "up": { "delayMs": 20, "jitterMs": 5, "lossPercent": 1, "rateKbps": 10000, "queueBytes": 65536 } }
+              "up": { "delayMs": 20, "jitterMs": 5, "lossPercent": 1, "rateKbps": 10000, "queueBytes": 4096 } }
           ]
         }
         """;
@@ -43,16 +43,30 @@ public sealed class ScenarioTests
         Assert.Equal(NatBehaviour.AddressAndPortDependent, nat.Filtering);
         Assert.Equal(PortPolicy.Preserve, nat.Ports);
         Assert.Equal(IPAddress.Parse("203.0.113.10"), nat.Address);
-        Assert.Equal(120, nat.MappingTimeoutSeconds);
+        Assert.Equal(7, nat.MappingTimeoutSeconds);
         var client = scenario.Nodes[1];
-        Assert.Equal(new QueueProfile(20, 5, 1, 10000, 65536), client.Up);
+        Assert.Equal(new QueueProfile(20, 5, 1, 10000, 4096), client.Up);
         Assert.Equal(QueueProfile.None, client.Down);
         Assert.True(client.Wait);
         Assert.False(scenario.Nodes[0].Wait);
 
         var root = JsonNode.Parse(Example)!.AsObject();
         root.Remove("timeoutSeconds");
-        Assert.Equal(60, Assert.IsType<Scenario>(ScenarioLoader.Load(root.ToJsonString())).TimeoutSeconds);
+        root["nats"]![0]!.AsObject().Remove("mappingTimeoutSeconds");
+        root["nodes"]![1]!["up"]!.AsObject().Remove("queueBytes");
+        var defaults = Assert.IsType<Scenario>(ScenarioLoader.Load(root.ToJsonString()));
+        Assert.Equal(60, defaults.TimeoutSeconds);
+        Assert.Equal(120, defaults.Nats[0].MappingTimeoutSeconds);
+        Assert.Equal(65536, defaults.Nodes[1].Up.QueueBytes);
+    }
+
+    [Fact]
+    public void RandomPortsLoad()
+    {
+        var root = JsonNode.Parse(Example)!.AsObject();
+        root["nats"]![0]!["ports"] = "random";
+
+        Assert.Equal(PortPolicy.Random, Assert.IsType<Scenario>(ScenarioLoader.Load(root.ToJsonString())).Nats[0].Ports);
     }
 
     [Fact]
