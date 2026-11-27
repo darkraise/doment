@@ -2,3 +2,4 @@
 - 2026-11-25 `docs/dforge/plans/2026-11-24-repository-build-nativeaot.md` — merged into `master` at 14d9667
 - 2026-11-27 `docs/dforge/plans/2026-11-25-ci-pushed-branches.md` — merged into `master` at 153b201
 - 2026-11-27 `docs/dforge/plans/2026-11-27-gates-declared.md` — merged into `master` at 525e685
+- 2026-11-27 `docs/dforge/plans/2026-11-27-network-test-bench.md` — merged into `master` at c12eee9
