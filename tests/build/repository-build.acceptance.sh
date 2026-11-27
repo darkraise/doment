@@ -162,6 +162,7 @@ A3_ROWS=(
   "src/Doment.Cli/Doment.Cli.csproj|Doment.Client.csproj"
   "src/Doment.Agent/Doment.Agent.csproj|Doment.Host.csproj"
   "tests/Doment.Core.Tests/Doment.Core.Tests.csproj|Doment.Core.csproj"
+  "tests/Doment.Protocol.Tests/Doment.Protocol.Tests.csproj|Doment.Protocol.csproj"
   "tools/Doment.Bench/Doment.Bench.csproj|"
   "tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj|Doment.Bench.csproj"
 )
@@ -360,7 +361,7 @@ t_A7() {
   rc_is 0
   has '^check: portable ok$'
   local p rid
-  for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests; do
+  for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests Doment.Protocol.Tests; do
     for rid in linux-x64 win-x64; do
       count_is "^check: portable ${p//./\\.} $rid\$" 1
     done
@@ -494,7 +495,7 @@ t_A18() {
 
 # Processes started by a check.sh run carry A19_MARK in their environment, so processes of other sessions on the
 # machine do not count.
-A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Bench\.Tests|doment-bench)(\.dll)?$'
+A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Protocol\.Tests|Doment\.Bench\.Tests|doment-bench)(\.dll)?$'
 a19_leftovers() { # prints "<pid> <command>" for each marked process of those names
   local pid exe
   for pid in $(ls /proc | grep -E '^[0-9]+$'); do
@@ -590,10 +591,10 @@ t_A28() {
     name=$(basename "$proj" .csproj)
     expected=$(awk -v n="$name" '$1 == n { print $2 }' <<<"$map")
     if [[ -z $expected ]]; then
-      if [[ $name == Doment.Core.Tests ]]; then
-        expected=portable
-      elif [[ $name == Doment.Bench.Tests ]]; then
+      if [[ $proj == tests/* && ( $name == Doment.Bench.Tests || $name == Doment.EndToEnd.Tests ) ]]; then
         expected=linux
+      elif [[ $proj == tests/* ]]; then
+        expected=portable
       else
         note "$name has no module map row"
         continue

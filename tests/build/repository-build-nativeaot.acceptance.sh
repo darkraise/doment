@@ -53,10 +53,10 @@ run() { # run <dir> <seconds> <command...>: sets OUT and RC; ENVV holds NAME=val
 ENVV=(DOMENT_QA=1)
 dn() { local dir=$1; shift; run "$dir" 900 dotnet "$@" "${DN_FLAGS[@]}"; }
 
-projects_all=(Protocol Core Simulation Worker Host Client Server Cli Agent Bench Bench.Tests)
+projects_all=(Protocol Core Simulation Worker Host Client Server Cli Agent Bench Bench.Tests Protocol.Tests)
 proj_path() { # proj_path <short name>: path relative to the root
   case $1 in
-    Core.Tests | Bench.Tests) echo "tests/Doment.$1/Doment.$1.csproj" ;;
+    Core.Tests | Bench.Tests | Protocol.Tests) echo "tests/Doment.$1/Doment.$1.csproj" ;;
     Bench) echo "tools/Doment.Bench/Doment.Bench.csproj" ;;
     *) echo "src/Doment.$1/Doment.$1.csproj" ;;
   esac
@@ -135,7 +135,7 @@ t_A1() {
 }
 
 t_A2() {
-  case_ "solution lists the twelve projects"
+  case_ "solution lists the thirteen projects"
   run "$REPO_ROOT" 120 dotnet sln doment.slnx list
   local want got
 
@@ -145,7 +145,7 @@ t_A2() {
     grep -Fxq "$(proj_path "$p")" <<<"$got" || note "doment.slnx does not list $(proj_path "$p")"
     n=$((n + 1))
   done
-  eq "$(wc -l <<<"$got" | tr -d ' ')" 12 "project count in doment.slnx"
+  eq "$(wc -l <<<"$got" | tr -d ' ')" 13 "project count in doment.slnx"
   case_ "build"
   run "$REPO_ROOT" 900 dotnet build doment.slnx -c Release -p:FrameworkPinStrict=true --no-incremental -nologo
   rc_is 0
@@ -161,7 +161,7 @@ t_A3() {
   case_ "direct references"
   declare -A want=([Protocol]="" [Core]="Darkraise Doment.Protocol" [Simulation]="Doment.Core" [Worker]="Doment.Core"
     [Host]="Doment.Worker" [Client]="Doment.Core" [Server]="Doment.Core" [Cli]="Doment.Client" [Agent]="Doment.Host"
-    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench")
+    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench" [Protocol.Tests]="Doment.Protocol")
   local p got
   declare -A refs
   for p in "${projects_all[@]}" Core.Tests; do
@@ -265,14 +265,14 @@ t_A7() {
   OUT=$FULL_OUT
   has '^check: portable ok$'
   local p rid
-  for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests; do
+  for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests Doment.Protocol.Tests; do
     for rid in linux-x64 win-x64; do
       count_is "^check: portable ${p//./\\.} $rid\$" 1
     done
   done
   hasnt '^check: portable Doment\.Agent '
   hasnt '^check: portable Doment\.Bench'
-  count_is '^check: portable Doment\.[A-Za-z.]+ (linux|win)-x64$' 18
+  count_is '^check: portable Doment\.[A-Za-z.]+ (linux|win)-x64$' 20
 }
 
 portable_tree() { # portable_tree <name>: a stand-in for the portable-rule cases

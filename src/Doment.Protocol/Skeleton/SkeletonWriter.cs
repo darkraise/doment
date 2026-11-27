@@ -1,0 +1,90 @@
+using System.Buffers.Binary;
+
+namespace Doment.Protocol.Skeleton;
+
+public static class SkeletonWriter
+{
+    public static int WriteHello(Span<byte> destination, uint session, StreamParameters parameters) =>
+        WriteParameters(destination, MessageType.Hello, session, parameters);
+
+    public static int WriteAccept(Span<byte> destination, uint session, StreamParameters parameters) =>
+        WriteParameters(destination, MessageType.Accept, session, parameters);
+
+    public static int WriteBusy(Span<byte> destination, uint session, BusyReason reason)
+    {
+        Span<byte> body = Header(destination, MessageType.Busy, session, 9);
+        body[0] = (byte)reason;
+        return 9;
+    }
+
+    public static int WriteFragment(
+        Span<byte> destination,
+        uint session,
+        uint frameNumber,
+        uint frameLength,
+        ushort index,
+        ushort count,
+        ReadOnlySpan<byte> payload
+    )
+    {
+        if (payload.Length > SkeletonLimits.MaxPayload)
+        {
+            throw new ArgumentException("payload above the maximum", nameof(payload));
+        }
+
+        int total = SkeletonLimits.FragmentHeaderBytes + payload.Length;
+        Span<byte> body = Header(destination, MessageType.Fragment, session, total);
+        BinaryPrimitives.WriteUInt32BigEndian(body, frameNumber);
+        BinaryPrimitives.WriteUInt32BigEndian(body[4..], frameLength);
+        BinaryPrimitives.WriteUInt16BigEndian(body[8..], index);
+        BinaryPrimitives.WriteUInt16BigEndian(body[10..], count);
+        payload.CopyTo(body[12..]);
+        return total;
+    }
+
+    public static int WriteEnd(Span<byte> destination, uint session, uint framesSent, uint ringDrops, EndReason reason)
+    {
+        Span<byte> body = Header(destination, MessageType.End, session, 17);
+        BinaryPrimitives.WriteUInt32BigEndian(body, framesSent);
+        BinaryPrimitives.WriteUInt32BigEndian(body[4..], ringDrops);
+        body[8] = (byte)reason;
+        return 17;
+    }
+
+    public static int WriteBye(Span<byte> destination, uint session)
+    {
+        Header(destination, MessageType.Bye, session, SkeletonLimits.HeaderBytes);
+        return SkeletonLimits.HeaderBytes;
+    }
+
+    public static int WriteKeepalive(Span<byte> destination, uint session)
+    {
+        Header(destination, MessageType.Keepalive, session, SkeletonLimits.HeaderBytes);
+        return SkeletonLimits.HeaderBytes;
+    }
+
+    private static int WriteParameters(Span<byte> destination, MessageType type, uint session, StreamParameters parameters)
+    {
+        Span<byte> body = Header(destination, type, session, 18);
+        BinaryPrimitives.WriteUInt32BigEndian(body, parameters.Frames);
+        BinaryPrimitives.WriteUInt16BigEndian(body[4..], parameters.FramesPerSecond);
+        BinaryPrimitives.WriteUInt16BigEndian(body[6..], parameters.Width);
+        BinaryPrimitives.WriteUInt16BigEndian(body[8..], parameters.Height);
+        return 18;
+    }
+
+    private static Span<byte> Header(Span<byte> destination, MessageType type, uint session, int total)
+    {
+        if (destination.Length < total)
+        {
+            throw new ArgumentException($"{type} needs {total} bytes", nameof(destination));
+        }
+
+        destination[0] = SkeletonParser.Magic0;
+        destination[1] = SkeletonParser.Magic1;
+        destination[2] = SkeletonParser.Version;
+        destination[3] = (byte)type;
+        BinaryPrimitives.WriteUInt32BigEndian(destination[4..], session);
+        return destination[SkeletonLimits.HeaderBytes..total];
+    }
+}
