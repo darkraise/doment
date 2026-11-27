@@ -83,6 +83,11 @@ public sealed class UdpDatagramSocket : IDatagramSocket
                 {
                     // An ICMP port-unreachable for an earlier send (Windows): no datagram, keep receiving.
                 }
+                catch (SocketException e) when (e.SocketErrorCode == SocketError.MessageSize)
+                {
+                    // A datagram larger than the buffer (Windows; Linux truncates it, and callers pass buffers larger
+                    // than the largest valid datagram so the parser rejects a truncated one): drop it, keep receiving.
+                }
             }
         }
         catch (ObjectDisposedException) { }
