@@ -13,7 +13,7 @@ FW_SLUG=darkraise/darkraise-framework
 export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 GIT_LFS_SKIP_SMUDGE=1
 unset DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
-  DOMENT_CI_PIN_ON_MASTER DOMENT_CI_FRAMEWORK DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB GITHUB_ACTIONS
+  DOMENT_CI_PIN_ON_MASTER DOMENT_CI_FRAMEWORK DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB GITHUB_ACTIONS DOMENT_CI_TUN
 export GIT_AUTHOR_NAME=qa GIT_AUTHOR_EMAIL=qa@doment.invalid GIT_COMMITTER_NAME=qa GIT_COMMITTER_EMAIL=qa@doment.invalid
 
 S=$(mktemp -d "${TMPDIR:-/tmp}/doment-ci-qa.XXXXXX")
@@ -353,7 +353,9 @@ verify_run() { # verify_run <tree> <framework> [VAR=value...]
   shift 2
   mkdir -p "$S/zlib" "$S/rt"
   : > "$S/zlib/zlib.h"
-  OUT=$(cd "$tree" && env DOMENT_CI_FRAMEWORK="$fw" DOMENT_CI_ZLIB_INCLUDE="$S/zlib" DOMENT_CI_MIN_FREE_GB=0 RUNNER_TEMP="$S/rt" "$@" \
+  : > "$S/tun"
+  OUT=$(cd "$tree" && env DOMENT_CI_FRAMEWORK="$fw" DOMENT_CI_ZLIB_INCLUDE="$S/zlib" DOMENT_CI_MIN_FREE_GB=0 RUNNER_TEMP="$S/rt" \
+    DOMENT_CI_TUN="$S/tun" "$@" \
     timeout -k 10 120 bash build/ci.sh verify 2>&1) && RC=0 || RC=$?
 }
 
@@ -642,14 +644,19 @@ t_A11() {
   mk_fw "$S/a11fw"
   mkdir -p "$bin" "$S/a11zlib"
   : > "$S/a11zlib/zlib.h"
+  : > "$S/a11tun"
   for c in git grep find df awk dirname sed cat tr head sort mktemp uname; do ln -sf "$(command -v "$c")" "$bin/$c"; done
-  for c in clang jq file ps pgrep flock; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; chmod +x "$bin/$c"; done
+  for c in clang jq file ps pgrep flock ip unshare nsenter setpriv; do
+    printf '#!/bin/sh\nexit 0\n' > "$bin/$c"
+    chmod +x "$bin/$c"
+  done
   local bash_bin timeout_bin
   bash_bin=$(command -v bash)
   timeout_bin=$(command -v timeout)
   vrun() { # vrun <zlib include dir>
     OUT=$(cd "$t" && env -i PATH="$bin" HOME="$S" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 DOMENT_CI_FRAMEWORK="$S/a11fw" \
-      DOMENT_CI_ZLIB_INCLUDE="$1" DOMENT_CI_MIN_FREE_GB=0 RUNNER_TEMP="$S/a11rt" "$timeout_bin" -k 10 60 "$bash_bin" build/ci.sh verify 2>&1) && RC=0 || RC=$?
+      DOMENT_CI_ZLIB_INCLUDE="$1" DOMENT_CI_MIN_FREE_GB=0 RUNNER_TEMP="$S/a11rt" DOMENT_CI_TUN="$S/a11tun" \
+      "$timeout_bin" -k 10 60 "$bash_bin" build/ci.sh verify 2>&1) && RC=0 || RC=$?
   }
   mkdir -p "$S/a11rt"
   case_ "all tools present"

@@ -546,6 +546,14 @@ t_A17() {
   run "$REPO_ROOT" 900 bash build/check.sh test
   rc_is 0
   has '^check: test ok$'
+  local summary re=$'^    total: ([0-9]+)\n    failed: 0\n    succeeded: ([0-9]+)\n    skipped: 0$'
+  summary=$(grep -A4 -x 'check: test ok' <<<"$OUT" | tail -n +2)
+  if [[ $summary =~ $re ]]; then
+    [[ ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] ||
+      note "succeeded ${BASH_REMATCH[2]} is not total ${BASH_REMATCH[1]}"
+  else
+    note "the four test summary lines do not follow 'check: test ok': $summary"
+  fi
   case_ "test executable"
   local exe=$REPO_ROOT/tests/Doment.Core.Tests/bin/Release/net10.0/Doment.Core.Tests
   [[ -x $exe ]] || { note "no test executable at $exe"; return 0; }

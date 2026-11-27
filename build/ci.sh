@@ -69,7 +69,8 @@ verify() {
   fi
 
   local tool pkg
-  for tool in clang:clang jq:jq file:file ps:procps pgrep:procps flock:util-linux; do
+  for tool in clang:clang jq:jq file:file ps:procps pgrep:procps flock:util-linux ip:iproute2 unshare:util-linux \
+    nsenter:util-linux setpriv:util-linux; do
     pkg=${tool#*:}
     tool=${tool%%:*}
     if ! command -v "$tool" > /dev/null 2>&1; then
@@ -79,6 +80,13 @@ verify() {
   done
   if [[ ! -f $zlib/zlib.h ]]; then
     echo "::error::zlib1g-dev is missing on the runner; add it to ghr's managed packages on the runner host"
+    failed=1
+  fi
+
+  # `<>` would create a missing file, so a missing device is caught first.
+  local tun=${DOMENT_CI_TUN:-/dev/net/tun}
+  if [[ ! -e $tun ]] || ! { : <> "$tun"; } 2> /dev/null; then
+    echo "::error::cannot open the TUN device $tun read-write; the network test bench needs it on the runner"
     failed=1
   fi
 

@@ -10,7 +10,8 @@ export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompil
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 # The CI job's own values must never reach a case: each case sets the inputs it relies on.
 unset DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
-  GITHUB_ACTIONS DOMENT_CI_PIN_ON_MASTER DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB DOMENT_CI_FRAMEWORK RUNNER_TEMP
+  GITHUB_ACTIONS DOMENT_CI_PIN_ON_MASTER DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB DOMENT_CI_FRAMEWORK RUNNER_TEMP \
+  DOMENT_CI_TUN
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_LFS_SKIP_SMUDGE=1
 export GIT_AUTHOR_NAME=acceptance GIT_AUTHOR_EMAIL=acceptance@doment.invalid
 export GIT_COMMITTER_NAME=acceptance GIT_COMMITTER_EMAIL=acceptance@doment.invalid
@@ -76,7 +77,7 @@ line_is() { grep -Fxq -- "$1" <<<"$OUT" || note "no output line is '$1'; output:
 CI_STUBS=(build/check.sh build/gate.sh tests/build/repository-build.acceptance.sh
   tests/build/repository-build-nativeaot.acceptance.sh tests/build/ci-pushed-branches.acceptance.sh
   tests/build/gates-declared.acceptance.sh)
-CI_TOOLS=(clang jq file ps pgrep flock)
+CI_TOOLS=(clang jq file ps pgrep flock ip unshare nsenter setpriv)
 
 # ci_setup <name>: a stand-in tree $TREE holding a copy of build/ci.sh and stubs of the scripts it runs, a clean
 # stand-in framework at $TREE/fw, a directory of the system tools ci.sh may call ($TREE/sys) and one of stub tools
@@ -100,6 +101,7 @@ ci_setup() {
     chmod +x "$TREE/stub/$t"
   done
   : > "$TREE/zlib/zlib.h"
+  : > "$TREE/tun"
   echo a > "$TREE/fw/src/a.txt"
   git -C "$TREE/fw" init -q
   git -C "$TREE/fw" add -A
@@ -109,7 +111,7 @@ stub_rc() { echo "$2" > "$TREE/rc/$1"; } # stub_rc <script name> <exit code>
 CI_ENV=()
 ci() { # ci <args...>: runs the stand-in's build/ci.sh with only $TREE/sys and $TREE/stub on PATH, plus CI_ENV
   ENVV=(DOMENT_QA=1 "PATH=$TREE/sys:$TREE/stub" "DOMENT_CI_FRAMEWORK=$TREE/fw" "DOMENT_CI_ZLIB_INCLUDE=$TREE/zlib"
-    DOMENT_CI_MIN_FREE_GB=0 "RUNNER_TEMP=$TREE/temp" "${CI_ENV[@]}")
+    DOMENT_CI_MIN_FREE_GB=0 "RUNNER_TEMP=$TREE/temp" "DOMENT_CI_TUN=$TREE/tun" "${CI_ENV[@]}")
   run "$TREE" 120 bash build/ci.sh "$@"
 }
 
@@ -176,7 +178,13 @@ t_A11() {
   ci_setup a11
   local t pkg
   for t in "${CI_TOOLS[@]}" zlib.h; do
-    case $t in ps | pgrep) pkg=procps ;; flock) pkg=util-linux ;; zlib.h) pkg=zlib1g-dev ;; *) pkg=$t ;; esac
+    case $t in
+      ps | pgrep) pkg=procps ;;
+      flock | unshare | nsenter | setpriv) pkg=util-linux ;;
+      ip) pkg=iproute2 ;;
+      zlib.h) pkg=zlib1g-dev ;;
+      *) pkg=$t ;;
+    esac
     case_ "$t missing"
     if [[ $t == zlib.h ]]; then rm "$TREE/zlib/zlib.h"; else mv "$TREE/stub/$t" "$TREE/$t.off"; fi
     ci verify
@@ -185,6 +193,13 @@ t_A11() {
     count_is '^::error::' 1
     if [[ $t == zlib.h ]]; then : > "$TREE/zlib/zlib.h"; else mv "$TREE/$t.off" "$TREE/stub/$t"; fi
   done
+  case_ "TUN device cannot be opened"
+  CI_ENV=(DOMENT_CI_TUN=/nonexistent/tun)
+  ci verify
+  CI_ENV=()
+  rc_is 1
+  has '^::error::.*/nonexistent/tun'
+  count_is '^::error::' 1
 }
 
 t_A18() {

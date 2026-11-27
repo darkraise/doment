@@ -53,6 +53,8 @@ export DOTNET_ROOT
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/doment-check.XXXXXX")
 OUTPUT=$TMP/output
 CAUSE=$TMP/cause
+# Lines a step prints after its `check: <step> ok` line.
+AFTER=$TMP/after
 CHILD=
 RC=0
 TIMED_OUT=0
@@ -207,7 +209,19 @@ step_aot() {
 }
 
 step_test() {
-  call_ok 600 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}"
+  # One test module at a time, so the timing-bound bench tests do not share the host with another module.
+  call_ok 600 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" --max-parallel-test-modules 1 || return 1
+  # The totals are the two-space indented lines of the last `Test run summary:` block.
+  tac "$OUTPUT" | awk '/^Test run summary:/ { exit } { print }' | tac |
+    grep -E '^  (total|failed|succeeded|skipped): [0-9]+$' | sed 's/^  /    /' > "$AFTER"
+  local name
+  for name in total failed succeeded skipped; do
+    if [[ $(grep -c "^    $name: " "$AFTER") -ne 1 ]]; then
+      : > "$AFTER"
+      echo "test summary not found in the dotnet test output" > "$CAUSE"
+      return 1
+    fi
+  done
 }
 
 version=$(cd "$ROOT" && timeout 60 dotnet --version 2>/dev/null) || version=unknown
@@ -218,8 +232,10 @@ failed=0
 for step in "${STEPS[@]}"; do
   run=$((run + 1))
   : > "$CAUSE"
+  : > "$AFTER"
   if "step_$step"; then
     echo "check: $step ok"
+    cat "$AFTER"
   else
     echo "check: $step failed"
     sed 's/^/    /' "$CAUSE"
