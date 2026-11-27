@@ -37,20 +37,25 @@ public sealed class UdpDatagramSocket : IDatagramSocket
 
     public void Send(ReadOnlySpan<byte> datagram, SocketAddress to)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!_socket.IsBound)
+        {
+            // An explicit bind, where the stack would bind implicitly, so that LocalAddress names the port.
+            _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+        }
+
         try
         {
-            if (!_socket.IsBound)
-            {
-                // An explicit bind, where the stack would bind implicitly, so that LocalAddress names the port.
-                _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
-            }
-
             _socket.SendTo(datagram, SocketFlags.None, to);
         }
         catch (ObjectDisposedException) { }
-        catch (SocketException)
+        catch (SocketException e) when (IsLoss(e.SocketErrorCode))
         {
-            // UDP is best effort: a datagram the stack refuses is a lost datagram.
+            // UDP is best effort: a datagram the stack cannot send now is a lost datagram.
         }
     }
 
@@ -94,6 +99,17 @@ public sealed class UdpDatagramSocket : IDatagramSocket
 
         return false;
     }
+
+    private static bool IsLoss(SocketError error) =>
+        error
+            is SocketError.NoBufferSpaceAvailable
+                or SocketError.WouldBlock
+                or SocketError.HostUnreachable
+                or SocketError.NetworkUnreachable
+                or SocketError.NetworkDown
+                or SocketError.ConnectionRefused
+                or SocketError.ConnectionReset
+                or SocketError.MessageSize;
 
     public void Dispose()
     {

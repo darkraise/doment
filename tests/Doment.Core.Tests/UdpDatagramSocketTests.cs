@@ -73,6 +73,16 @@ public sealed class UdpDatagramSocketTests
     }
 
     [Fact]
+    public void CallerErrorsOnSendAreNotSwallowed()
+    {
+        using var socket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+        SocketAddress v6 = new IPEndPoint(IPAddress.IPv6Loopback, 9).Serialize();
+
+        var e = Assert.Throws<SocketException>(() => socket.Send(new byte[8], v6));
+        Assert.Equal(SocketError.AddressFamilyNotSupported, e.SocketErrorCode);
+    }
+
+    [Fact]
     public void SteadyStateDoesNotAllocate()
     {
         using var a = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
