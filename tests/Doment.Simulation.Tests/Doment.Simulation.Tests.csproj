@@ -19,4 +19,8 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Doment.Simulation/Doment.Simulation.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Doment.Core.Tests/FrameCaptureContract.cs" />
+  </ItemGroup>
 </Project>
