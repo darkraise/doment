@@ -265,10 +265,14 @@ internal sealed class Nodes : IDisposable
 
         string ns = node.NamespacePath!;
         string address = $"{spec.Address}/{network.Subnet.PrefixLength.ToString(CultureInfo.InvariantCulture)}";
-        string disableIpv6 = string.Join(
-            " && ",
-            new[] { "all", "default", device }.Select(c => $"echo 1 > /proc/sys/net/ipv6/conf/{c}/disable_ipv6")
-        );
+        // A kernel booted with ipv6.disable=1 has no /proc/sys/net/ipv6, and then there is no IPv6 to turn off.
+        string disableIpv6 =
+            "[ ! -d /proc/sys/net/ipv6 ] || { "
+            + string.Join(
+                " && ",
+                new[] { "all", "default", device }.Select(c => $"echo 1 > /proc/sys/net/ipv6/conf/{c}/disable_ipv6")
+            )
+            + "; }";
         (string Step, List<string> Argv)[] steps =
         [
             ("move", ["ip", "link", "set", device, "netns", ns]),
