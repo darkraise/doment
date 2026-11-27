@@ -163,7 +163,7 @@ identifier:
 | `magic` | a wrong magic |
 | `version` | a version other than 0 |
 | `type` | an unknown type |
-| `length` | a control message whose length is not its total above |
+| `length` | a control message whose length is not its total above, a Fragment shorter than 20 bytes, or any datagram above 1,200 bytes |
 | `accept-bounds` | an Accept field out of bounds |
 | `busy-reason` | a Busy reason outside 1 to 3 |
 | `end-reason` | an End reason outside 1 to 4 |
