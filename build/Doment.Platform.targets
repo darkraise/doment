@@ -3,7 +3,7 @@
        DomentPlatform is a global property, so only -p:DomentPlatform=... overrides the list. -->
   <PropertyGroup>
     <DomentPlatform>portable</DomentPlatform>
-    <DomentPlatform Condition="'$(MSBuildProjectName)' == 'Doment.Agent' or '$(MSBuildProjectName)' == 'Doment.Platform.Linux'">linux</DomentPlatform>
+    <DomentPlatform Condition="'$(MSBuildProjectName)' == 'Doment.Agent' or '$(MSBuildProjectName)' == 'Doment.Platform.Linux' or '$(MSBuildProjectName)' == 'Doment.Bench' or '$(MSBuildProjectName)' == 'Doment.Bench.Tests'">linux</DomentPlatform>
     <DomentPlatform Condition="'$(MSBuildProjectName)' == 'Doment.Platform.Windows' or '$(MSBuildProjectName)' == 'Doment.Service' or '$(MSBuildProjectName)' == 'Doment.Session' or '$(MSBuildProjectName)' == 'Doment.App'">windows</DomentPlatform>
   </PropertyGroup>
 

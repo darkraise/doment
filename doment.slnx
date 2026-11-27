@@ -11,6 +11,10 @@
     <Project Path="src/Doment.Worker/Doment.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj" />
     <Project Path="tests/Doment.Core.Tests/Doment.Core.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Doment.Bench/Doment.Bench.csproj" />
   </Folder>
 </Solution>
