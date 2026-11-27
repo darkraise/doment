@@ -329,7 +329,7 @@ public sealed class RunTests
                     Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "no marked sleep 30 within 10 s");
                     Thread.Sleep(20);
                 }
-                bench.Signal(signal);
+                r.Signal(bench, signal);
             }
         );
 

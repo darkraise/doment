@@ -15,6 +15,9 @@ internal sealed class BenchRun : IDisposable
 {
     public const string MarkerName = "DOMENT_BENCH_TEST_MARK";
     private static readonly string[] AlwaysAllowed = ["delivered", "node-exited", "run-ended"];
+    private static readonly TimeSpan TeardownLimit = TimeSpan.FromSeconds(5);
+
+    private Stopwatch? _signaled;
 
     private BenchRun(string dir)
     {
@@ -58,10 +61,15 @@ internal sealed class BenchRun : IDisposable
         using (var bench = BenchProcess.Start(args, env, timeout ?? TimeSpan.FromSeconds(90), ignoreInterrupts))
         {
             during?.Invoke(run, bench);
+            if (run._signaled is { } signaled)
+            {
+                run.AssertNoMarkedProcess(signaled, "the signal");
+                Assert.Equal(linksBefore, Links());
+            }
             run.Result = bench.Wait();
         }
 
-        run.AssertNoMarkedProcess(TimeSpan.FromSeconds(5));
+        run.AssertNoMarkedProcess(Stopwatch.StartNew(), "the bench's exit");
         Assert.Equal(linksBefore, Links());
         string tracePath = Path.Combine(run.Out, "trace.jsonl");
         if (File.Exists(tracePath))
@@ -135,17 +143,27 @@ internal sealed class BenchRun : IDisposable
         }
     }
 
+    /// <summary>Sends a signal to the outer bench; the run's teardown checks must then hold within 5 s of it.</summary>
+    public void Signal(RunningBench bench, string signal)
+    {
+        _signaled = Stopwatch.StartNew();
+        bench.Signal(signal);
+    }
+
     public void Dispose() => Directory.Delete(Dir, recursive: true);
 
-    private void AssertNoMarkedProcess(TimeSpan within)
+    private void AssertNoMarkedProcess(Stopwatch since, string after)
     {
-        var waited = Stopwatch.StartNew();
         List<int> marked;
-        while ((marked = Marked()).Count > 0 && waited.Elapsed < within)
+        while ((marked = Marked()).Count > 0 && since.Elapsed < TeardownLimit)
         {
             Thread.Sleep(50);
         }
-        Assert.True(marked.Count == 0, "processes carrying the run's marker are alive: " + string.Join(' ', marked));
+        Assert.True(
+            marked.Count == 0,
+            $"processes carrying the run's marker are alive {TeardownLimit.TotalSeconds} s after {after}: "
+                + string.Join(' ', marked)
+        );
     }
 
     private static string[] Links()
