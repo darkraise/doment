@@ -952,7 +952,8 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
     [Fact]
     public void a22_twenty_nodes_started_at_once_see_their_network_and_clean_signal_state()
     {
-        const string script = "ip -o -4 addr show; ip -o link show lo; grep -E '^(SigIgn|SigBlk)' /proc/$$/status";
+        const string script =
+            "while IFS= read -r l; do case $l in SigIgn:*|SigBlk:*) printf '%s\\n' \"$l\";; esac; done < /proc/$$/status; ip -o -4 addr show; ip -o link show lo";
         var nodes = Enumerable
             .Range(0, 20)
             .Select(i => (object)Node($"n{i}", "lan", $"10.0.0.{i + 2}", ["sh", "-c", script], wait: true))
