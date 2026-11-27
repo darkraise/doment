@@ -53,10 +53,10 @@ run() { # run <dir> <seconds> <command...>: sets OUT and RC; ENVV holds NAME=val
 ENVV=(DOMENT_QA=1)
 dn() { local dir=$1; shift; run "$dir" 900 dotnet "$@" "${DN_FLAGS[@]}"; }
 
-projects_all=(Protocol Core Simulation Worker Host Client Server Cli Agent Bench Bench.Tests Protocol.Tests Simulation.Tests Worker.Tests Host.Tests Client.Tests)
+projects_all=(Protocol Core Simulation Worker Host Client Server Cli Agent Bench Bench.Tests Protocol.Tests Simulation.Tests Worker.Tests Host.Tests Client.Tests EndToEnd.Tests)
 proj_path() { # proj_path <short name>: path relative to the root
   case $1 in
-    Core.Tests | Bench.Tests | Protocol.Tests | Simulation.Tests | Worker.Tests | Host.Tests | Client.Tests) echo "tests/Doment.$1/Doment.$1.csproj" ;;
+    Core.Tests | Bench.Tests | Protocol.Tests | Simulation.Tests | Worker.Tests | Host.Tests | Client.Tests | EndToEnd.Tests) echo "tests/Doment.$1/Doment.$1.csproj" ;;
     Bench) echo "tools/Doment.Bench/Doment.Bench.csproj" ;;
     *) echo "src/Doment.$1/Doment.$1.csproj" ;;
   esac
@@ -135,7 +135,7 @@ t_A1() {
 }
 
 t_A2() {
-  case_ "solution lists the seventeen projects"
+  case_ "solution lists the eighteen projects"
   run "$REPO_ROOT" 120 dotnet sln doment.slnx list
   local want got
 
@@ -145,7 +145,7 @@ t_A2() {
     grep -Fxq "$(proj_path "$p")" <<<"$got" || note "doment.slnx does not list $(proj_path "$p")"
     n=$((n + 1))
   done
-  eq "$(wc -l <<<"$got" | tr -d ' ')" 17 "project count in doment.slnx"
+  eq "$(wc -l <<<"$got" | tr -d ' ')" 18 "project count in doment.slnx"
   case_ "build"
   run "$REPO_ROOT" 900 dotnet build doment.slnx -c Release -p:FrameworkPinStrict=true --no-incremental -nologo
   rc_is 0
@@ -161,7 +161,7 @@ t_A3() {
   case_ "direct references"
   declare -A want=([Protocol]="" [Core]="Darkraise Doment.Protocol" [Simulation]="Doment.Core" [Worker]="Doment.Core"
     [Host]="Doment.Worker" [Client]="Doment.Core" [Server]="Doment.Core" [Cli]="Doment.Client" [Agent]="Doment.Host"
-    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench" [Protocol.Tests]="Doment.Protocol" [Simulation.Tests]="Doment.Simulation" [Worker.Tests]="Doment.Simulation Doment.Worker" [Host.Tests]="Doment.Host Doment.Simulation" [Client.Tests]="Doment.Client Doment.Host Doment.Simulation Doment.Worker")
+    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench" [Protocol.Tests]="Doment.Protocol" [Simulation.Tests]="Doment.Simulation" [Worker.Tests]="Doment.Simulation Doment.Worker" [Host.Tests]="Doment.Host Doment.Simulation" [Client.Tests]="Doment.Client Doment.Host Doment.Simulation Doment.Worker" [EndToEnd.Tests]="")
   local p got
   declare -A refs
   for p in "${projects_all[@]}" Core.Tests; do
@@ -885,9 +885,9 @@ t_A28() {
   eq "$val" portable "DomentPlatform of Doment.Core.Tests"
   local linux=0 p
   for p in "${projects_all[@]}" Core.Tests; do
-    [[ $(msb "$REPO_ROOT" "$(proj_path "$p")" -getProperty:DomentPlatform | tail -n 1) == linux ]] && linux=$((linux + 1)) && [[ $p != Agent && $p != Bench && $p != Bench.Tests ]] && note "Doment.$p is linux"
+    [[ $(msb "$REPO_ROOT" "$(proj_path "$p")" -getProperty:DomentPlatform | tail -n 1) == linux ]] && linux=$((linux + 1)) && [[ $p != Agent && $p != Bench && $p != Bench.Tests && $p != EndToEnd.Tests ]] && note "Doment.$p is linux"
   done
-  eq "$linux" 3 "number of linux projects (Doment.Agent, Doment.Bench, Doment.Bench.Tests)"
+  eq "$linux" 4 "number of linux projects (Doment.Agent, Doment.Bench, Doment.Bench.Tests, Doment.EndToEnd.Tests)"
 }
 
 # ---------------------------------------------------------------------------

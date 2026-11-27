@@ -14,6 +14,7 @@
     <Project Path="tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj" />
     <Project Path="tests/Doment.Client.Tests/Doment.Client.Tests.csproj" />
     <Project Path="tests/Doment.Core.Tests/Doment.Core.Tests.csproj" />
+    <Project Path="tests/Doment.EndToEnd.Tests/Doment.EndToEnd.Tests.csproj" />
     <Project Path="tests/Doment.Host.Tests/Doment.Host.Tests.csproj" />
     <Project Path="tests/Doment.Protocol.Tests/Doment.Protocol.Tests.csproj" />
     <Project Path="tests/Doment.Simulation.Tests/Doment.Simulation.Tests.csproj" />
