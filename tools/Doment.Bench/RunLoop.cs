@@ -43,6 +43,7 @@ internal sealed class RunLoop : IDisposable
     private readonly HashSet<string> _readEmptyAfterExit = new(StringComparer.Ordinal);
     private volatile bool _done;
     private string? _deviceFailure;
+    private bool _loopEnded;
 
     private RunLoop(Scenario scenario, ulong seed, Nodes nodes, StopRequest stop, IBenchClock clock, ITraceSink sink)
     {
@@ -109,7 +110,7 @@ internal sealed class RunLoop : IDisposable
             if (drained is not null && drained.Elapsed >= Settle)
             {
                 // A node reaped during the settle has packets the router may not have read yet.
-                if (IsDrained())
+                if (EndIfDrained())
                 {
                     break;
                 }
@@ -120,6 +121,7 @@ internal sealed class RunLoop : IDisposable
 
         lock (_lock)
         {
+            _loopEnded = true;
             _router.MarkRunEnd();
         }
         var stillRunning = _nodes.All.Where(n => !n.IsReaped).Select(n => n.Spec.Name).ToHashSet(StringComparer.Ordinal);
@@ -142,6 +144,20 @@ internal sealed class RunLoop : IDisposable
         return _stop.IsStopped || timedOut ? 3
             : failed ? 1
             : 0;
+    }
+
+    // Ends the loop in the same lock as the drained check, so no read slips in between and is routed after the end.
+    private bool EndIfDrained()
+    {
+        lock (_lock)
+        {
+            if (_router.Drained && _exited.All(_readEmptyAfterExit.Contains))
+            {
+                _loopEnded = true;
+                return true;
+            }
+            return false;
+        }
     }
 
     private bool IsDrained()
@@ -249,7 +265,7 @@ internal sealed class RunLoop : IDisposable
                 }
                 lock (_lock)
                 {
-                    if (exitedBefore)
+                    if (exitedBefore && !_loopEnded)
                     {
                         // The main loop may not have noticed the exit yet; a reaped node's reads are never run-ended.
                         _router.NodeExited(node.Spec.Name);
