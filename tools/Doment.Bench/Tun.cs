@@ -46,9 +46,40 @@ internal sealed class Tun : IDisposable
         return new Tun(name, handle);
     }
 
-    public int Read(Span<byte> packet) => RandomAccess.Read(Handle, packet, 0);
+    private const int Eintr = 4;
 
-    public void Write(ReadOnlySpan<byte> packet) => RandomAccess.Write(Handle, packet, 0);
+    // RandomAccess and FileStream refuse or buffer an unseekable handle, so a packet is one read or write call.
+    public unsafe int Read(Span<byte> packet)
+    {
+        fixed (byte* p = packet)
+        {
+            nint n;
+            do
+            {
+                n = Native.read((int)Handle.DangerousGetHandle(), p, (nuint)packet.Length);
+            } while (n == -1 && Marshal.GetLastPInvokeError() == Eintr);
+            return n >= 0 ? (int)n : throw Failure("read");
+        }
+    }
+
+    public unsafe void Write(ReadOnlySpan<byte> packet)
+    {
+        fixed (byte* p = packet)
+        {
+            nint n;
+            do
+            {
+                n = Native.write((int)Handle.DangerousGetHandle(), p, (nuint)packet.Length);
+            } while (n == -1 && Marshal.GetLastPInvokeError() == Eintr);
+            if (n != packet.Length)
+            {
+                throw n < 0 ? Failure("write") : new IOException($"{Name}: short write of {n} of {packet.Length} bytes");
+            }
+        }
+    }
+
+    private IOException Failure(string call) =>
+        new($"{call} on {Name} failed: {new Win32Exception(Marshal.GetLastPInvokeError()).Message}");
 
     public void Dispose() => Handle.Dispose();
 }

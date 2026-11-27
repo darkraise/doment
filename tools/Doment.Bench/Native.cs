@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Doment.Bench;
 
@@ -77,6 +78,25 @@ internal static unsafe partial class Native
     [LibraryImport("libc", SetLastError = true)]
     public static partial int close(int fd);
 
+    [LibraryImport("libc", SetLastError = true)]
+    public static partial nint read(int fd, byte* buffer, nuint count);
+
+    [LibraryImport("libc", SetLastError = true)]
+    public static partial nint write(int fd, byte* buffer, nuint count);
+
+    public const short PollIn = 0x0001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
+
+    [LibraryImport("libc", SetLastError = true)]
+    public static partial int poll(PollFd* fds, nuint count, int timeoutMilliseconds);
+
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int access(string path, int mode);
 
@@ -138,6 +158,64 @@ internal static unsafe partial class Native
             NativeMemory.Free(envp);
             strings.ForEach(s => Marshal.FreeHGlobal(s));
         }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="argv"/> to completion with stdin from /dev/null, capturing stdout and stderr, and reaps
+    /// it with <c>waitpid</c> on its own pid. Returns null as the code when it ran out of time and was killed.
+    /// </summary>
+    public static (int? Code, string Stdout, string Stderr) Capture(IReadOnlyList<string> argv, TimeSpan timeout)
+    {
+        int* outFds = stackalloc int[2];
+        int* errFds = stackalloc int[2];
+        if (pipe2(outFds, OCloexec) != 0 || pipe2(errFds, OCloexec) != 0)
+        {
+            int errno = Marshal.GetLastPInvokeError();
+            throw new Win32Exception(errno, "pipe2 failed: " + new Win32Exception(errno).Message);
+        }
+        using var outRead = new SafeFileHandle(outFds[0], ownsHandle: true);
+        using var errRead = new SafeFileHandle(errFds[0], ownsHandle: true);
+        int pid;
+        using (var outWrite = new SafeFileHandle(outFds[1], ownsHandle: true))
+        using (var errWrite = new SafeFileHandle(errFds[1], ownsHandle: true))
+        using (var devNull = File.OpenHandle("/dev/null", FileMode.Open, FileAccess.Read))
+        {
+            pid = Spawn(
+                argv,
+                CurrentEnvironment(),
+                [((int)devNull.DangerousGetHandle(), 0), (outFds[1], 1), (errFds[1], 2)],
+                defaultSignals: false
+            );
+        }
+        using var outReader = new StreamReader(new FileStream(outRead, FileAccess.Read, 1));
+        using var errReader = new StreamReader(new FileStream(errRead, FileAccess.Read, 1));
+        var stdout = outReader.ReadToEndAsync();
+        var stderr = errReader.ReadToEndAsync();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        int status;
+        int? code = null;
+        while (true)
+        {
+            int reaped = waitpid(pid, &status, WaitNoHang);
+            if (reaped == pid)
+            {
+                code = Exited(status, out int exitCode) ? exitCode : 128 + (status & 0x7f);
+                break;
+            }
+            if (reaped == -1)
+            {
+                int errno = Marshal.GetLastPInvokeError();
+                throw new Win32Exception(errno, $"waitpid on {argv[0]} failed: {new Win32Exception(errno).Message}");
+            }
+            if (started.Elapsed >= timeout)
+            {
+                _ = kill(pid, SigKill);
+                _ = waitpid(pid, &status, 0);
+                break;
+            }
+            Thread.Sleep(1);
+        }
+        return (code, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
     }
 
     public static string[] CurrentEnvironment() =>

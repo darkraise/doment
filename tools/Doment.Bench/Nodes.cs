@@ -378,44 +378,29 @@ internal sealed class Nodes : IDisposable
     private static SetupFailure? Run(string node, string step, List<string> argv, out string stdout)
     {
         stdout = string.Empty;
-        var info = new ProcessStartInfo(argv[0])
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        argv.Skip(1).ToList().ForEach(info.ArgumentList.Add);
-        Process process;
+        // Native.Capture, not System.Diagnostics.Process: the runtime's SIGCHLD handling reaped node processes
+        // while Process children existed, so each node's waitpid failed with ECHILD.
+        (int? Code, string Stdout, string Stderr) result;
         try
         {
-            process = Process.Start(info) ?? throw new InvalidOperationException(argv[0] + " did not start");
+            result = Native.Capture(argv, CommandTimeout);
         }
-        catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+        catch (Win32Exception e)
         {
             return new SetupFailure(node, step, Launch.Quote(argv), e.Message);
         }
-        using (process)
+        stdout = result.Stdout;
+        string stderr = result.Stderr.Trim();
+        return result.Code switch
         {
-            process.StandardInput.Close();
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(CommandTimeout))
-            {
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit();
-                return new SetupFailure(node, step, Launch.Quote(argv), $"did not exit within {CommandTimeout.TotalSeconds} s");
-            }
-            stdout = output.GetAwaiter().GetResult();
-            string stderr = error.GetAwaiter().GetResult().Trim();
-            return process.ExitCode == 0
-                ? null
-                : new SetupFailure(
-                    node,
-                    step,
-                    Launch.Quote(argv),
-                    stderr.Length > 0 ? stderr : "exited " + process.ExitCode.ToString(CultureInfo.InvariantCulture)
-                );
-        }
+            0 => null,
+            null => new SetupFailure(node, step, Launch.Quote(argv), $"did not exit within {CommandTimeout.TotalSeconds} s"),
+            int code => new SetupFailure(
+                node,
+                step,
+                Launch.Quote(argv),
+                stderr.Length > 0 ? stderr : "exited " + code.ToString(CultureInfo.InvariantCulture)
+            ),
+        };
     }
 }

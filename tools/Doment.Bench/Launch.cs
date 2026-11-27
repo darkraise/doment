@@ -223,7 +223,7 @@ internal static class Launch
         }
 
         var scenario = (Scenario)loaded;
-        var clock = new MonotonicClock();
+        var clock = new RunClock();
         using var nodes = Nodes.Start(scenario, output, clock);
         if (nodes.Failure is { } failure)
         {
@@ -236,14 +236,7 @@ internal static class Launch
             return 5;
         }
 
-        // Until the run loop: wait for the waited nodes, then stop the rest.
-        nodes.Release();
-        while (!stop.IsStopped && nodes.All.Any(n => n.Spec.Wait && !n.IsReaped))
-        {
-            stop.Wait(TimeSpan.FromMilliseconds(10));
-        }
-        nodes.StopAll();
-        int exitCode = stop.IsStopped ? 3 : 0;
+        int exitCode = RunLoop.Run(scenario, seed, nodes, stop, clock, report, output);
         report.Write(reportPath, seed, sha256, exitCode);
         return exitCode;
     }
