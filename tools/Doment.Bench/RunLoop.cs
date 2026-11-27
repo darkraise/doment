@@ -19,6 +19,9 @@ internal sealed class RunClock : IBenchClock
 /// </summary>
 internal sealed class RunLoop : IDisposable
 {
+    /// <summary>The inner bench's exit code when a delivery could not be written to its node's device.</summary>
+    public const int DeviceWriteFailed = 7;
+
     private const int ReadPollMilliseconds = 20;
     private const long SpinMicroseconds = 200;
     private const int MaxWaitMilliseconds = 2;
@@ -35,8 +38,8 @@ internal sealed class RunLoop : IDisposable
     private readonly Dictionary<string, Node> _byName;
     private readonly HashSet<string> _exited = new(StringComparer.Ordinal);
     private readonly HashSet<string> _readEmptyAfterExit = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _writeFailed = new(StringComparer.Ordinal);
     private volatile bool _done;
+    private string? _writeFailure;
 
     private RunLoop(Scenario scenario, ulong seed, Nodes nodes, StopRequest stop, IBenchClock clock, ITraceSink sink)
     {
@@ -48,7 +51,9 @@ internal sealed class RunLoop : IDisposable
         _router = new Router(scenario, seed, clock, sink, nodes.All.ToDictionary(n => n.Spec.Name, n => n.Ports));
     }
 
-    /// <summary>Runs the scenario's started nodes; returns the run's exit code (0, 1 or 3).</summary>
+    /// <summary>
+    /// Runs the scenario's started nodes; returns the run's exit code (0, 1 or 3), or <see cref="DeviceWriteFailed"/>.
+    /// </summary>
     public static int Run(
         Scenario scenario,
         ulong seed,
@@ -79,6 +84,10 @@ internal sealed class RunLoop : IDisposable
         while (true)
         {
             Deliver();
+            if (_writeFailure is not null)
+            {
+                break;
+            }
             NoticeExits();
             if (_stop.IsStopped)
             {
@@ -108,6 +117,11 @@ internal sealed class RunLoop : IDisposable
         _nodes.StopAll();
         _done = true;
         readers.ForEach(r => r.Join());
+        if (_writeFailure is not null)
+        {
+            Console.Error.WriteLine("doment-bench inner: " + _writeFailure);
+            return DeviceWriteFailed;
+        }
 
         bool failed = false;
         foreach (Node node in _nodes.All)
@@ -166,10 +180,9 @@ internal sealed class RunLoop : IDisposable
             }
             catch (IOException e)
             {
-                if (_writeFailed.Add(name))
-                {
-                    Console.Error.WriteLine($"doment-bench inner: writing to node {name}'s device failed: {e.Message}");
-                }
+                // The router has already traced this packet as delivered, so the run cannot go on.
+                _writeFailure = $"writing to node {name}'s device failed: {e.Message}";
+                return;
             }
         }
     }

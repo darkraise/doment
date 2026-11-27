@@ -310,6 +310,33 @@ public sealed class RunTests
         Assert.Equal(3, run.Report.GetProperty("exitCode").GetInt32());
     }
 
+    [Fact]
+    public void DeviceWriteFailureFailsRun()
+    {
+        // A TUN device whose link is down refuses writes with EIO; the delay lets the link go down first.
+        using var run = BenchRun.Execute(
+            S.Scenario(
+                [Net("lan", "10.0.0.0/24")],
+                [
+                    Node(
+                        "receiver",
+                        "lan",
+                        "10.0.0.3",
+                        ["sh", "-c", "ip link set tun0 down && exec sleep 30"],
+                        down: Profile(delayMs: 500)
+                    ),
+                    Node("sender", "lan", "10.0.0.2", Sender(Receiver0, 5, 1000), wait: true),
+                ]
+            ),
+            []
+        );
+
+        run.AssertExit(6);
+        Assert.Contains("inner bench exited 7", run.Result.StandardError, StringComparison.Ordinal);
+        Assert.Contains("writing to node receiver's device failed", run.Result.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(run.Out, "report.json")));
+    }
+
     [Theory]
     [InlineData("TERM")]
     [InlineData("KILL")]
