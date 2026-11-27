@@ -280,3 +280,23 @@ jobs:
       - name: Probe the runner for the network test bench
         run: bash probe.sh
 ```
+
+## Idle-host lateness (A25)
+
+2026-11-27, on this host (load average 3.3 at the start, nothing else running from the session that ran it):
+`timeout 120 bash tools/bench.sh run a25.json --out <dir>` with this scenario exited 0, and all 2,000 packets were
+`delivered` on both queues.
+
+```json
+{"networks":[{"name":"lan","subnet":"10.0.0.0/24"}],
+ "nodes":[{"name":"receiver","network":"lan","address":"10.0.0.3","command":["probe","recv","--port","4000","--out","r.tsv"]},
+          {"name":"sender","network":"lan","address":"10.0.0.2","command":["probe","send","--to","10.0.0.3:4000","--count","2000","--interval-us","1000","--out","s.tsv"],"wait":true,"up":{"delayMs":20}}]}
+```
+
+`report.json`: `sender/up` `latenessUs` p50 0 µs and p99 42 µs (the limit is 1,000 µs), `delayUs` p50 and p99
+20,000 µs; `receiver/down` `latenessUs` p50 0 µs and p99 42 µs.
+
+## Epic branch CI (A18)
+
+Not run. The plan ran unattended without the owner's consent to push, so `auto/network-test-bench` was not pushed and
+A18 is owed, as is the CI probe of Task 1 (`probe/bench-ci`, kept locally). The register's row 1 says so.

@@ -180,7 +180,8 @@ Build order:
 - **Portable projects first, on Linux.** Portable projects target `net10.0`, call no operating-system-specific API,
   and are built and verified on Linux from M1 to M6. R6 (compile for linux-x64 and win-x64 on Linux) is enforced by
   the "Repository, build and NativeAOT" epic.
-- **Linux-bound** code lives in `Doment.Platform.Linux` and `Doment.Agent`.
+- **Linux-bound** code lives in `Doment.Platform.Linux`, `Doment.Agent` and the network test bench (`Doment.Bench`
+  and `Doment.Bench.Tests`).
 - **Windows-bound projects from M7**, and Windows-bound code is reached only through an interface declared in a
   portable project.
 - **The Linux solution filter from M7.** Linux builds use a solution filter without the Windows-bound projects,
@@ -419,9 +420,11 @@ checkout and on stand-in trees under `artifacts/acceptance/`, with the user's no
 
 ### Solution
 
-`doment.slnx` lists the projects of the Module map built so far, under `/src/`, and `tests/Doment.Core.Tests` under
-`/tests/`. Every project targets `net10.0`; the libraries set `IsAotCompatible`, and `Doment.Server` (`doment-server`),
-`Doment.Cli` (`doment`) and `Doment.Agent` (`doment-agent`) set `PublishAot` and `TrimmerSingleWarn=false`. The
+`doment.slnx` lists the projects of the Module map built so far, under `/src/`, the network test bench
+`tools/Doment.Bench` under `/tools/`, and `tests/Doment.Core.Tests` and `tests/Doment.Bench.Tests` under `/tests/`.
+Every project targets `net10.0`; the libraries set `IsAotCompatible`, and `Doment.Server` (`doment-server`),
+`Doment.Cli` (`doment`) and `Doment.Agent` (`doment-agent`) set `PublishAot` and `TrimmerSingleWarn=false`;
+`Doment.Bench` (`doment-bench`) does not. The
 executables share `Doment.Core.StandardOptions` (`--version`, `--help`, usage with exit 2), and the version is
 `VersionPrefix` 0.1.0 in the root `Directory.Build.props`. `tests/Directory.Build.props` holds the test package
 versions (xUnit v3 4.0.2, Microsoft Testing Platform 2.5.1). Publish output goes to `artifacts/`, which git ignores.
@@ -439,7 +442,7 @@ CSharpier version together.
 
 | Property | Set by | Values |
 |---|---|---|
-| `DomentPlatform` | `build/Doment.Platform.targets`, after the project body, from the Module map's Kind column | `portable`, `linux` (`Doment.Agent`, `Doment.Platform.Linux`) or `windows` (`Doment.Platform.Windows`, `Doment.Service`, `Doment.Session`, `Doment.App`); only a global property overrides it |
+| `DomentPlatform` | `build/Doment.Platform.targets`, after the project body, from the Module map's Kind column | `portable`, `linux` (`Doment.Agent`, `Doment.Platform.Linux`, `Doment.Bench`, `Doment.Bench.Tests`) or `windows` (`Doment.Platform.Windows`, `Doment.Service`, `Doment.Session`, `Doment.App`); only a global property overrides it |
 | `DomentSimulation` | `build/Doment.Simulation.targets` | `false` by default; `true` gives `Doment.Cli` and `Doment.Agent` the `Doment.Simulation` reference and `DOMENT_SIMULATION` |
 | `DomentFormatCheck` | `build/Doment.Format.targets`, after the project body | `true`; only a global `false` turns the format check off |
 | `DomentAuditStrict` | `build/Doment.Conventions.props` | `false` by default, `true` in `build/check.sh` |
@@ -471,11 +474,90 @@ It checks the tree that holds it, found without git, with `-c Release -p:Framewo
 -p:DomentFormatCheck=true -p:DomentAuditStrict=true` on every call. `build` builds `doment.slnx`; `portable` builds
 each portable project for linux-x64 and win-x64 (win-x64 with `PublishAot=false`); `aot` publishes each `PublishAot`
 project to `artifacts/publish/<name>/linux-x64/`, fails on any warning line, and runs the binary with `--version`;
-`test` runs `dotnet test --solution doment.slnx`. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH,
+`test` runs `dotnet test --solution doment.slnx --max-parallel-test-modules 1`, one test module at a time so the
+bench's timing tests do not share the host with another module (kept after a 2026-11-27 run with the flag passed with
+the same totals as one without), and after `check: test ok` prints the summary's `total`, `failed`, `succeeded` and
+`skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output` when the four
+are not there. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH,
 runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish, or
 `DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It
 prints `check: <step> ok` or `check: <step> failed` with indented cause lines, and last
 `check: <n> steps run, <f> failed`; it exits 0, 1 on a failure, 2 on an unknown step.
+
+## Network test bench
+
+`doment-bench` (`tools/Doment.Bench`) runs processes in isolated network namespaces behind a seeded user-space router
+with delay, jitter, loss, rate limits and the RFC 4787 NAT model (R10). It is a build-only tool: nothing ships it.
+`docs/dforge/specs/2026-11-27-network-test-bench-design.md` is its full specification.
+
+### Command
+
+```
+bash tools/bench.sh run <scenario.json> --out <dir> [--seed <n>]
+bash tools/bench.sh probe send|recv|echo|reflect ...
+```
+
+`tools/bench.sh` works from any directory. It builds the bench in Debug with its output on standard error, so standard
+output is the bench's alone, then runs it. `--seed` overrides the scenario's seed. A run writes `trace.jsonl` (one
+line per packet per queue, plus NAT mapping lines), `report.json` (seed, scenario SHA-256, exit code, setup failure,
+each node's state, times and kernel counters, each queue's fate counts and delay and lateness percentiles), and each
+node's log `nodes/<name>.log` and working directory `nodes/<name>/`.
+
+### Scenario
+
+A JSON file with `seed`, `timeoutSeconds` (default 60), `networks[]` (`name`, `subnet`), `nats[]` (`name`, `inside`,
+`outside`, `address`, `type` or `mapping` and `filtering`, `ports` `preserve` or `random`, `mappingTimeoutSeconds`
+(default 120, refreshed by outbound packets only), and a queue profile per side and direction) and `nodes[]` (`name`,
+`network`, `address`, `command`, `env`, `wait`, `up`, `down`). A queue profile holds `delayMs`, `jitterMs`,
+`lossPercent`, `rateKbps` and `queueBytes`. Node and NAT names share one namespace. A node command whose first word is
+`probe` runs the bench's own probe: `send` and `recv` write tab-separated files, `echo` returns each datagram, and
+`reflect` answers with the source address it saw.
+
+### How a run works
+
+The outer bench starts `setpriv --pdeathsig KILL -- unshare --user --map-root-user --net --pid --fork --mount
+--mount-proc --kill-child -- <bench> inner` from its main thread. The inner bench is PID 1 of those namespaces and
+starts each node with `posix_spawn` (default signal dispositions, nothing blocked) in a network namespace of its own
+behind a TUN device. It holds each namespace through a descriptor until the report is written, so a node's device and
+counters outlive its process. The router reads every device; each packet passes the sender's `up` queue and the
+receiver's `down` queue on each hop, and crosses NATs in series. Every random draw is SplitMix64 keyed by the seed,
+the queue and the packet's identity (sender, source and destination names, sequence), so a seed replays the same
+fates.
+
+Fates: `delivered`, `loss`, `queue` (rate-queue overflow), and the router's own drops `filtered`, `hairpin`,
+`no-route`, `unsupported`, `node-exited` (released after its receiver was reaped) and `run-ended` (read after the last
+waited node exited, from a node still running). The run ends when the last waited node exits and every exited node's
+device is read empty; the bench then stops the other nodes (SIGTERM, 2 s, SIGKILL) and writes the report.
+
+Exit codes, in this order: 2 usage or scenario error, 4 missing prerequisite, 5 node setup failed, 3 stopped (INT or
+TERM to the outer bench) or `timeoutSeconds` passed, 1 a node exited non-zero, 0 otherwise; 6 from the outer bench
+when the inner bench ended by a signal, exited with a code outside 0 to 5 (7 when a delivery could not be written to
+its node's device), or was killed `timeoutSeconds` plus 10 s after the launch.
+
+### Prerequisites
+
+Linux with unprivileged user, network, PID and mount namespaces; `unshare`, `nsenter` and `setpriv` (util-linux) and
+`ip` (iproute2) on `PATH`; and `/dev/net/tun` that opens read-write inside the namespaces. `run` checks all of them,
+the whole launch line included, before any node starts, and exits 4 naming what failed. The tests never skip: a
+missing prerequisite fails them.
+
+### Limits
+
+- IPv4 and UDP only: IPv6, TCP, ICMP and IP fragments are dropped and counted as `unsupported`.
+- No NAT hairpinning: such a packet is dropped as `hairpin`. M3's case of two peers behind one carrier-grade NAT
+  needs it added as a NAT option.
+- No UPnP, NAT-PMP or PCP; no burst-loss models, duplication or corruption.
+- Linux only: the bench does not run on Windows or macOS.
+- Four outcomes depend on real time and are not exact between runs: which packets a full rate-limited queue drops;
+  when a mapping expires; which of two inside endpoints gets a contended outside port; and, once jitter reorders
+  requests, which request the k-th reply of a reflecting node answers.
+- A node that binds a fixed port must pick one outside the kernel's ephemeral range; the probe's `--bind` and `--port`
+  refuse a port inside it.
+- A node whose first sends from two unbound sockets race does not get the same port ordinals on every run.
+- A packet addressed to an ephemeral port before its owner has sent from it, or to a mapping that does not exist when
+  the packet is read (expired, or guessed ahead), is keyed by the raw port number, and its draws are not repeatable.
+- Each node's TUN device has a transmit queue of 10,000 packets; a router stall longer than that queue at a node's
+  send rate loses packets before the router reads them, counted in the node's `tunTxDropped`.
 
 ## CI
 
@@ -516,9 +598,10 @@ prints `check: <step> ok` or `check: <step> failed` with indented cause lines, a
 
 Jobs run only on `[self-hosted, doment-linux]`, a ghr pool on the owner's host; no workflow names a GitHub-hosted
 label. ghr registers a runner only while a job is queued. Every runner is the user `ghrunner` with one `HOME`, so jobs
-share `~/.nuget/packages`. The jobs need `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `util-linux` (`flock`) and
-`openssh-client`, which come from ghr's managed packages (a host-wide list, `ghr package install <name>`);
-`build/ci.sh verify` names any that is missing.
+share `~/.nuget/packages`. The jobs need `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `iproute2` (`ip`),
+`util-linux` (`flock`, `unshare`, `nsenter`, `setpriv`) and `openssh-client`, which come from ghr's managed packages
+(a host-wide list, `ghr package install <name>`); `build/ci.sh verify` names any that is missing. The bench's tests
+also need `/dev/net/tun`, opened read-write.
 
 ### The secret
 
@@ -532,7 +615,9 @@ the checkout left no `core.sshCommand` and no private key under `RUNNER_TEMP`.
 with stand-ins (`tests/build/ci-pushed-branches.acceptance.sh`).
 
 - `verify` checks that the deploy key is gone, that the framework checkout is clean and holds no LFS objects, that
-  the runner has the packages above, and that the workspace has at least 20 GB free; it prints every failure.
+  the runner has the packages above (`ip`, `unshare`, `nsenter` and `setpriv` among the tools it looks for), that it
+  can open `/dev/net/tun` read-write (`DOMENT_CI_TUN` overrides the path for stand-ins), and that the workspace has at
+  least 20 GB free; it prints every failure.
 - `check` runs `build/check.sh`, then always `build/gate.sh`, and fails when either failed.
 - `acceptance` runs `tests/build/repository-build.acceptance.sh`,
   `tests/build/repository-build-nativeaot.acceptance.sh`, `tests/build/ci-pushed-branches.acceptance.sh` and
@@ -555,7 +640,8 @@ variable.
 - Gate 5, `build/ci.sh acceptance`, runs `tests/build/run.sh` (inside the NativeAOT suite) and the build acceptance
   suites when a change touches build files: any file other than C# source under `src/` or `tests/` (outside
   `tests/build/`) and Markdown under `docs/` other than the three files its `Applies` line names. It replaces the
-  earlier rule that they are part of the tests gate, because they take about 28 minutes here and 63 on CI.
+  earlier rule that they are part of the tests gate, because they take about 34 minutes here (2026-11-27, with the
+  bench tests) and took 63 on CI before the bench tests.
 - The latency and sharpness measures SM1 to SM4 are named in the file as applying from M7; they are not gates.
 
 ## Rules handed to later epics
@@ -597,6 +683,8 @@ variable.
   that epic.
 - A Windows-bound project gets `DomentPlatform=windows` from the list in `build/Doment.Platform.targets`; a new one
   is added there.
+- The Windows side leaves the `linux` projects (`DomentPlatform=linux`, the network test bench among them) out of its
+  build and test runs.
 
 ### Desktop app (M8)
 
