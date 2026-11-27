@@ -10,5 +10,5 @@
 | 3 | CI for pushed branches | docs/dforge/specs/2026-11-25-ci-pushed-branches-design.md | R8 | doing | - |
 | 4 | Gates declared | docs/dforge/specs/2026-11-27-gates-declared-design.md | R9 | doing | - |
 | 5 | Network test bench | docs/dforge/specs/2026-11-27-network-test-bench-design.md | R10 | doing | - |
-| 6 | Walking skeleton | Walking skeleton | R11 | open | - |
+| 6 | Walking skeleton | docs/dforge/specs/2026-11-27-walking-skeleton-design.md | R11 | doing | - |
 | 7 | Measurement harness | Measurement harness | R12-R13 | open | - |
