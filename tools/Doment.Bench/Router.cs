@@ -76,7 +76,9 @@ internal sealed class Router
             Drop(now, flight, flow, "run-ended");
             return;
         }
-        if (Route(flight, sender, now) is { } fate)
+        flight.Network = sender.Network;
+        flight.Attachment = sender.Name;
+        if (NextHop(flight) is { } fate)
         {
             Drop(now, flight, flow, fate);
             return;
@@ -98,86 +100,113 @@ internal sealed class Router
             {
                 Offer(flight, e.Stage + 1, e.ReleaseUs);
             }
-            else if (_exited.Contains(flight.Receiver!))
+            else if (flight.Receiver is null)
+            {
+                if (CrossNat(flight, now) is { } fate)
+                {
+                    Drop(now, flight, flight.Stages[e.Stage].Flow, fate);
+                }
+                else
+                {
+                    Offer(flight, e.Stage + 1, e.ReleaseUs);
+                }
+            }
+            else if (_exited.Contains(flight.Receiver))
             {
                 Drop(now, flight, flight.Stages[e.Stage].Flow, "node-exited");
             }
             else
             {
-                deliveries.Add(new Delivery(flight.Receiver!, flight.Packet));
+                deliveries.Add(new Delivery(flight.Receiver, flight.Packet));
             }
         }
         return deliveries;
     }
 
-    // Decides the whole path when the packet is read (spec section 5): each hop passes the sender's up queue, then the
-    // receiver's down queue; NATs translate outward when the network has no owner for the destination.
-    private string? Route(Flight flight, NodeSpec sender, long now)
+    // Adds the next hop from the flight's attachment (spec section 5): the attachment's up queue, then the down queue
+    // of the attachment that owns the destination on its network, or of the NAT it crosses when none does. Only the
+    // scenario decides the hop; the NAT's table is consulted when the packet leaves that down queue (CrossNat).
+    private string? NextHop(Flight flight)
     {
-        string network = sender.Network;
-        string attachment = sender.Name;
-        var translatedBy = new HashSet<string>(StringComparer.Ordinal);
-        var precision = NatBehaviour.EndpointIndependent;
-        for (int hop = 0; hop < MaxHops; hop++)
+        if (++flight.Hops > MaxHops)
         {
-            var view = Packet.Parse(flight.Packet);
-            string flow = Flow(view);
-            if (
-                _scenario.Nodes.FirstOrDefault(n => n.Network == network && n.Address.Equals(view.Destination.Address)) is
-                { } receiver
-            )
-            {
-                flight.Stages.Add(new Stage(_queues[$"{attachment}/up"], flow));
-                flight.Stages.Add(new Stage(_queues[$"{receiver.Name}/down"], flow));
-                flight.Receiver = receiver.Name;
-                return null;
-            }
-            if (
-                _scenario.Nats.FirstOrDefault(n => n.Outside == network && n.Address.Equals(view.Destination.Address)) is
-                { } inbound
-            )
-            {
-                if (translatedBy.Contains(inbound.Name))
-                {
-                    return "hairpin";
-                }
-                if (_tables[inbound.Name].Inbound(view.Source, view.Destination.Port, now) is not { } inside)
-                {
-                    return "filtered";
-                }
-                flight.Stages.Add(new Stage(_queues[$"{attachment}/up"], flow));
-                flight.Stages.Add(new Stage(_queues[$"{inbound.Name}.outside/down"], flow));
-                Packet.RewriteDestination(flight.Packet, inside);
-                network = inbound.Inside;
-                attachment = $"{inbound.Name}.inside";
-                continue;
-            }
-            if (_scenario.Nats.FirstOrDefault(n => n.Inside == network) is { } outbound)
-            {
-                flight.Stages.Add(new Stage(_queues[$"{attachment}/up"], flow));
-                flight.Stages.Add(new Stage(_queues[$"{outbound.Name}.inside/down"], flow));
-                if (outbound.Mapping > precision)
-                {
-                    precision = outbound.Mapping;
-                }
-                string key = $"{flight.Id.Node} {flight.Id.SourceName} {AtPrecision(flight.Id.DestinationName, precision)}";
-                if (_tables[outbound.Name].Outbound(view.Source, view.Destination, key, now) is not { } mapped)
-                {
-                    return "no-route";
-                }
-                if (mapped.Created is { } created)
-                {
-                    _sink.Mapping(created);
-                }
-                Packet.RewriteSource(flight.Packet, mapped.Outside);
-                translatedBy.Add(outbound.Name);
-                network = outbound.Outside;
-                attachment = $"{outbound.Name}.outside";
-                continue;
-            }
             return "no-route";
         }
+        var view = Packet.Parse(flight.Packet);
+        string flow = Flow(view);
+        string network = flight.Network;
+        if (
+            _scenario.Nodes.FirstOrDefault(n => n.Network == network && n.Address.Equals(view.Destination.Address)) is
+            { } receiver
+        )
+        {
+            AddHop(flight, $"{receiver.Name}/down", flow);
+            flight.Receiver = receiver.Name;
+            return null;
+        }
+        if (_scenario.Nats.FirstOrDefault(n => n.Outside == network && n.Address.Equals(view.Destination.Address)) is { } inbound)
+        {
+            if (flight.TranslatedBy.Contains(inbound.Name))
+            {
+                return "hairpin";
+            }
+            AddHop(flight, $"{inbound.Name}.outside/down", flow);
+            flight.Crossing = (inbound, Inbound: true);
+            return null;
+        }
+        if (_scenario.Nats.FirstOrDefault(n => n.Inside == network) is { } outbound)
+        {
+            AddHop(flight, $"{outbound.Name}.inside/down", flow);
+            flight.Crossing = (outbound, Inbound: false);
+            return null;
+        }
         return "no-route";
+    }
+
+    private void AddHop(Flight flight, string down, string flow)
+    {
+        flight.Stages.Add(new Stage(_queues[$"{flight.Attachment}/up"], flow));
+        flight.Stages.Add(new Stage(_queues[down], flow));
+    }
+
+    // The packet has reached the NAT: it filters or translates with the mappings of this moment, so a packet lost or
+    // still queued before the NAT neither opens nor refreshes a mapping.
+    private string? CrossNat(Flight flight, long now)
+    {
+        var (nat, inbound) = flight.Crossing!.Value;
+        var view = Packet.Parse(flight.Packet);
+        if (inbound)
+        {
+            if (_tables[nat.Name].Inbound(view.Source, view.Destination.Port, now) is not { } inside)
+            {
+                return "filtered";
+            }
+            Packet.RewriteDestination(flight.Packet, inside);
+            flight.Network = nat.Inside;
+            flight.Attachment = $"{nat.Name}.inside";
+        }
+        else
+        {
+            if (nat.Mapping > flight.Precision)
+            {
+                flight.Precision = nat.Mapping;
+            }
+            string key = $"{flight.Id.Node} {flight.Id.SourceName} {AtPrecision(flight.Id.DestinationName, flight.Precision)}";
+            if (_tables[nat.Name].Outbound(view.Source, view.Destination, key, now) is not { } mapped)
+            {
+                return "no-route";
+            }
+            if (mapped.Created is { } created)
+            {
+                _sink.Mapping(created);
+            }
+            Packet.RewriteSource(flight.Packet, mapped.Outside);
+            flight.TranslatedBy.Add(nat.Name);
+            flight.Network = nat.Outside;
+            flight.Attachment = $"{nat.Name}.outside";
+        }
+        flight.Crossing = null;
+        return NextHop(flight);
     }
 
     private void Offer(Flight flight, int stage, long timeUs)
@@ -316,5 +345,11 @@ internal sealed class Router
         public byte[] Packet { get; } = packet;
         public List<Stage> Stages { get; } = [];
         public string? Receiver { get; set; }
+        public string Network { get; set; } = "";
+        public string Attachment { get; set; } = "";
+        public HashSet<string> TranslatedBy { get; } = new(StringComparer.Ordinal);
+        public NatBehaviour Precision { get; set; } = NatBehaviour.EndpointIndependent;
+        public (NatSpec Nat, bool Inbound)? Crossing { get; set; }
+        public int Hops { get; set; }
     }
 }

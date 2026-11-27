@@ -294,6 +294,47 @@ public sealed class RouterTests
         Assert.Null(router.NextDeadlineMicroseconds);
     }
 
+    [Fact]
+    public void PacketLostBeforeNatOpensNoMapping()
+    {
+        var lossy = QueueProfile.None with { LossPercent = 100 };
+        var s = Build(
+            [Net("internet", "203.0.113.0/24"), Net("home", "192.168.1.0/24")],
+            [Nat("home-nat", "home", "internet", "203.0.113.10", filtering: NatBehaviour.AddressAndPortDependent)],
+            [Node("c", "home", "192.168.1.2", up: lossy), Node("r1", "internet", "203.0.113.20")]
+        );
+        var (router, _, sink) = Start(s);
+
+        router.Read("c", PacketTests.Udp("192.168.1.2", 5000, "203.0.113.20", 4000, [1]));
+        Assert.Empty(router.Release());
+
+        Assert.Equal("loss", Assert.Single(sink.Packets).Fate);
+        Assert.Empty(sink.Mappings);
+        Assert.Null(TrySend(router, "r1", "203.0.113.20:4000", "203.0.113.10:5000"));
+        Assert.Equal("filtered", sink.Router.Last().Fate);
+    }
+
+    [Fact]
+    public void NatFilterOpensWhenThePacketArrives()
+    {
+        var s = Build(
+            [Net("internet", "203.0.113.0/24"), Net("home", "192.168.1.0/24")],
+            [Nat("home-nat", "home", "internet", "203.0.113.10", filtering: NatBehaviour.AddressAndPortDependent)],
+            [Node("c", "home", "192.168.1.2", up: Delay(50)), Node("r1", "internet", "203.0.113.20")]
+        );
+        var (router, clock, sink) = Start(s);
+
+        router.Read("c", PacketTests.Udp("192.168.1.2", 5000, "203.0.113.20", 4000, [1]));
+        clock.NowMicroseconds = 10_000;
+        Assert.Null(TrySend(router, "r1", "203.0.113.20:4000", "203.0.113.10:5000"));
+        Assert.Empty(sink.Mappings);
+
+        clock.NowMicroseconds = 50_000;
+        Assert.Equal("r1", Assert.Single(router.Release()).Node);
+        Assert.Equal(50_000, Assert.Single(sink.Mappings).TimeUs);
+        Assert.Equal("c", Send(router, "r1", "203.0.113.20:4000", "203.0.113.10:5000").Node);
+    }
+
     private static List<string> IdentityRun(int ephemeral)
     {
         var lossy = new QueueProfile(10, 5, 30, null, 65536);
