@@ -1,0 +1,98 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+
+namespace Doment.Core.Transport;
+
+public sealed class UdpDatagramSocket : IDatagramSocket
+{
+    // Poll in slices so that a Dispose from another thread ends a receive: closing the socket does not wake poll().
+    private const int SliceMicroseconds = 50_000;
+
+    private readonly Socket _socket;
+    private volatile bool _disposed;
+
+    private UdpDatagramSocket(Socket socket) => _socket = socket;
+
+    public SocketAddress LocalAddress => (_socket.LocalEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.Any, 0)).Serialize();
+
+    public static UdpDatagramSocket Open(IPEndPoint? bind)
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        try
+        {
+            if (bind is not null)
+            {
+                socket.Bind(bind);
+            }
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+
+        return new UdpDatagramSocket(socket);
+    }
+
+    public void Send(ReadOnlySpan<byte> datagram, SocketAddress to)
+    {
+        try
+        {
+            if (!_socket.IsBound)
+            {
+                // An explicit bind, where the stack would bind implicitly, so that LocalAddress names the port.
+                _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+            }
+
+            _socket.SendTo(datagram, SocketFlags.None, to);
+        }
+        catch (ObjectDisposedException) { }
+        catch (SocketException)
+        {
+            // UDP is best effort: a datagram the stack refuses is a lost datagram.
+        }
+    }
+
+    public bool TryReceive(Span<byte> buffer, SocketAddress from, TimeSpan timeout, out int length)
+    {
+        length = 0;
+        long deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
+        try
+        {
+            while (!_disposed)
+            {
+                long remaining = deadline - Stopwatch.GetTimestamp();
+                if (remaining <= 0 && !_socket.Poll(0, SelectMode.SelectRead))
+                {
+                    return false;
+                }
+
+                long micros = Math.Clamp(remaining * 1_000_000 / Stopwatch.Frequency, 0, SliceMicroseconds);
+                if (!_socket.Poll((int)micros, SelectMode.SelectRead) || _disposed)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    length = _socket.ReceiveFrom(buffer, SocketFlags.None, from);
+                    return true;
+                }
+                catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+                {
+                    // An ICMP port-unreachable for an earlier send (Windows): no datagram, keep receiving.
+                }
+            }
+        }
+        catch (ObjectDisposedException) { }
+
+        return false;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _socket.Dispose();
+    }
+}
