@@ -126,6 +126,10 @@ internal sealed class Node : IDisposable
 internal sealed class Nodes : IDisposable
 {
     private const int Mtu = 1500;
+
+    // The kernel drops a node's outgoing packets once its device's queue is full; the default 500 packets cover
+    // only about 50 ms of a run-loop reader stall at 10,000 packets per second, which a loaded host does reach.
+    private const int TxQueueLength = 10_000;
     private static readonly TimeSpan NamespaceWait = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(2);
@@ -271,7 +275,20 @@ internal sealed class Nodes : IDisposable
             ("check", [.. In(ns), "ip", "link", "show", device]),
             ("ipv6", [.. In(ns), "sh", "-c", disableIpv6]),
             ("address", [.. In(ns), "ip", "addr", "add", address, "dev", device]),
-            ("mtu", [.. In(ns), "ip", "link", "set", device, "mtu", Mtu.ToString(CultureInfo.InvariantCulture)]),
+            (
+                "mtu",
+                [
+                    .. In(ns),
+                    "ip",
+                    "link",
+                    "set",
+                    device,
+                    "mtu",
+                    Mtu.ToString(CultureInfo.InvariantCulture),
+                    "txqueuelen",
+                    TxQueueLength.ToString(CultureInfo.InvariantCulture),
+                ]
+            ),
             ("link", [.. In(ns), "ip", "link", "set", device, "up"]),
             ("route", [.. In(ns), "ip", "route", "add", "default", "dev", device]),
             ("loopback", [.. In(ns), "ip", "link", "set", "lo", "up"]),
