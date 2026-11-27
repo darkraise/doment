@@ -437,11 +437,16 @@ internal static partial class ScenarioLoader
         {
             return null;
         }
-        for (int i = 1; i < command.Count - 1; i++)
+        // After `probe <mode>`, every probe option takes one value.
+        for (int i = 2; i < command.Count; i += 2)
         {
             if (command[i] is not ("--port" or "--bind"))
             {
                 continue;
+            }
+            if (i + 1 == command.Count)
+            {
+                return new ScenarioError(path, $"{command[i]} has no value");
             }
             string value = command[i + 1];
             if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is < 1 or > 65535)

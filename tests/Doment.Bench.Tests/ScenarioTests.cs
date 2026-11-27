@@ -55,6 +55,15 @@ public sealed class ScenarioTests
         Assert.Equal(60, Assert.IsType<Scenario>(ScenarioLoader.Load(root.ToJsonString())).TimeoutSeconds);
     }
 
+    [Fact]
+    public void ProbeOptionValuesAreNotOptions()
+    {
+        var root = JsonNode.Parse(Example)!.AsObject();
+        root["nodes"]![1]!["command"] = new JsonArray("probe", "send", "--to", "203.0.113.20:4000", "--out", "--port");
+
+        Assert.IsType<Scenario>(ScenarioLoader.Load(root.ToJsonString()));
+    }
+
     [Theory]
     [InlineData("full-cone", "EndpointIndependent", "EndpointIndependent")]
     [InlineData("restricted-cone", "EndpointIndependent", "AddressDependent")]
@@ -85,6 +94,7 @@ public sealed class ScenarioTests
     [InlineData("no node waits", "$.nodes")]
     [InlineData("probe port in the ephemeral range", "$.nodes[0].command")]
     [InlineData("probe bind in the ephemeral range", "$.nodes[1].command")]
+    [InlineData("probe port without a value", "$.nodes[0].command")]
     public void InvalidScenariosNameTheirPath(string edit, string path)
     {
         var root = JsonNode.Parse(Example)!.AsObject();
@@ -94,7 +104,7 @@ public sealed class ScenarioTests
 
         Assert.Equal(path, error.JsonPath);
         Assert.NotEmpty(error.Message);
-        if (edit.StartsWith("probe", StringComparison.Ordinal))
+        if (edit.EndsWith("ephemeral range", StringComparison.Ordinal))
         {
             Assert.Contains("32768-60999", error.Message, StringComparison.Ordinal);
         }
@@ -155,6 +165,9 @@ public sealed class ScenarioTests
                 break;
             case "probe port in the ephemeral range":
                 Nodes(root)[0]!["command"] = new JsonArray("probe", "reflect", "--port", "40000");
+                break;
+            case "probe port without a value":
+                Nodes(root)[0]!["command"] = new JsonArray("probe", "reflect", "--port");
                 break;
             case "probe bind in the ephemeral range":
                 Nodes(root)[1]!["command"]!.AsArray().Add("--bind");
