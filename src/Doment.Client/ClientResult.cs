@@ -1,0 +1,57 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Doment.Protocol.Skeleton;
+
+namespace Doment.Client;
+
+public sealed record ClientResult(
+    uint Session,
+    string Peer,
+    uint Requested,
+    bool Accepted,
+    long Complete,
+    long Incomplete,
+    long Late,
+    long Missing,
+    long Corrupt,
+    long OutOfOrder,
+    uint RingDrops,
+    IReadOnlyList<KeyValuePair<string, long>> Rejected,
+    bool Ended,
+    int ExitCode,
+    BusyReason? Busy
+)
+{
+    // One line, the thirteen fields in the spec's order; ExitCode and Busy are not written.
+    public string ToJson()
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream))
+        {
+            json.WriteStartObject();
+            json.WriteString("session", Session.ToString("x8", CultureInfo.InvariantCulture));
+            json.WriteString("peer", Peer);
+            json.WriteNumber("requested", Requested);
+            json.WriteBoolean("accepted", Accepted);
+            json.WriteNumber("complete", Complete);
+            json.WriteNumber("incomplete", Incomplete);
+            json.WriteNumber("late", Late);
+            json.WriteNumber("missing", Missing);
+            json.WriteNumber("corrupt", Corrupt);
+            json.WriteNumber("outOfOrder", OutOfOrder);
+            json.WriteNumber("ringDrops", RingDrops);
+            json.WriteStartObject("rejected");
+            foreach (KeyValuePair<string, long> rejection in Rejected)
+            {
+                json.WriteNumber(rejection.Key, rejection.Value);
+            }
+
+            json.WriteEndObject();
+            json.WriteBoolean("ended", Ended);
+            json.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+}
