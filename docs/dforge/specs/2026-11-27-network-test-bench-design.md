@@ -13,7 +13,8 @@
    flow meets the same loss and jitter draws at every queue on every run. Four things are not exact, because they
    depend on real time: which packets a full rate-limited queue drops; when a mapping expires; which of two inside
    endpoints gets a contended outside port; and, once jitter reorders requests, which request the k-th reply of a
-   reflecting node answers.
+   reflecting node answers. Exactness also assumes each node first uses its unbound sockets in the same order on
+   every run (section 6).
 3. **NAT scope in M1.** Asked: the full RFC 4787 mapping and filtering model with chaining now, one NAT type now, or no
    NAT in M1. Answer: **"Full model now (Recommended)"**.
 4. **Settling CI capability.** Asked: probe the CI VM as the plan's first task (with the owner's OK before the push),
@@ -49,7 +50,14 @@ Out of scope, each recorded as a limit in `docs/architecture.md`: IPv6, TCP, ICM
 counted as `unsupported`); NAT hairpinning (dropped as `hairpin`, section 5; M3's case of two peers behind one
 carrier-grade NAT needs it added as a NAT option); UPnP, NAT-PMP and PCP; burst-loss models, duplication and
 corruption; running the bench on Windows or macOS; and exactness for the four time-dependent outcomes decision 2
-names.
+names. Three limits come from naming ports (section 6):
+
+- A node that binds a fixed port must pick one outside the kernel's ephemeral range; the probe's `--bind` and `--port`
+  refuse a port inside it.
+- A node whose first sends from two unbound sockets race does not get the same port ordinals on every run.
+- A packet can be addressed to an ephemeral port before its owner has sent from it, or to a mapping of such a port
+  that does not exist when the packet is read (expired, or guessed ahead). It is keyed by the raw number, and its
+  draws are not repeatable.
 
 ## 2. Where it stands (checked 2026-11-27)
 
@@ -206,7 +214,8 @@ on standard input. The bench then:
 1. waits, for up to 5 seconds, until `/proc/<pid>/ns/net` differs from its own, so that the node has entered its new
    namespace; it then opens that file and holds the descriptor until `report.json` is written, so the namespace and
    its device outlive the node's process; every later step reaches the namespace through that descriptor
-   (`nsenter --net=<path>`), not through the PID;
+   (`nsenter --net=/proc/<inner bench pid>/fd/<n>` and `ip link set <dev> netns <that path>`), not through the PID,
+   because .NET opens files close-on-exec and a child cannot use its own `/proc/self/fd`;
 2. creates a TUN device, moves it into that namespace, and checks that it is there;
 3. gives it the node's address, a 1500-byte MTU and a default route, brings `lo` up, and turns IPv6 off;
 4. writes one line to the pipe, so the node's command starts with its network already up.
@@ -222,10 +231,14 @@ network. A packet addressed to the outside address of a NAT the packet has alrea
 `hairpin`. Any other packet with no owner is dropped as `no-route`. A packet to a NAT's outside address passes that
 NAT's filter (or is dropped as `filtered`), is translated inward and is delivered on the inside network. On each hop,
 the packet passes the sender's `up` queue, then the receiver's `down` queue. A packet released for a node whose
-process has exited is not written to its device and is counted as `node-exited`.
+process has exited is not written to its device and is counted as `node-exited`. A node counts as exited from the
+moment the bench has reaped its process; a packet released before that moment is written and counts as `delivered`.
+A node is its started process, so a command that leaves a child behind and exits is treated as exited.
 
-**End of run.** After the last waited node exits, the router keeps running until every queue is empty, then stops the
-other nodes, reads each node's counters through its held descriptor, and writes the report.
+**End of run.** When the last waited node exits, the router marks that time. It keeps running until the device of
+every exited node has been read empty, and every packet read before the mark, or read from an exited node, has met
+its fate. A packet read after the mark from a node that is still running is dropped as `run-ended`. The bench then
+stops the other nodes, reads each node's counters through its held descriptor, and writes the report.
 
 **Exit codes,** checked in this order:
 
@@ -239,17 +252,35 @@ other nodes, reads each node's counters through its held descriptor, and writes 
 
 ## 6. Fates, queues and repeatability
 
-When the router reads a packet from a node's TUN device, it tags the packet with its identity. The identity holds:
+When the router reads a packet from a node's TUN device, it tags the packet with its identity. The kernel picks an
+unbound socket's port at random on every run, so the identity names ports rather than using their numbers.
+
+**Port names.** At setup the bench reads `net.ipv4.ip_local_port_range` in each node's namespace (32768 to 60999 by
+default). A port outside that range is named by its number. A port inside it, on a node's address, is named by its
+ordinal among that node's ports in the range, in order of first use as a source port. Until the node has sent from
+it, the port keeps its number.
+
+**The identity holds:**
 
 - the sending node;
-- the destination address and port as sent, before any NAT;
-- the source port's ordinal among that node's source ports, in order of first use;
-- the packet's sequence number in that flow from that node, starting at 0.
+- the source port's name;
+- the destination's name;
+- the sequence number among that node's packets with the same source and destination names, starting at 0.
 
-The raw source port is left out, because the kernel picks an unbound socket's port at random on every run. A single
-socket's packets reach the TUN device in the order the node sent them. So the identity depends only on what the node
-sent and in what order, not on timing. Translation does not change it, and the trace still prints the real addresses
-and ports.
+**The destination's name** is fixed when the packet is read:
+
+- For a node's address, it is the address and the port's name on that node.
+- For a NAT's outside address and a port that a mapping holds at that moment, it can follow the mapping's inside
+  source inward through chained NATs to a node's port that is named by ordinal. In that case it is the NAT's address,
+  that node and that ordinal.
+- In every other case, it is the address and port as sent.
+
+The owner of a destination address is found from the scenario alone (the sender's network, then outward), so naming
+adds no dependence on timing beyond the limits in section 1. A single socket's packets reach the TUN device in the
+order the node sent them. So the identity depends only on what the node sent and in what order, not on timing.
+Translation does not change it, and the trace still prints the real addresses and ports. A simpler rule, the ordinal
+of the destination among one socket's destinations in order of first use, was rejected: two clients that first
+contact one server at about the same time would swap the draws of the server's two reply flows.
 
 A queue processes each packet in three steps:
 
@@ -261,14 +292,21 @@ A queue processes each packet in three steps:
 
 Each draw is `Fate(seed, queue, identity, draw)`: SplitMix64 applied to a fixed combination of its inputs. `queue` is
 the attachment name and direction, and `draw` is 0 for loss and 1 for jitter. NAT port assignment with
-`ports: random` uses the same function: the NAT's name stands in for the queue; the inside node, the source-port
-ordinal and (for dependent mappings) the destination stand in for the identity; and the attempt number is the draw.
+`ports: random` uses the same function, and the attempt number is the draw. The key is made of:
+
+- the NAT's name;
+- the identity's sending node and source-port name;
+- the destination's name, to the precision (address, or address and port) of the most specific mapping type among
+  this NAT and the NATs inside it on the packet's chain.
+
+So a NAT outside a `symmetric` NAT tells apart the two outer mappings one inside socket needs.
 The generator is not `System.Random`, whose algorithm .NET does not promise to keep, and not `HashCode`, which is
 seeded per process.
 
 So a packet meets the same loss and jitter draws at every queue on every run with the same seed, however packets are
 reordered by jitter, dropped by a full queue, or encrypted with keys that change between runs. The condition is that
-each node sends the same packets of each flow in the same order. The four outcomes decision 2 names depend on real
+each node sends the same packets of each flow in the same order, and first uses its unbound sockets in the same
+order. The four outcomes decision 2 names depend on real
 time and are not exact. None of them changes the draws of any other packet, and the trace keeps them apart by fate.
 
 The scheduler holds delayed packets in a priority queue on a monotonic clock. It waits until about 200 µs before the
@@ -278,11 +316,14 @@ time minus the scheduled time.
 ## 7. Trace, report and probe
 
 - `<dir>/trace.jsonl` holds one JSON object per packet per queue, in the order decided:
-  `{"t":<µs since start>,"queue":"<attachment>/<up|down>","node":"<sender>","flow":"<src>:<port>><dst>:<port>",
-  "seq":<sequence>,"bytes":<size>,"fate":"<delivered|loss|queue>","delayUs":<assigned delay>}`.
-  - `flow` is the real addresses and ports at that queue, and `seq` is the identity's.
+  `{"t":<µs since start>,"queue":"<attachment>/<up|down>","node":"<sender>","id":"<source name>><destination name>",
+  "flow":"<src>:<port>><dst>:<port>","seq":<sequence>,"bytes":<size>,"fate":"<delivered|loss|queue>",
+  "delayUs":<assigned delay>}`.
+  - `id` and `seq` are the identity's, so two runs compare line by line. `flow` is the real addresses and ports at
+    that queue, which differ between runs for an unbound socket.
   - `delayUs` is `delayMs` plus the jitter draw; time spent in the rate queue is not included.
-  - Drops the router makes outside any queue (`no-route`, `hairpin`, `filtered`, `unsupported`, `node-exited`) are
+  - Drops the router makes outside any queue (`no-route`, `hairpin`, `filtered`, `unsupported`, `node-exited`,
+    `run-ended`) are
     lines with `"queue":"router"`. A packet without ports (ICMP, a later fragment) has a `flow` of addresses only and
     no `seq`.
   - The trace also holds one object for each NAT mapping created or expired.
@@ -297,7 +338,9 @@ time minus the scheduled time.
   number and the send time, taken just before the send call. Output files are tab-separated, one line per datagram.
   - `probe send --to <addr:port> [--to ...] [--bind <port>] [--count <n>] [--size <bytes>] [--interval-us <µs>]
     [--start-after-ms <ms>] [--listen-ms <ms>] --out <file>` sends `--count` packets (default 1000, 64 bytes, every 100
-    µs), taking the destinations in turn. It then keeps its socket open for `--listen-ms` (default 0). It records
+    µs), taking the destinations in turn, from one socket. That socket is unbound unless `--bind` gives its port.
+    `--bind` and `--port` refuse a port inside the ephemeral range (exit 2). It then keeps its socket open for
+    `--listen-ms` (default 0). It records
     every packet it sent, and every datagram it received with that datagram's source address and port and its
     payload's reported address, if any.
   - `probe recv --port <p> --out <file>` asks for a 4 MiB receive buffer and records every datagram with its source,
@@ -371,7 +414,10 @@ It then runs:
 - the two process probes of section 2: SIGTERM is ignored by the `unshare --fork` parent, and a SIGKILL of the
   `setpriv` parent takes the namespace with it;
 - a signal-reset probe: a node started through the section 5 mechanism under a shell that ignores SIGINT and SIGQUIT
-  shows `SigIgn` and `SigBlk` of 0.
+  shows `SigIgn` and `SigBlk` of 0;
+- a held-descriptor probe: hold a descriptor on a child's `/proc/<pid>/ns/net`, move a TUN device in by that path,
+  let the child exit, then read `ip -s link` and `/proc/net/snmp` through `nsenter --net=/proc/<holder>/fd/<n>`. The
+  device must still be listed. This host passes it (2026-11-27, as `nobody`).
 
 The branch is pushed only after the owner's OK in that session. The job is re-run until each of the two machines has
 run it, telling them apart by the log header's `Machine name`. After five re-runs that have not reached the second
@@ -391,7 +437,7 @@ A7. [test, high] For each of the nine mapping and filtering combinations, an RFC
 A8. [test, high] Through a double NAT, and through a carrier-grade NAT (home NAT inside a `100.64.0.0/10` network inside a second NAT), a reflector sees the outermost NAT's outside address, and its replies reach the inside node.
 A9. [test, high] A mapping idle for longer than `mappingTimeoutSeconds` (2 in the test) expires: the trace records the expiry, and an inbound packet to it is dropped as `filtered`.
 A10. [test, neg, high] A node cannot reach another network's private address when no NAT path leads there, or any address on the host's own networks: each such packet is dropped as `no-route`, and a UDP listener the test opens on a host address receives nothing.
-A11. [test, high] Each invalid input in a table (overlapping subnets on one chain, an address outside its subnet, a duplicate name, an unknown network, two NATs with one inside network, a NAT cycle, `jitterMs` above `delayMs`, an unknown property, an existing `--out` directory) makes `run` exit 2 with a message naming the JSON path or the argument.
+A11. [test, high] Each invalid input in a table (overlapping subnets on one chain, an address outside its subnet, a duplicate name, an unknown network, two NATs with one inside network, a NAT cycle, `jitterMs` above `delayMs`, an unknown property, an existing `--out` directory, a `probe` port inside the ephemeral range) makes `run` exit 2 with a message naming the JSON path or the argument.
 A12. [test, high] With a prerequisite missing (`PATH` without `unshare`; `DOMENT_BENCH_TUN` naming a path that cannot be opened), `run` exits 4, names the missing item or carries the failing command and its error, and starts no node.
 A13. [test, neg, high] After a normal run, a timed-out run, a run whose outer bench gets SIGTERM (exit 3, with `report.json` written), and a run whose outer bench is killed with SIGKILL, no process the run started is alive, and the host namespace shows no new network interface.
 A14. [test, high] `run` exits 1 when a waited node exits non-zero, and also when a node without `wait` exits non-zero before the run ends; the report names each node and code, and its output is in `<dir>/nodes/<name>.log`.
@@ -404,11 +450,12 @@ A20. [test, neg, high] A packet from an inside node to its own NAT's outside add
 A21. [test, high] When a node setup step fails (a stand-in `ip` first on `PATH` that fails on `addr add`), `run` exits 5; standard error and `report.json` name the node, the step, the command and its error output, and no process the run started is left alive.
 A22. [test, high] Run through `bash build/check.sh test`: twenty nodes started at once each see their own address on their TUN device, with `lo` up, in the first command they run, and each node's `/proc/<pid>/status` shows `SigIgn` and `SigBlk` of 0.
 A23. [test, high] `build/ci.sh verify` fails with an annotation naming the package when a stand-in tree lacks `ip`, `unshare`, `nsenter` or `setpriv`, and naming the device when `DOMENT_CI_TUN` cannot be opened read-write.
-A24. [test, neg, high] With `lossPercent` 0 and no rate limit, no packet in any end-to-end test's trace has a fate other than `delivered` or `node-exited`, or a fate the test provokes on purpose (`no-route`, `hairpin`, `unsupported`, `filtered`).
+A24. [test, neg, high] With `lossPercent` 0 and no rate limit, no packet in any end-to-end test's trace has a fate other than `delivered`, `node-exited` or `run-ended`, or a fate the test provokes on purpose (`no-route`, `hairpin`, `unsupported`, `filtered`).
 A25. [demo, high] On this host, idle, a run of 2,000 packets with `delayMs` 20 reports a p99 lateness of at most 1 ms.
 A26. [test, high] When the inner bench is killed by a signal, `run` exits 6 and prints that the inner bench ended by a signal; and with `timeoutSeconds` 3 and an inner bench that does not end (a test hook), the outer bench kills the launch by 13 seconds after it started, and `run` exits 6.
 A27. [test, high] Two home networks, both `192.168.1.0/24`, behind two different NATs, each with a node at `192.168.1.2`: both nodes reach one reflector, which sees the two NATs' outside addresses.
-A28. [test, high] Packets still delayed for a receiver whose process has already exited are counted as `node-exited`, not `delivered`, and that receiver's kernel counters are still in the report.
+A28. [test, high] Packets released at least 100 ms after their receiver's process exited are counted as `node-exited`, not `delivered`, and that receiver's kernel counters are still in the report.
+A29. [test, high] A sender that does not bind its port sends to a `probe echo` node and listens; `jitterMs` 10 is on the echo node's `up` queue and `lossPercent` 5 on the sender's `down` queue, and the request direction has no impairment. Once with both nodes on one network, and once with the sender behind a `preserve` NAT, three runs with the same seed lose the same set of reply sequence numbers and give the same `delayUs` for each reply at each queue.
 
 ## Riskiest assumption
 
@@ -453,6 +500,19 @@ all applied:
 - Riskiest assumption: kept, with the two sysctls added.
 - Nits: `lo` up, the node's user, working directory and environment, how the bench is found, the extra UDP
   counters, the send-time rule, the default for `timeoutSeconds`, and `--out` outcomes, all applied.
+
+From `dforge:judge-fable`, round 2, 2026-11-27 (`.dforge/spec-review-2026-11-27-network-test-bench-design-2-report.md`),
+all applied:
+
+- Node namespace lifetime: adequate. The `nsenter` path form is stated, task 1 gains the held-descriptor probe (which
+  passed on this host), the `node-exited` boundary is defined, and the end-of-run drain is bounded by a mark and the
+  fate `run-ended` (sections 5 and 8, A24, A28).
+- Packet identity, source side: adequate. `--bind` is defined, and the default is an unbound socket (section 7).
+- Packet identity, destination side (a new High): ports are named by number outside the ephemeral range and by
+  per-node ordinal inside it, for both source and destination. Three limits are added (sections 1 and 6, A11, A29).
+- NAT `ports: random` key: it is built from port names, at the precision of the most specific mapping on the
+  chain (section 6).
+- Trace: every line gains an `id` field (section 7).
 
 ## Critic findings
 
