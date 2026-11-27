@@ -165,6 +165,7 @@ A3_ROWS=(
   "tests/Doment.Protocol.Tests/Doment.Protocol.Tests.csproj|Doment.Protocol.csproj"
   "tests/Doment.Simulation.Tests/Doment.Simulation.Tests.csproj|Doment.Simulation.csproj"
   "tests/Doment.Worker.Tests/Doment.Worker.Tests.csproj|Doment.Simulation.csproj Doment.Worker.csproj"
+  "tests/Doment.Host.Tests/Doment.Host.Tests.csproj|Doment.Host.csproj Doment.Simulation.csproj"
   "tools/Doment.Bench/Doment.Bench.csproj|"
   "tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj|Doment.Bench.csproj"
 )
@@ -363,7 +364,7 @@ t_A7() {
   rc_is 0
   has '^check: portable ok$'
   local p rid
-  for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests Doment.Protocol.Tests Doment.Simulation.Tests Doment.Worker.Tests; do
+  for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests Doment.Protocol.Tests Doment.Simulation.Tests Doment.Worker.Tests Doment.Host.Tests; do
     for rid in linux-x64 win-x64; do
       count_is "^check: portable ${p//./\\.} $rid\$" 1
     done
@@ -497,7 +498,7 @@ t_A18() {
 
 # Processes started by a check.sh run carry A19_MARK in their environment, so processes of other sessions on the
 # machine do not count.
-A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Protocol\.Tests|Doment\.Simulation\.Tests|Doment\.Worker\.Tests|Doment\.Bench\.Tests|doment-bench)(\.dll)?$'
+A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Protocol\.Tests|Doment\.Simulation\.Tests|Doment\.Worker\.Tests|Doment\.Host\.Tests|Doment\.Bench\.Tests|doment-bench)(\.dll)?$'
 a19_leftovers() { # prints "<pid> <command>" for each marked process of those names
   local pid exe
   for pid in $(ls /proc | grep -E '^[0-9]+$'); do

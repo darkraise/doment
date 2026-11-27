@@ -1,0 +1,229 @@
+using System.Globalization;
+using System.Net;
+using Doment.Core.Seams;
+using Doment.Core.Transport;
+using Doment.Protocol.Skeleton;
+using Doment.Worker;
+
+namespace Doment.Host;
+
+// One streaming session. The endpoint's receive thread calls every public member; the sender thread only streams
+// fragments, then repeats End and raises NoBye.
+internal sealed class HostSession : IDisposable
+{
+    private const int EndRepeats = 10;
+    private const int SteadyFrom = 100;
+    private const int SteadyTo = 1100;
+    private static readonly TimeSpan TakeTimeout = TimeSpan.FromMilliseconds(100);
+
+    private readonly IMediaLink _link;
+    private readonly IDatagramSocket _socket;
+    private readonly IMonotonicClock _clock;
+    private readonly CancellationTokenSource _senderStop = new();
+    private readonly byte[] _senderBuffer = new byte[SkeletonLimits.MaxDatagram];
+    private readonly Thread _sender;
+    private int _framesSent;
+    private int _workerReason;
+    private bool _noBye;
+    private bool _workerReported;
+    private long _steadyAllocatedBytes = -1;
+
+    private HostSession(
+        uint id,
+        SocketAddress peer,
+        StreamParameters parameters,
+        IMediaLink link,
+        IDatagramSocket socket,
+        IMonotonicClock clock
+    )
+    {
+        Id = id;
+        Peer = peer;
+        PeerText = Format(peer);
+        Parameters = parameters;
+        _link = link;
+        _socket = socket;
+        _clock = clock;
+        LastHeard = clock.Now;
+        _sender = new Thread(Send) { IsBackground = true, Name = "doment-host-sender" };
+    }
+
+    public uint Id { get; }
+
+    public SocketAddress Peer { get; }
+
+    public string PeerText { get; }
+
+    public StreamParameters Parameters { get; }
+
+    public long LastHeard { get; set; }
+
+    public bool WorkerEnded => Volatile.Read(ref _workerReason) != 0;
+
+    public bool NoBye => Volatile.Read(ref _noBye);
+
+    public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
+
+    // The link has started; the caller has sent the Accept, so the client sees it before any fragment.
+    public static HostSession Open(
+        uint id,
+        SocketAddress peer,
+        StreamParameters parameters,
+        IMediaLink link,
+        IDatagramSocket socket,
+        IMonotonicClock clock
+    )
+    {
+        var session = new HostSession(id, peer, parameters, link, socket, clock);
+        session._sender.Start();
+        return session;
+    }
+
+    public static string Format(SocketAddress address)
+    {
+        var any = new IPEndPoint(
+            address.Family == System.Net.Sockets.AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any,
+            0
+        );
+        return any.Create(address).ToString() ?? string.Empty;
+    }
+
+    public bool IsFrom(uint id, SocketAddress from) => id == Id && from.Equals(Peer);
+
+    public void ReportWorker(TextWriter log)
+    {
+        int reason = Volatile.Read(ref _workerReason);
+        if (reason == 0 || _workerReported)
+        {
+            return;
+        }
+
+        _workerReported = true;
+        if ((EndReason)reason != EndReason.Done)
+        {
+            log.WriteLine("worker " + ((EndReason)reason).Identifier());
+        }
+    }
+
+    // stopping: the endpoint is shutting down, so one End with reason Stopped goes out and no Bye is awaited.
+    public void Close(string end, bool stopping, Span<long> rejected, TextWriter log, Span<byte> buffer)
+    {
+        _senderStop.Cancel();
+        _sender.Join();
+        _link.Stop();
+        while (_link.Take(TimeSpan.Zero, CancellationToken.None, out RingLease lease) == RingTake.Lease)
+        {
+            _link.Release(lease);
+        }
+
+        EndReason worker = _link.EndReason ?? EndReason.Stopped;
+        if (Volatile.Read(ref _workerReason) == 0)
+        {
+            Volatile.Write(ref _workerReason, (int)worker);
+        }
+
+        int framesSent = Volatile.Read(ref _framesSent);
+        if (stopping)
+        {
+            int n = SkeletonWriter.WriteEnd(buffer, Id, (uint)framesSent, (uint)_link.RingDrops, EndReason.Stopped);
+            _socket.Send(buffer[..n], Peer);
+        }
+
+        ReportWorker(log);
+        long total = 0;
+        foreach (long count in rejected)
+        {
+            total += count;
+        }
+
+        log.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"session {Id:x8} close peer {PeerText} frames {framesSent} ringDrops {_link.RingDrops} recreated {_link.Recreations} rejected {total} end {end} worker {worker.Identifier()}"
+            )
+        );
+        for (int i = 0; i < rejected.Length; i++)
+        {
+            if (rejected[i] > 0)
+            {
+                log.WriteLine(
+                    string.Create(CultureInfo.InvariantCulture, $"rejected {((Rejection)i).Identifier()} {rejected[i]}")
+                );
+            }
+        }
+
+        rejected.Clear();
+    }
+
+    public void Dispose()
+    {
+        _link.Dispose();
+        _senderStop.Dispose();
+    }
+
+    private void Send()
+    {
+        CancellationToken stop = _senderStop.Token;
+        int sent = 0;
+        long allocatedAtSteadyFrom = 0;
+        while (true)
+        {
+            RingTake take = _link.Take(TakeTimeout, stop, out RingLease lease);
+            if (take == RingTake.Timeout)
+            {
+                continue;
+            }
+
+            if (take != RingTake.Lease)
+            {
+                if (take == RingTake.End)
+                {
+                    break;
+                }
+
+                return;
+            }
+
+            ReadOnlySpan<byte> frame = lease.Bytes;
+            int count = Fragmenter.Count(frame.Length);
+            for (int i = 0; i < count; i++)
+            {
+                int n = Fragmenter.Write(_senderBuffer, Id, lease.FrameNumber, frame, i);
+                _socket.Send(_senderBuffer.AsSpan(0, n), Peer);
+            }
+
+            _link.Release(lease);
+            sent++;
+            Volatile.Write(ref _framesSent, sent);
+            if (sent == SteadyFrom)
+            {
+                allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+            }
+            else if (sent == SteadyTo)
+            {
+                Volatile.Write(ref _steadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom);
+            }
+        }
+
+        EndReason reason = _link.EndReason ?? EndReason.Stopped;
+        Volatile.Write(ref _workerReason, (int)reason);
+        long interval = _clock.Frequency / 5;
+        long next = _clock.Now;
+        for (int i = 0; i < EndRepeats; i++)
+        {
+            if (!_clock.WaitUntil(next, stop))
+            {
+                return;
+            }
+
+            int n = SkeletonWriter.WriteEnd(_senderBuffer, Id, (uint)sent, (uint)_link.RingDrops, reason);
+            _socket.Send(_senderBuffer.AsSpan(0, n), Peer);
+            next += interval;
+        }
+
+        if (_clock.WaitUntil(next, stop))
+        {
+            Volatile.Write(ref _noBye, true);
+        }
+    }
+}
