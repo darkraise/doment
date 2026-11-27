@@ -15,6 +15,7 @@
     <Project Path="tests/Doment.Core.Tests/Doment.Core.Tests.csproj" />
     <Project Path="tests/Doment.Protocol.Tests/Doment.Protocol.Tests.csproj" />
     <Project Path="tests/Doment.Simulation.Tests/Doment.Simulation.Tests.csproj" />
+    <Project Path="tests/Doment.Worker.Tests/Doment.Worker.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Doment.Bench/Doment.Bench.csproj" />

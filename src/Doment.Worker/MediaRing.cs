@@ -1,0 +1,262 @@
+using System.Diagnostics;
+using Doment.Protocol.Skeleton;
+
+namespace Doment.Worker;
+
+public enum RingTake
+{
+    Lease,
+    Timeout,
+    End,
+    Stopped,
+}
+
+public readonly struct RingSlot
+{
+    private readonly byte[] _buffer;
+
+    internal RingSlot(byte[] buffer, int index)
+    {
+        _buffer = buffer;
+        Index = index;
+    }
+
+    public Span<byte> Bytes => _buffer;
+
+    internal int Index { get; }
+}
+
+public readonly struct RingLease
+{
+    private readonly byte[] _buffer;
+    private readonly int _length;
+
+    internal RingLease(byte[] buffer, int index, uint frameNumber, int length, bool first, bool last)
+    {
+        _buffer = buffer;
+        _length = length;
+        Index = index;
+        FrameNumber = frameNumber;
+        First = first;
+        Last = last;
+    }
+
+    public uint FrameNumber { get; }
+
+    public bool First { get; }
+
+    public bool Last { get; }
+
+    public ReadOnlySpan<byte> Bytes => _buffer.AsSpan(0, _length);
+
+    internal int Index { get; }
+}
+
+// One producer thread and one consumer thread. Every state change happens under one lock and allocates nothing.
+public sealed class MediaRing : IDisposable
+{
+    private enum SlotState : byte
+    {
+        Free,
+        Writing,
+        Published,
+        Leased,
+    }
+
+    private readonly Lock _gate = new();
+    private readonly ManualResetEventSlim _signal = new(false);
+    private readonly byte[][] _buffers;
+    private readonly SlotState[] _states;
+    private readonly uint[] _frameNumbers;
+    private readonly int[] _lengths;
+    private readonly bool[] _firsts;
+    private readonly bool[] _lasts;
+    private readonly int[] _free;
+    private readonly int[] _published;
+    private int _freeHead;
+    private int _freeCount;
+    private int _publishedHead;
+    private int _publishedCount;
+    private long _drops;
+    private EndReason? _ended;
+    private CancellationToken _registeredToken;
+    private CancellationTokenRegistration _registration;
+
+    public MediaRing(int slots, int slotBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(slots, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(slotBytes, 1);
+        _buffers = new byte[slots][];
+        _states = new SlotState[slots];
+        _frameNumbers = new uint[slots];
+        _lengths = new int[slots];
+        _firsts = new bool[slots];
+        _lasts = new bool[slots];
+        _free = new int[slots];
+        _published = new int[slots];
+        for (int i = 0; i < slots; i++)
+        {
+            _buffers[i] = new byte[slotBytes];
+            _free[i] = i;
+        }
+
+        _freeCount = slots;
+    }
+
+    public long Drops => Interlocked.Read(ref _drops);
+
+    public EndReason? Ended
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _ended;
+            }
+        }
+    }
+
+    public bool TryAcquire(out RingSlot slot)
+    {
+        lock (_gate)
+        {
+            if (_freeCount == 0)
+            {
+                Interlocked.Increment(ref _drops);
+                slot = default;
+                return false;
+            }
+
+            int index = _free[_freeHead];
+            _freeHead = (_freeHead + 1) % _free.Length;
+            _freeCount--;
+            _states[index] = SlotState.Writing;
+            slot = new RingSlot(_buffers[index], index);
+            return true;
+        }
+    }
+
+    public void Publish(in RingSlot slot, uint frameNumber, int length, bool first, bool last)
+    {
+        int index = slot.Index;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, _buffers[index].Length);
+        lock (_gate)
+        {
+            if (_states[index] != SlotState.Writing)
+            {
+                throw new InvalidOperationException("the slot was not acquired");
+            }
+
+            _frameNumbers[index] = frameNumber;
+            _lengths[index] = length;
+            _firsts[index] = first;
+            _lasts[index] = last;
+            _states[index] = SlotState.Published;
+            _published[(_publishedHead + _publishedCount) % _published.Length] = index;
+            _publishedCount++;
+        }
+
+        _signal.Set();
+    }
+
+    public void Complete(EndReason reason)
+    {
+        lock (_gate)
+        {
+            _ended ??= reason;
+        }
+
+        _signal.Set();
+    }
+
+    public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
+    {
+        lease = default;
+        Register(stop);
+        long deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
+        while (true)
+        {
+            if (stop.IsCancellationRequested)
+            {
+                return RingTake.Stopped;
+            }
+
+            lock (_gate)
+            {
+                if (_publishedCount > 0)
+                {
+                    int index = _published[_publishedHead];
+                    _publishedHead = (_publishedHead + 1) % _published.Length;
+                    _publishedCount--;
+                    _states[index] = SlotState.Leased;
+                    lease = new RingLease(
+                        _buffers[index],
+                        index,
+                        _frameNumbers[index],
+                        _lengths[index],
+                        _firsts[index],
+                        _lasts[index]
+                    );
+                    return RingTake.Lease;
+                }
+
+                if (_ended is not null)
+                {
+                    return RingTake.End;
+                }
+
+                _signal.Reset();
+            }
+
+            // Checked after the reset: a cancel that lands before it is seen here, one that lands after it sets the
+            // signal through the registration.
+            if (stop.IsCancellationRequested)
+            {
+                return RingTake.Stopped;
+            }
+
+            long remaining = deadline - Stopwatch.GetTimestamp();
+            if (remaining <= 0)
+            {
+                return RingTake.Timeout;
+            }
+
+            _signal.Wait(TimeSpan.FromSeconds((double)remaining / Stopwatch.Frequency));
+        }
+    }
+
+    public void Release(in RingLease lease)
+    {
+        int index = lease.Index;
+        lock (_gate)
+        {
+            if (_states[index] != SlotState.Leased)
+            {
+                throw new InvalidOperationException("the lease was not taken");
+            }
+
+            _states[index] = SlotState.Free;
+            _free[(_freeHead + _freeCount) % _free.Length] = index;
+            _freeCount++;
+        }
+    }
+
+    public void Dispose()
+    {
+        _registration.Dispose();
+        _signal.Dispose();
+    }
+
+    // One registration per token, made by the consumer thread, so a waiting Take allocates nothing at steady state.
+    private void Register(CancellationToken stop)
+    {
+        if (!stop.CanBeCanceled || stop == _registeredToken)
+        {
+            return;
+        }
+
+        _registration.Dispose();
+        _registeredToken = stop;
+        _registration = stop.UnsafeRegister(static state => ((ManualResetEventSlim)state!).Set(), _signal);
+    }
+}
