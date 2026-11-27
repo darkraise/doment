@@ -25,6 +25,24 @@
    seeded fates and a user-space NAT model; (B) kernel veth, `netem` and nftables scripted in bash; (C) a loopback UDP
    proxy without namespaces. Answer: **"A: user-space router (Recommended)"**.
 
+7. **A5's bound.** Asked at the spec review whether 5 ms p99 lateness is the right gate-2 bound for the shared CI
+   machines. Answer: **"Right"**.
+8. **A17's budget.** Asked at the spec review whether 120 seconds for `Doment.Bench.Tests` is acceptable, given gate
+   5's six further runs. Answer: **"Right"**.
+9. **Hairpinning.** Asked at the spec review (Fable left it undecided) whether hairpinning stays out of M1, dropped as
+   `hairpin`. Answer: **"Keep out of M1 (Recommended)"**.
+10. **Gate 5 cost.** Asked at the spec review (Fable left it undecided) whether to accept the bench tests' cost in gate
+    5, share one test-step run between suite cases, or add a switch that skips them. Answer: **"Accept it
+    (Recommended)"**: the recorded gate 5 durations are updated (section 8).
+11. **Adjacent finding.** Asked at the spec review whether to fold in row 5 of
+    `docs/dforge/registers/2026-11-27-gates-declared.md`: a stray standard-error line from t_A19's
+    `/proc/$q/cmdline` read in `tests/build/repository-build-nativeaot.acceptance.sh`, a file this epic edits. Answer:
+    **"Fold it in (Recommended)"** (section 8, A30).
+
+Finish: merge
+
+Worktree: in-place
+
 Approaches weighed: B was the do-less option, and decision 2 rules it out because `netem` draws from an unseeded
 kernel random source; nftables also cannot express endpoint-independent or address-dependent filtering without
 hand-written state. C fails "isolated networks" and would show nodes the proxy's address instead of a mapped one.
@@ -380,9 +398,14 @@ The pinned values the epic changes, all build files, so gate 5 applies to the br
   - the project count going from 10 to 12, with its "ten projects" descriptions;
   - the linux-project count going from 1 to 3, naming the three;
   - `proj_path` and `projects_all` learning the `tools/` path and the second `tests/` path;
-  - its portable case gaining the same `hasnt` line.
+  - its portable case gaining the same `hasnt` line;
+  - t_A19's `/proc/$q/cmdline` read sending its own redirection error to `/dev/null`. A process that exits between
+    `qa_procs` listing it and the read made bash print a `No such file or directory` line (decision 11).
 
   The portable count stays at nine.
+- `docs/dforge/gates.md` (its prose and gate 5's `Why`) and `docs/architecture.md`'s Gates section: the recorded gate
+  5 durations, measured again on this host once the bench tests are in (decision 10). The CI figure is updated from
+  the epic branch's `acceptance` job.
 - `build/ci.sh verify`: `ip` (`iproute2`), `unshare`, `nsenter` and `setpriv` (`util-linux`) join its tool list. It
   also fails with an annotation when `/dev/net/tun` cannot be opened read-write (`DOMENT_CI_TUN` overrides the path
   for stand-ins). `tests/build/ci-pushed-branches.acceptance.sh` gains a stand-in case for each, and `DOMENT_CI_TUN`
@@ -431,7 +454,7 @@ A1. [test, high] A scenario with two nodes on one network and no impairment deli
 A2. [test, high] With `lossPercent` 5 on the sender's `up` queue and seed 42, 20,000 probe packets lose between 4.5% and 5.5%; the trace's `loss` count equals the count of sequence numbers missing at the receiver, and the report's kernel drop counters are 0.
 A3. [test, high] With `jitterMs` 10 on the sender's `up` queue and `lossPercent` 5 on the receiver's `down` queue, and a sender that does not bind its port, three runs with the same seed give the same set of lost probe sequence numbers and the same `delayUs` for each sequence number at each queue; a run with a different seed gives a different set.
 A4. [test, high] With `delayMs` 40 and `jitterMs` 10, every assigned delay in the trace is between 30 ms and 50 ms; every measured one-way delay is at least 30 ms, and the measured mean is within 2 ms of the assigned mean.
-A5. [test, medium] Over 2,000 delayed packets, the report's p99 lateness is at most 5 ms. Q: is 5 ms the right bound for gate 2 on the shared CI machines, given that A25 demonstrates 1 ms on an idle host?
+A5. [test, confirmed] Over 2,000 delayed packets, the report's p99 lateness is at most 5 ms.
 A6. [test, high] With `rateKbps` 10000, a sender offering 20 Mbit/s for 5 seconds is received at between 9.5 and 10.5 Mbit/s of IPv4 bytes, and the excess appears in the trace as `queue` drops.
 A7. [test, high] For each of the nine mapping and filtering combinations, an RFC 5780-style check from an inside node against two reflectors, on two addresses with two ports each, observes the configured mapping (same or different outside port per destination) and filtering (which unsolicited senders get through).
 A8. [test, high] Through a double NAT, and through a carrier-grade NAT (home NAT inside a `100.64.0.0/10` network inside a second NAT), a reflector sees the outermost NAT's outside address, and its replies reach the inside node.
@@ -443,7 +466,7 @@ A13. [test, neg, high] After a normal run, a timed-out run, a run whose outer be
 A14. [test, high] `run` exits 1 when a waited node exits non-zero, and also when a node without `wait` exits non-zero before the run ends; the report names each node and code, and its output is in `<dir>/nodes/<name>.log`.
 A15. [test, neg, high] An IPv4 TCP packet, an ICMP echo, and an IPv4 fragment are not forwarded; each is a `router` line with fate `unsupported` in the trace and is counted in the report.
 A16. [test, high] Gates 1 to 4 pass with `Doment.Bench` and `Doment.Bench.Tests` in `doment.slnx`, both `linux`; the portable step still builds nine projects, and `aot` publishes no bench.
-A17. [demo, medium] `Doment.Bench.Tests` finishes in under 120 seconds on this host. Q: is 120 seconds an acceptable addition to gate 2 on every change, given that gate 5 runs the test step six more times on a build-file change?
+A17. [demo, confirmed] `Doment.Bench.Tests` finishes in under 120 seconds on this host.
 A18. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two machines, re-run until both have run it. On each, its log's test summary lines show the expected total and `skipped: 0`. The `acceptance` job ends `success`.
 A19. [demo, high] `docs/architecture.md` holds every change section 8 lists: the "Network test bench" section; the `Doment.Bench` Module map row with Kind `Linux-bound`; the Solution paragraph naming both projects; `iproute2` in the Runners list; the `verify` bullet naming the new checks; the Linux-bound line and the `DomentPlatform` row naming the bench projects; and the Windows build and CI rule.
 A20. [test, neg, high] A packet from an inside node to its own NAT's outside address is not delivered and is counted as `hairpin`.
@@ -456,6 +479,7 @@ A26. [test, high] When the inner bench is killed by a signal, `run` exits 6 and 
 A27. [test, high] Two home networks, both `192.168.1.0/24`, behind two different NATs, each with a node at `192.168.1.2`: both nodes reach one reflector, which sees the two NATs' outside addresses.
 A28. [test, high] Packets released at least 100 ms after their receiver's process exited are counted as `node-exited`, not `delivered`, and that receiver's kernel counters are still in the report.
 A29. [test, high] A sender that does not bind its port sends to a `probe echo` node and listens; `jitterMs` 10 is on the echo node's `up` queue and `lossPercent` 5 on the sender's `down` queue, and the request direction has no impairment. Once with both nodes on one network, and once with the sender behind a `preserve` NAT, three runs with the same seed lose the same set of reply sequence numbers and give the same `delayUs` for each reply at each queue.
+A30. [test, neg, high] t_A19's `/proc/$q/cmdline` read, given the PID of a process that has exited, prints nothing to standard error. A run of `tests/build/repository-build-nativeaot.acceptance.sh '^A19$'` passes and prints no line containing `/cmdline`.
 
 ## Riskiest assumption
 
