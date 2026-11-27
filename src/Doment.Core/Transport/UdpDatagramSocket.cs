@@ -42,14 +42,14 @@ public sealed class UdpDatagramSocket : IDatagramSocket
             return;
         }
 
-        if (!_socket.IsBound)
-        {
-            // An explicit bind, where the stack would bind implicitly, so that LocalAddress names the port.
-            _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
-        }
-
         try
         {
+            if (!_socket.IsBound)
+            {
+                // An explicit bind, where the stack would bind implicitly, so that LocalAddress names the port.
+                _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+            }
+
             _socket.SendTo(datagram, SocketFlags.None, to);
         }
         catch (ObjectDisposedException) { }
@@ -109,7 +109,12 @@ public sealed class UdpDatagramSocket : IDatagramSocket
                 or SocketError.NetworkDown
                 or SocketError.ConnectionRefused
                 or SocketError.ConnectionReset
-                or SocketError.MessageSize;
+                or SocketError.MessageSize
+                // A reply goes to the address a datagram came from, which the peer controls (port 0, a broadcast
+                // address): the stack's refusal is a lost datagram, not a reason to end the session.
+                or SocketError.InvalidArgument
+                or SocketError.AccessDenied
+                or SocketError.AddressNotAvailable;
 
     public void Dispose()
     {

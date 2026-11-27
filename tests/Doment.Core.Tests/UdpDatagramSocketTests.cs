@@ -82,6 +82,16 @@ public sealed class UdpDatagramSocketTests
         Assert.Equal(SocketError.AddressFamilyNotSupported, e.SocketErrorCode);
     }
 
+    [Theory]
+    [InlineData("127.0.0.1", 0)]
+    [InlineData("255.255.255.255", 9300)]
+    public void PeerControlledDestinationsAreLost(string address, int port)
+    {
+        using var socket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+
+        socket.Send(new byte[8], new IPEndPoint(IPAddress.Parse(address), port).Serialize());
+    }
+
     [Fact]
     public void SteadyStateDoesNotAllocate()
     {
