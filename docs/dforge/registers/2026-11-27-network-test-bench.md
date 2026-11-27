@@ -5,6 +5,7 @@
 
 | # | Item | Assigned | Acceptance | State | Note |
 |---|---|---|---|---|---|
-| 1 | R10 A scripted test bench runs two or more doment processes on isolated networks with configurable delay, jitter, loss, rate limit and NAT behaviour, gives repeatable results, and runs in CI on this Linux machine. | docs/dforge/plans/2026-11-27-network-test-bench.md | A1-A15, A17, A18, A20-A29 | planned | - |
-| 2 | The test bench and the measurement harness are build-only tools under tools/ (test bench half). | docs/dforge/plans/2026-11-27-network-test-bench.md | A16, A19 | planned | - |
-| 3 | t_A19's /proc/$q/cmdline fallback read in tests/build/repository-build-nativeaot.acceptance.sh can print one stray stderr line (gates-declared register row 5, folded in by decision 11) | docs/dforge/plans/2026-11-27-network-test-bench.md | A30 | planned | - |
+| 1 | R10 A scripted test bench runs two or more doment processes on isolated networks with configurable delay, jitter, loss, rate limit and NAT behaviour, gives repeatable results, and runs in CI on this Linux machine. | docs/dforge/plans/2026-11-27-network-test-bench.md | A1-A15, A17, A18, A20-A29 | doing | A18 owed: auto/network-test-bench not pushed (no push consent in the unattended run); the Task 1 CI probe is owed too (probe/bench-ci not pushed) |
+| 2 | The test bench and the measurement harness are build-only tools under tools/ (test bench half). | docs/dforge/plans/2026-11-27-network-test-bench.md | A16, A19 | doing | - |
+| 3 | t_A19's /proc/$q/cmdline fallback read in tests/build/repository-build-nativeaot.acceptance.sh can print one stray stderr line (gates-declared register row 5, folded in by decision 11) | docs/dforge/plans/2026-11-27-network-test-bench.md | A30 | doing | - |
+| 4 | Push probe/bench-ci and run its CI probe on both doment-linux machines (Task 1; the auto run performs no push) | docs/dforge/plans/2026-11-27-network-test-bench.md | - | deferred | auto run: push never performed; branch kept locally at af339e4 |
