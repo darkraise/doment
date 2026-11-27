@@ -44,7 +44,8 @@ internal sealed class BenchRun : IDisposable
         IReadOnlyDictionary<string, string?>? environment = null,
         TimeSpan? timeout = null,
         bool ignoreInterrupts = false,
-        Action<BenchRun, RunningBench>? during = null
+        Action<BenchRun, RunningBench>? during = null,
+        bool ignoreChildSignal = false
     )
     {
         var run = new BenchRun(Directory.CreateTempSubdirectory("bench-run-").FullName);
@@ -58,7 +59,9 @@ internal sealed class BenchRun : IDisposable
         }
 
         string[] linksBefore = Links();
-        using (var bench = BenchProcess.Start(args, env, timeout ?? TimeSpan.FromSeconds(90), ignoreInterrupts))
+        using (
+            var bench = BenchProcess.Start(args, env, timeout ?? TimeSpan.FromSeconds(90), ignoreInterrupts, ignoreChildSignal)
+        )
         {
             during?.Invoke(run, bench);
             if (run._signaled is { } signaled)

@@ -30,24 +30,28 @@ internal static class BenchProcess
         IEnumerable<string> arguments,
         IReadOnlyDictionary<string, string?>? environment = null,
         TimeSpan? timeout = null,
-        bool ignoreInterrupts = false
+        bool ignoreInterrupts = false,
+        bool ignoreChildSignal = false
     )
     {
-        var info = new ProcessStartInfo(ignoreInterrupts ? "sh" : DotnetHost())
+        List<string> line = [DotnetHost(), BenchDll, .. arguments];
+        if (ignoreInterrupts)
+        {
+            line = ["sh", "-c", "trap \"\" INT QUIT; exec \"$0\" \"$@\"", .. line];
+        }
+        if (ignoreChildSignal)
+        {
+            // A shell cannot leave SIGCHLD ignored for its children; env from coreutils 8.31 can.
+            line = ["env", "--ignore-signal=CHLD", .. line];
+        }
+        var info = new ProcessStartInfo(line[0])
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-        if (ignoreInterrupts)
-        {
-            info.ArgumentList.Add("-c");
-            info.ArgumentList.Add("trap \"\" INT QUIT; exec \"$0\" \"$@\"");
-            info.ArgumentList.Add(DotnetHost());
-        }
-        info.ArgumentList.Add(BenchDll);
-        foreach (string argument in arguments)
+        foreach (string argument in line.Skip(1))
         {
             info.ArgumentList.Add(argument);
         }

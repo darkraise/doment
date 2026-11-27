@@ -9,6 +9,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        Native.DefaultChildSignal();
         if (args.Length == 0)
         {
             return UsageError();

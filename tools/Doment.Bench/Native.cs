@@ -9,6 +9,7 @@ internal static unsafe partial class Native
 {
     public const int SigKill = 9;
     public const int SigTerm = 15;
+    private const int SigChld = 17;
     public const int WaitNoHang = 1;
     public const int OCloexec = 0x80000;
     public const int AccessExecute = 1;
@@ -65,6 +66,15 @@ internal static unsafe partial class Native
 
     [LibraryImport("libc", SetLastError = true)]
     public static partial int kill(int pid, int signal);
+
+    [LibraryImport("libc", EntryPoint = "signal")]
+    private static partial nint SetDisposition(int signal, nint handler);
+
+    /// <summary>
+    /// Sets SIGCHLD to its default disposition. A parent that left it ignored would make the kernel reap every child
+    /// at once, so neither <c>waitpid</c> nor <see cref="System.Diagnostics.Process"/> could see one exit.
+    /// </summary>
+    public static void DefaultChildSignal() => _ = SetDisposition(SigChld, 0);
 
     [LibraryImport("libc")]
     private static partial int sigfillset(void* signals);

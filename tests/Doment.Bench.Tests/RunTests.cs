@@ -338,6 +338,21 @@ public sealed class RunTests
     }
 
     [Fact]
+    public void IgnoredChildSignalStillReapsNodes()
+    {
+        using var run = BenchRun.Execute(
+            S.Scenario([Net("lan", "10.0.0.0/24")], [Node("three", "lan", "10.0.0.2", ["sh", "-c", "exit 3"], wait: true)]),
+            [],
+            timeout: TimeSpan.FromSeconds(40),
+            ignoreChildSignal: true
+        );
+
+        run.AssertExit(1);
+        Assert.Equal("exited", run.ReportNode("three").GetProperty("state").GetString());
+        Assert.Equal(3, run.ReportNode("three").GetProperty("exitCode").GetInt32());
+    }
+
+    [Fact]
     public void DeviceReadFailureFailsRun()
     {
         // Deleting the device detaches the router's descriptor, so its next read fails with EBADFD.
