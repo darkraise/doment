@@ -16,6 +16,7 @@ internal static class Program
         return args[0] switch
         {
             "--help" when args.Length == 1 => Help(),
+            "probe" => Probe.Run(args.AsSpan(1)),
             _ => UsageError(),
         };
     }
