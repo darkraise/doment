@@ -86,12 +86,13 @@ internal sealed class RunLoop : IDisposable
         Stopwatch? drained = null;
         while (true)
         {
+            // Exits first, so a packet released for a node reaped during the wait is counted node-exited.
+            NoticeExits();
             Deliver();
             if (Volatile.Read(ref _deviceFailure) is not null)
             {
                 break;
             }
-            NoticeExits();
             if (_stop.IsStopped)
             {
                 break;
@@ -107,7 +108,12 @@ internal sealed class RunLoop : IDisposable
             }
             if (drained is not null && drained.Elapsed >= Settle)
             {
-                break;
+                // A node reaped during the settle has packets the router may not have read yet.
+                if (IsDrained())
+                {
+                    break;
+                }
+                drained = null;
             }
             WaitForWork();
         }
@@ -243,6 +249,11 @@ internal sealed class RunLoop : IDisposable
                 }
                 lock (_lock)
                 {
+                    if (exitedBefore)
+                    {
+                        // The main loop may not have noticed the exit yet; a reaped node's reads are never run-ended.
+                        _router.NodeExited(node.Spec.Name);
+                    }
                     _router.Read(node.Spec.Name, buffer[..n]);
                 }
                 _wake.Set();
