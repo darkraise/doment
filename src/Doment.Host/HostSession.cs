@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
@@ -27,6 +28,7 @@ internal sealed class HostSession : IDisposable
     private bool _noBye;
     private bool _workerReported;
     private long _steadyAllocatedBytes = -1;
+    private ExceptionDispatchInfo? _failure;
 
     private HostSession(
         uint id,
@@ -61,6 +63,10 @@ internal sealed class HostSession : IDisposable
     public bool WorkerEnded => Volatile.Read(ref _workerReason) != 0;
 
     public bool NoBye => Volatile.Read(ref _noBye);
+
+    // What ended the sender thread abnormally (a send that failed for a reason other than loss), for the receive
+    // thread to close the session and rethrow.
+    public ExceptionDispatchInfo? Failure => Volatile.Read(ref _failure);
 
     public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
@@ -162,6 +168,20 @@ internal sealed class HostSession : IDisposable
     }
 
     private void Send()
+    {
+        try
+        {
+            Stream();
+        }
+#pragma warning disable CA1031 // Handed to the receive thread, which closes the session and rethrows it from Run.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            Volatile.Write(ref _failure, ExceptionDispatchInfo.Capture(e));
+        }
+    }
+
+    private void Stream()
     {
         CancellationToken stop = _senderStop.Token;
         int sent = 0;

@@ -304,6 +304,34 @@ public sealed class HostEndpointTests
         Assert.Equal("rejected short 1", Assert.Single(LinesAfter(host, second)));
     }
 
+    [Theory]
+    [InlineData(MessageType.Fragment, 20)]
+    [InlineData(MessageType.Accept, 2)]
+    public void SendFailureClosesTheSessionAndLeavesRun(MessageType failOn, int nth)
+    {
+        var fakes = new List<FakeMediaLink>();
+        var network = new SimulatedDatagramNetwork();
+        using var host = new HostHarness(
+            Track(fakes, CaptureStatus.Ok, publish: 30),
+            new FailingSocket(network.Open(HostHarness.HostAddress), failOn, nth),
+            network
+        );
+        using var a = host.Client(ClientA, 1, keepalive: true);
+        a.Hello(Short);
+        if (failOn == MessageType.Accept)
+        {
+            a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+            a.Hello(Short);
+        }
+
+        Assert.True(host.WaitEnded(Generous), "Run did not return");
+        Assert.IsType<System.Net.Sockets.SocketException>(host.RunFailure);
+        Assert.Contains(" end stopped ", CloseLine(host).Text, StringComparison.Ordinal);
+        FakeMediaLink link = Assert.Single(fakes);
+        Assert.True(link.StopCalled);
+        Assert.True(link.Disposed);
+    }
+
     [Fact]
     public void RecreatedCountOverInProcessLink()
     {
@@ -340,11 +368,15 @@ public sealed class HostEndpointTests
         Assert.Equal(0, host.Endpoint.SenderSteadyAllocatedBytes);
     }
 
-    private static Func<IMediaLink> Track(List<FakeMediaLink> fakes, CaptureStatus start) =>
+    private static Func<IMediaLink> Track(List<FakeMediaLink> fakes, CaptureStatus start, uint publish = 5) =>
         () =>
         {
-            var fake = new FakeMediaLink(start);
-            fakes.Add(fake);
+            var fake = new FakeMediaLink(start, publish);
+            lock (fakes)
+            {
+                fakes.Add(fake);
+            }
+
             return fake;
         };
 
@@ -440,9 +472,11 @@ internal sealed class HostHarness : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Thread _thread;
     private int _linksCreated;
+    private Exception? _runFailure;
 
-    public HostHarness(Func<IMediaLink> links, IDatagramSocket? socket = null)
+    public HostHarness(Func<IMediaLink> links, IDatagramSocket? socket = null, SimulatedDatagramNetwork? network = null)
     {
+        Network = network ?? new SimulatedDatagramNetwork();
         Endpoint = new HostEndpoint(
             socket ?? Network.Open(HostAddress),
             () =>
@@ -453,11 +487,28 @@ internal sealed class HostHarness : IDisposable
             SystemClock.Instance,
             Log
         );
-        _thread = new Thread(() => Endpoint.Run(_stop.Token)) { IsBackground = true };
+        _thread = new Thread(() =>
+        {
+            try
+            {
+                Endpoint.Run(_stop.Token);
+            }
+#pragma warning disable CA1031 // Recorded for the test to assert on.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                Volatile.Write(ref _runFailure, e);
+            }
+        })
+        {
+            IsBackground = true,
+        };
         _thread.Start();
     }
 
-    public SimulatedDatagramNetwork Network { get; } = new();
+    public SimulatedDatagramNetwork Network { get; }
+
+    public Exception? RunFailure => Volatile.Read(ref _runFailure);
 
     public LogWriter Log { get; } = new();
 
@@ -474,6 +525,8 @@ internal sealed class HostHarness : IDisposable
 
     public ScriptedClient Client(IPEndPoint address, uint session, bool autoBye = true, bool keepalive = false) =>
         new(Network.Open(address), HostAddress.Serialize(), session, autoBye, keepalive);
+
+    public bool WaitEnded(TimeSpan within) => _thread.Join(within);
 
     public bool Stop(TimeSpan within)
     {

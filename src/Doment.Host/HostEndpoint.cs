@@ -46,7 +46,18 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         }
         finally
         {
-            socket.Dispose();
+            try
+            {
+                // Reached with a session still open only when an exception is leaving Run.
+                if (_session is not null)
+                {
+                    Close("stopped", stopping: false);
+                }
+            }
+            finally
+            {
+                socket.Dispose();
+            }
         }
     }
 
@@ -107,10 +118,25 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         }
 
         IMediaLink link = links();
-        CaptureStatus status = link.Start(
-            new CaptureFormat(parameters.Width, parameters.Height, parameters.FramesPerSecond),
-            parameters.Frames
-        );
+        CaptureStatus status;
+        SocketAddress peer = Copy(from);
+        try
+        {
+            status = link.Start(
+                new CaptureFormat(parameters.Width, parameters.Height, parameters.FramesPerSecond),
+                parameters.Frames
+            );
+            if (status == CaptureStatus.Ok)
+            {
+                Accept(id, parameters, peer);
+            }
+        }
+        catch
+        {
+            link.Dispose();
+            throw;
+        }
+
         if (status != CaptureStatus.Ok)
         {
             link.Dispose();
@@ -118,8 +144,6 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
             return;
         }
 
-        SocketAddress peer = Copy(from);
-        Accept(id, parameters, peer);
         HostSession session = HostSession.Open(id, peer, parameters, link, socket, clock);
         _session = session;
         Volatile.Write(ref _lastSession, session);
@@ -136,6 +160,12 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         if (_session is not { } active)
         {
             return;
+        }
+
+        if (active.Failure is { } failure)
+        {
+            Close("stopped", stopping: false);
+            failure.Throw();
         }
 
         active.ReportWorker(log);
