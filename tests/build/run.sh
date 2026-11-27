@@ -138,7 +138,7 @@ new_doment_repo() {
     [[ -f $REPO_ROOT/$path ]] || continue
     mkdir -p "$dir/$(dirname "$path")"
     cp "$REPO_ROOT/$path" "$dir/$path"
-  done < <(git -C "$REPO_ROOT" ls-files --cached --others --exclude-standard -- build external tools)
+  done < <(git -C "$REPO_ROOT" ls-files --cached --others --exclude-standard -- build external ':(glob)tools/*')
   if [[ -f $REPO_ROOT/tests/build/fixtures/register-valid/register.md ]]; then
     mkdir -p "$dir/docs"
     cp "$REPO_ROOT/tests/build/fixtures/register-valid/register.md" "$dir/docs/third-party-exceptions.md"

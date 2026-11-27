@@ -114,6 +114,7 @@ server lives in `Doment.Core`. Executables are composition roots (arguments, con
 | `Doment.Service` | `doment-service.exe` | Host, Platform.Windows | Windows-bound | M7 |
 | `Doment.Session` | `doment-session.exe` | Worker, Platform.Windows | Windows-bound | M7 |
 | `Doment.App` | `Doment.exe` | Client, Platform.Windows, Darkraise.Win32UI | Windows-bound | M8 |
+| `Doment.Bench` | The network test bench `doment-bench`, a build-only tool: scenario runner, seeded router, NAT model and probe commands | - | Linux-bound | M1 |
 
 Rules:
 

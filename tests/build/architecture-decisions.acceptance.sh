@@ -224,7 +224,7 @@ mk_doment() {
     [[ -f $REPO_ROOT/$path ]] || continue
     mkdir -p "$dir/$(dirname "$path")"
     cp "$REPO_ROOT/$path" "$dir/$path"
-  done < <(git -C "$REPO_ROOT" ls-files -- Directory.Build.props Directory.Build.targets .gitignore build external tools docs/third-party-exceptions.md)
+  done < <(git -C "$REPO_ROOT" ls-files -- Directory.Build.props Directory.Build.targets .gitignore build external ':(glob)tools/*' docs/third-party-exceptions.md)
   rm -f "$dir/build/darkraise-framework.pin"
   echo "$pin" > "$dir/build/darkraise-framework.pin"
   if [[ $mode == fixture ]]; then register_text > "$dir/docs/third-party-exceptions.md"; fi

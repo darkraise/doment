@@ -53,9 +53,13 @@ run() { # run <dir> <seconds> <command...>: sets OUT and RC; ENVV holds NAME=val
 ENVV=(DOMENT_QA=1)
 dn() { local dir=$1; shift; run "$dir" 900 dotnet "$@" "${DN_FLAGS[@]}"; }
 
-projects_all=(Protocol Core Simulation Worker Host Client Server Cli Agent)
+projects_all=(Protocol Core Simulation Worker Host Client Server Cli Agent Bench Bench.Tests)
 proj_path() { # proj_path <short name>: path relative to the root
-  [[ $1 == Core.Tests ]] && echo "tests/Doment.Core.Tests/Doment.Core.Tests.csproj" || echo "src/Doment.$1/Doment.$1.csproj"
+  case $1 in
+    Core.Tests | Bench.Tests) echo "tests/Doment.$1/Doment.$1.csproj" ;;
+    Bench) echo "tools/Doment.Bench/Doment.Bench.csproj" ;;
+    *) echo "src/Doment.$1/Doment.$1.csproj" ;;
+  esac
 }
 msb() { # msb <root> <project> <msbuild args...>: evaluation only, output is JSON
   local root=$1 proj=$2
@@ -131,7 +135,7 @@ t_A1() {
 }
 
 t_A2() {
-  case_ "solution lists the ten projects"
+  case_ "solution lists the twelve projects"
   run "$REPO_ROOT" 120 dotnet sln doment.slnx list
   local want got
 
@@ -141,7 +145,7 @@ t_A2() {
     grep -Fxq "$(proj_path "$p")" <<<"$got" || note "doment.slnx does not list $(proj_path "$p")"
     n=$((n + 1))
   done
-  eq "$(wc -l <<<"$got" | tr -d ' ')" 10 "project count in doment.slnx"
+  eq "$(wc -l <<<"$got" | tr -d ' ')" 12 "project count in doment.slnx"
   case_ "build"
   run "$REPO_ROOT" 900 dotnet build doment.slnx -c Release -p:FrameworkPinStrict=true --no-incremental -nologo
   rc_is 0
@@ -157,7 +161,7 @@ t_A3() {
   case_ "direct references"
   declare -A want=([Protocol]="" [Core]="Darkraise Doment.Protocol" [Simulation]="Doment.Core" [Worker]="Doment.Core"
     [Host]="Doment.Worker" [Client]="Doment.Core" [Server]="Doment.Core" [Cli]="Doment.Client" [Agent]="Doment.Host"
-    [Core.Tests]="Doment.Core")
+    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench")
   local p got
   declare -A refs
   for p in "${projects_all[@]}" Core.Tests; do
@@ -267,6 +271,7 @@ t_A7() {
     done
   done
   hasnt '^check: portable Doment\.Agent '
+  hasnt '^check: portable Doment\.Bench'
   count_is '^check: portable Doment\.[A-Za-z.]+ (linux|win)-x64$' 18
 }
 
@@ -595,6 +600,10 @@ qa_procs() { # PIDs whose environment holds the marker $1; QA_PROC_ROOT stands i
   done
 }
 
+proc_cmdline() { # proc_cmdline <pid>: the command line with NULs as spaces; nothing when the process is gone
+  { tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null
+}
+
 procs_left() { # procs_left <marker>: prints the marked PIDs still running after up to 10 s
   local i left
   for i in $(seq 1 20); do
@@ -615,6 +624,13 @@ t_A19() {
   out=$(QA_PROC_ROOT=$proc qa_procs x 2> "$proc/stderr")
   eq "$out" 4343 "stdout"
   eq "$(<"$proc/stderr")" "" "stderr"
+  case_ "command line of an ended process"
+  sleep 0 &
+  local gone=$!
+  wait "$gone"
+  out=$(proc_cmdline "$gone" 2> "$proc/cmdline-stderr")
+  eq "$out" "" "stdout"
+  eq "$(<"$proc/cmdline-stderr")" "" "stderr"
   d=$(standin a19 outside)
   fx "$d" Fx '' '<Target Name="QaSlow" BeforeTargets="CoreCompile"><Exec Command="sleep 40" /></Target>' "$CLEAN_SRC"
   printf '<Solution>\n  <Folder Name="/src/">\n    <Project Path="src/Fx/Fx.csproj" />\n  </Folder>\n</Solution>\n' > "$d/doment.slnx"
@@ -640,7 +656,7 @@ t_A19() {
   [[ $seen -eq 1 ]] || note "the build step never started helper processes"
   local cs
   cs=$(pgrep -P "$sub" -f 'check.sh' | head -n 1)
-  [[ -n $cs ]] || cs=$(qa_procs "$mark" | while read -r q; do tr '\0' ' ' < "/proc/$q/cmdline" | grep -q 'build/check.sh' && echo "$q"; done | head -n 1)
+  [[ -n $cs ]] || cs=$(qa_procs "$mark" | while read -r q; do proc_cmdline "$q" | grep -q 'build/check.sh' && echo "$q"; done | head -n 1)
   [[ -n $cs ]] && kill -TERM "$cs" 2>/dev/null
   [[ -n $cs ]] || note "no check.sh process found to signal"
   for i in $(seq 1 240); do
@@ -849,8 +865,10 @@ t_A28() {
     kind=$(tr -d ' ' <<<"$kind")
     [[ $name == Doment.* ]] || continue
     short=${name#Doment.}
-    [[ -f $REPO_ROOT/src/$name/$name.csproj ]] || continue
-    val=$(msb "$REPO_ROOT" "src/$name/$name.csproj" -getProperty:DomentPlatform | tail -n 1)
+    local rel=src/$name/$name.csproj
+    [[ -f $REPO_ROOT/$rel ]] || rel=tools/$name/$name.csproj
+    [[ -f $REPO_ROOT/$rel ]] || continue
+    val=$(msb "$REPO_ROOT" "$rel" -getProperty:DomentPlatform | tail -n 1)
     local want
     case $kind in Linux-bound) want=linux ;; Windows-bound) want=windows ;; portable) want=portable ;; *) want=? ;; esac
     eq "$val" "$want" "DomentPlatform of $name (Kind $kind)"
@@ -859,9 +877,9 @@ t_A28() {
   eq "$val" portable "DomentPlatform of Doment.Core.Tests"
   local linux=0 p
   for p in "${projects_all[@]}" Core.Tests; do
-    [[ $(msb "$REPO_ROOT" "$(proj_path "$p")" -getProperty:DomentPlatform | tail -n 1) == linux ]] && linux=$((linux + 1)) && [[ $p != Agent ]] && note "Doment.$p is linux"
+    [[ $(msb "$REPO_ROOT" "$(proj_path "$p")" -getProperty:DomentPlatform | tail -n 1) == linux ]] && linux=$((linux + 1)) && [[ $p != Agent && $p != Bench && $p != Bench.Tests ]] && note "Doment.$p is linux"
   done
-  eq "$linux" 1 "number of linux projects"
+  eq "$linux" 3 "number of linux projects (Doment.Agent, Doment.Bench, Doment.Bench.Tests)"
 }
 
 # ---------------------------------------------------------------------------

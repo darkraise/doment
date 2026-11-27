@@ -162,6 +162,8 @@ A3_ROWS=(
   "src/Doment.Cli/Doment.Cli.csproj|Doment.Client.csproj"
   "src/Doment.Agent/Doment.Agent.csproj|Doment.Host.csproj"
   "tests/Doment.Core.Tests/Doment.Core.Tests.csproj|Doment.Core.csproj"
+  "tools/Doment.Bench/Doment.Bench.csproj|"
+  "tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj|Doment.Bench.csproj"
 )
 
 t_A3() {
@@ -364,6 +366,7 @@ t_A7() {
     done
   done
   hasnt '^check: portable Doment\.Agent '
+  hasnt '^check: portable Doment\.Bench'
 }
 
 t_A27() {
@@ -491,7 +494,7 @@ t_A18() {
 
 # Processes started by a check.sh run carry A19_MARK in their environment, so processes of other sessions on the
 # machine do not count.
-A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests)(\.dll)?$'
+A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Bench\.Tests|doment-bench)(\.dll)?$'
 a19_leftovers() { # prints "<pid> <command>" for each marked process of those names
   local pid exe
   for pid in $(ls /proc | grep -E '^[0-9]+$'); do
@@ -589,6 +592,8 @@ t_A28() {
     if [[ -z $expected ]]; then
       if [[ $name == Doment.Core.Tests ]]; then
         expected=portable
+      elif [[ $name == Doment.Bench.Tests ]]; then
+        expected=linux
       else
         note "$name has no module map row"
         continue
@@ -598,7 +603,8 @@ t_A28() {
     eq "$actual" "$expected" "DomentPlatform of $name"
     [[ $actual == linux ]] && linux+="$name "
   done < <(solution_projects)
-  eq "$linux" "Doment.Agent " "the linux projects"
+  eq "$(tr ' ' '\n' <<<"$linux" | sed '/^$/d' | sort | paste -sd ' ')" "Doment.Agent Doment.Bench Doment.Bench.Tests" \
+    "the linux projects"
 }
 
 # The framework's .editorconfig as doment adopts it: without the DRUI020 line and the comment block directly above
@@ -682,7 +688,7 @@ TESTS=(
   "A20: the gate passes on this tree and every platform row is added by the .NET SDK|t_A20"
   "A21: every tracked text file is LF in the index and attributes force LF; binaries are not text|t_A21"
   "A27: a known-vulnerable package warns in a plain build and fails build/check.sh build|t_A27"
-  "A28: each solution project's DomentPlatform matches its module map Kind and only Doment.Agent is linux|t_A28"
+  "A28: each solution project's DomentPlatform matches its module map Kind and the linux projects are Doment.Agent, Doment.Bench and Doment.Bench.Tests|t_A28"
 )
 
 passed=0
