@@ -24,5 +24,6 @@
     <Compile Include="../Doment.Core.Tests/FrameCaptureContract.cs" />
     <Compile Include="../Doment.Core.Tests/VideoEncoderContract.cs" />
     <Compile Include="../Doment.Core.Tests/VideoDecoderContract.cs" />
+    <Compile Include="../Doment.Core.Tests/FramePresenterContract.cs" />
   </ItemGroup>
 </Project>
