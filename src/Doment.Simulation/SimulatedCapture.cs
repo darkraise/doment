@@ -91,5 +91,5 @@ public sealed class SimulatedCapture(SimulatedScreen screen) : IFrameCapture, IP
 
     public void Dispose() => _stopped = true;
 
-    private sealed class Surface : IFrameSurface { }
+    internal sealed class Surface : IFrameSurface { }
 }
