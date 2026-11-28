@@ -10,7 +10,12 @@ public sealed class SimulationBuild
     public SimulationBuild()
     {
         Root = FindRoot();
-        ProcessResult build = Run("bash", [Path.Combine(Root, "tools", "simulation.sh"), "build"], TimeSpan.FromSeconds(900));
+        // Lowest CPU priority: dotnet test --solution runs this build beside the timing-sensitive bench tests.
+        ProcessResult build = Run(
+            "nice",
+            ["-n", "19", "bash", Path.Combine(Root, "tools", "simulation.sh"), "build"],
+            TimeSpan.FromSeconds(900)
+        );
         if (build.ExitCode != 0)
         {
             throw new InvalidOperationException($"tools/simulation.sh build exited {build.ExitCode}:\n{build.Error}");
