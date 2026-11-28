@@ -14,6 +14,12 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Doment.Core/Doment.Core.csproj" />
+    <ProjectReference Include="../../tools/Doment.Bench/Doment.Bench.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Doment.Bench.Tests/BenchRun.cs" Link="Linked/BenchRun.cs" />
+    <Compile Include="../Doment.Bench.Tests/BenchProcess.cs" Link="Linked/BenchProcess.cs" />
   </ItemGroup>
 
   <ItemGroup>
