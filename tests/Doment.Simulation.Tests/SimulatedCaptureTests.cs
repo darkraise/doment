@@ -31,6 +31,31 @@ public sealed class SimulationOnlyCases
     }
 
     [Fact]
+    public void TimestampIsDueTick()
+    {
+        const long start = 3_000_000;
+        var clock = new ManualClock();
+        clock.WaitUntil(start, CancellationToken.None);
+        using var capture = new SimulatedCapture(new SimulatedScreen(clock));
+        Assert.Equal(CaptureStatus.Ok, capture.Start(Format));
+        static long Due(long sequence) => start + ((sequence * 1_000_000) + 59) / 60;
+
+        for (int k = 0; k < 3; k++)
+        {
+            Assert.Equal(CaptureStatus.Ok, capture.WaitFrame(Generous, CancellationToken.None, out var frame));
+            Assert.Equal(k, frame.Sequence);
+            Assert.Equal(Due(k), frame.Timestamp);
+        }
+
+        clock.WaitUntil(Due(5) + 1, CancellationToken.None);
+
+        Assert.Equal(CaptureStatus.Ok, capture.WaitFrame(Generous, CancellationToken.None, out var skipped));
+        Assert.Equal(5, skipped.Sequence);
+        Assert.Equal(Due(5), skipped.Timestamp);
+        Assert.NotEqual(clock.Now, skipped.Timestamp);
+    }
+
+    [Fact]
     public void SkippedFramesAreNeverReturned()
     {
         var clock = new ManualClock();

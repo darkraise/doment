@@ -42,6 +42,6 @@ public readonly record struct CaptureFormat(int Width, int Height, int FramesPer
 
 public readonly record struct CaptureCapabilities(int MaxWidth, int MaxHeight, int MaxFramesPerSecond);
 
-public readonly record struct CapturedFrame(long Sequence, int Width, int Height, IFrameSurface Surface);
+public readonly record struct CapturedFrame(long Sequence, long Timestamp, int Width, int Height, IFrameSurface Surface);
 
 public interface IFrameSurface { }

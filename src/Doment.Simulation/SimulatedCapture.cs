@@ -74,7 +74,7 @@ public sealed class SimulatedCapture(SimulatedScreen screen) : IFrameCapture, IP
         }
 
         screen.LastReturned = sequence;
-        frame = new CapturedFrame(sequence, screen.Format.Width, screen.Format.Height, _surface);
+        frame = new CapturedFrame(sequence, screen.Due(sequence), screen.Format.Width, screen.Format.Height, _surface);
         return CaptureStatus.Ok;
     }
 
