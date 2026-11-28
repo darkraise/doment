@@ -30,20 +30,30 @@ public sealed class MediaRingTests
     public void LeasesComeInPublishOrder()
     {
         using var ring = new MediaRing(8, 32);
+        // A background producer with a bounded wait, so that a failed assertion below cannot leave it spinning.
         var producer = new Thread(() =>
         {
+            var waiting = Stopwatch.StartNew();
             for (uint i = 0; i < 20; i++)
             {
                 RingSlot slot;
                 while (!ring.TryAcquire(out slot))
                 {
+                    if (waiting.Elapsed > Generous)
+                    {
+                        return;
+                    }
+
                     Thread.Sleep(1);
                 }
 
                 slot.Bytes.Fill((byte)i);
                 ring.Publish(slot, i, (int)i + 1, i % 2 == 0, i % 3 == 0);
             }
-        });
+        })
+        {
+            IsBackground = true,
+        };
         producer.Start();
 
         for (uint i = 0; i < 20; i++)
@@ -57,7 +67,19 @@ public sealed class MediaRingTests
             ring.Release(lease);
         }
 
-        producer.Join();
+        Assert.True(producer.Join(Generous), "the producer did not end");
+    }
+
+    [Fact]
+    public void RejectsNegativeLengthAndUnboundedTimeout()
+    {
+        using var ring = new MediaRing(8, 16);
+        Assert.True(ring.TryAcquire(out var slot));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ring.Publish(slot, 0, -1, true, true));
+        foreach (TimeSpan timeout in new[] { Timeout.InfiniteTimeSpan, TimeSpan.FromDays(2), TimeSpan.MaxValue })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => ring.Take(timeout, CancellationToken.None, out _));
+        }
     }
 
     [Fact]

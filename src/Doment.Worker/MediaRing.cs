@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Doment.Core;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.Worker;
@@ -139,6 +140,7 @@ public sealed class MediaRing : IDisposable
     public void Publish(in RingSlot slot, uint frameNumber, int length, bool first, bool last)
     {
         int index = slot.Index;
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(length, _buffers[index].Length);
         lock (_gate)
         {
@@ -172,8 +174,8 @@ public sealed class MediaRing : IDisposable
     public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
     {
         lease = default;
+        long deadline = Stopwatch.GetTimestamp() + Timeouts.Ticks(timeout, Stopwatch.Frequency);
         Register(stop);
-        long deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
         while (true)
         {
             if (stop.IsCancellationRequested)
