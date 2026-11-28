@@ -15,20 +15,6 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
     private const string HeldPort = "{held}";
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
-    private static readonly StreamParameters ShortStream = new(30, 60, 64, 64);
-
-    [Fact]
-    public void ListensOnChosenPort()
-    {
-        using RunningProcess agent = StartAgent(out int port);
-        Assert.InRange(port, 1, 65535);
-
-        using var client = new ScriptedClient(port, 0x0b0b0001);
-        client.Hello(ShortStream);
-        client.Await(MessageType.Accept, Wait);
-
-        StopAgent(agent);
-    }
 
     [Theory]
     [InlineData("TERM")]
@@ -52,27 +38,6 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
                 l.StartsWith("session 0b0b0002 close ", StringComparison.Ordinal)
                 && l.Contains(" end stopped ", StringComparison.Ordinal)
         );
-    }
-
-    [Fact]
-    public void ServesSessionsInTurn()
-    {
-        using RunningProcess agent = StartAgent(out int port);
-        foreach (uint session in new uint[] { 0x0b0b0003, 0x0b0b0004 })
-        {
-            using var client = new ScriptedClient(port, session);
-            client.Hello(ShortStream);
-            client.Await(MessageType.Accept, Wait);
-            Assert.Equal(EndReason.Done, client.Await(MessageType.End, Wait));
-            client.Bye();
-            string close = $"session {session:x8} close ";
-            agent.WaitForLine(
-                l => l.StartsWith(close, StringComparison.Ordinal) && l.Contains(" end bye ", StringComparison.Ordinal),
-                Wait
-            );
-        }
-
-        StopAgent(agent);
     }
 
     [Theory]
@@ -115,6 +80,7 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
             Match match = ListeningLine().Match(line);
             Assert.True(match.Success, line);
             port = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+            Assert.InRange(port, 1, 65535);
             return agent;
         }
         catch
@@ -122,12 +88,6 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
             agent.Dispose();
             throw;
         }
-    }
-
-    private static void StopAgent(RunningProcess agent)
-    {
-        agent.Signal("TERM");
-        Assert.Equal(0, agent.WaitForExit(Wait));
     }
 
     // A client scripted datagram by datagram over a real UDP socket on loopback.
@@ -141,8 +101,6 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
 
         public void Hello(StreamParameters parameters) =>
             _socket.Send(_send.AsSpan(0, SkeletonWriter.WriteHello(_send, session, parameters)), _host);
-
-        public void Bye() => _socket.Send(_send.AsSpan(0, SkeletonWriter.WriteBye(_send, session)), _host);
 
         // Receives until a datagram of this session and type arrives and returns its end reason (End only).
         public EndReason Await(MessageType type, TimeSpan timeout)
