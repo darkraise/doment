@@ -204,7 +204,20 @@ internal sealed class Nodes : IDisposable
     )
     {
         string directory = Path.Combine(output, "nodes", spec.Name);
-        List<string> argv = ["unshare", "--net", "--", "sh", "-c", "read _; exec \"$@\"", "sh", .. Command(spec.Command)];
+        List<string> argv =
+        [
+            "unshare",
+            "--net",
+            .. spec.ClockOffsetSeconds == 0
+                ? (string[])[]
+                : ["--time", "--monotonic", spec.ClockOffsetSeconds.ToString(CultureInfo.InvariantCulture)],
+            "--",
+            "sh",
+            "-c",
+            "read _; exec \"$@\"",
+            "sh",
+            .. Command(spec.Command),
+        ];
 
         int* fds = stackalloc int[2];
         Node node;

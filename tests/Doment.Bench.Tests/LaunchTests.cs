@@ -53,6 +53,50 @@ public sealed class LaunchTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(output, "nodes")));
     }
 
+    [Fact]
+    public void TimeNamespacePrerequisite()
+    {
+        const string name = "time namespaces (unshare --time --monotonic)";
+        string Marking(string marker, bool offset) =>
+            OneNode
+                .Replace("[\"true\"]", $"[\"touch\",\"{Path.Combine(_dir, marker)}\"]", StringComparison.Ordinal)
+                .Replace(
+                    "\"wait\":true",
+                    offset ? "\"wait\":true,\"clockOffsetSeconds\":5" : "\"wait\":true",
+                    StringComparison.Ordinal
+                );
+
+        // Prerequisites.Check re-executes the running process, so it is driven through bench runs, not the test host.
+        Assert.Equal(0, RunIn(Marking("shifted.mark", offset: true), "shifted", Env()).ExitCode);
+        Assert.True(File.Exists(Path.Combine(_dir, "shifted.mark")));
+
+        string bin = Directory.CreateDirectory(Path.Combine(_dir, "bin")).FullName;
+        string stub = Path.Combine(bin, "unshare");
+        File.WriteAllText(
+            stub,
+            "#!/usr/bin/env bash\n"
+                + "for a in \"$@\"; do if [[ $a == --time ]]; then echo 'stub unshare refuses --time' >&2; exit 1; fi; done\n"
+                + $"exec {Which("unshare")} \"$@\"\n"
+        );
+        using (var chmod = Process.Start("chmod", ["+x", stub]))
+        {
+            Assert.True(chmod.WaitForExit(10_000) && chmod.ExitCode == 0, "chmod +x on the stub unshare failed");
+        }
+        var stubbed = Env();
+        stubbed["PATH"] = bin + ":" + Environment.GetEnvironmentVariable("PATH");
+
+        var refused = RunIn(Marking("refused.mark", offset: true), "refused", stubbed);
+        var plain = RunIn(Marking("plain.mark", offset: false), "plain", stubbed);
+
+        Assert.Equal(4, refused.ExitCode);
+        Assert.Contains(name, refused.StandardError, StringComparison.Ordinal);
+        Assert.Contains("stub unshare refuses --time", refused.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_dir, "refused.mark")));
+        Assert.Equal(0, plain.ExitCode);
+        Assert.DoesNotContain(name, plain.StandardError, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(_dir, "plain.mark")));
+    }
+
     [Theory]
     [InlineData("existing")]
     [InlineData("under-file")]
@@ -128,6 +172,19 @@ public sealed class LaunchTests : IDisposable
     }
 
     private Dictionary<string, string?> Env() => new() { [MarkerName] = _marker };
+
+    private static string Which(string command) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(':', StringSplitOptions.RemoveEmptyEntries)
+            .Select(d => Path.Combine(d, command))
+            .First(File.Exists);
+
+    private BenchResult RunIn(string json, string output, Dictionary<string, string?> env)
+    {
+        string path = Path.Combine(_dir, output + ".json");
+        File.WriteAllText(path, json);
+        return BenchProcess.Run(["run", path, "--out", Path.Combine(_dir, output)], env);
+    }
 
     private string Scenario(string json)
     {

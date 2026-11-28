@@ -85,7 +85,7 @@ internal static class Launch
             return Refuse($"--out {output} already exists");
         }
 
-        string? missing = Prerequisites.Check();
+        string? missing = Prerequisites.Check(scenario.Nodes.Any(n => n.ClockOffsetSeconds != 0));
         if (missing is not null)
         {
             Console.Error.WriteLine("doment-bench: missing prerequisite: " + missing);
@@ -187,6 +187,11 @@ internal static class Launch
         if (args is ["--check"])
         {
             return Prerequisites.OpenTun();
+        }
+        if (args is ["--check", Prerequisites.TimeNamespacesOption])
+        {
+            int tun = Prerequisites.OpenTun();
+            return tun != 0 ? tun : Prerequisites.UnshareTime();
         }
         var parsed = RunArguments.Parse(args);
         if (parsed is null || parsed.Value.Seed is null)

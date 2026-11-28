@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Doment.Bench.Tests;
 
@@ -63,6 +64,23 @@ public sealed class NodeTests : IDisposable
     }
 
     [Fact]
+    public void ClockOffsetShiftsMonotonic()
+    {
+        var shifted = S.Node("shifted", "lan", "10.0.0.2", ["cat", "/proc/self/timens_offsets"], wait: true);
+        shifted["clockOffsetSeconds"] = 5;
+        var plain = S.Node("plain", "lan", "10.0.0.3", ["cat", "/proc/self/timens_offsets"], wait: true);
+        using var run = BenchRun.Execute(
+            S.Scenario(new JsonArray(S.Net("lan", "10.0.0.0/24")), new JsonArray(shifted, plain)),
+            [],
+            timeout: TimeSpan.FromSeconds(120)
+        );
+
+        run.AssertExit(0);
+        Assert.Contains(File.ReadAllLines(Path.Combine(run.Out, "nodes", "shifted.log")), MonotonicOffset("5"));
+        Assert.Contains(File.ReadAllLines(Path.Combine(run.Out, "nodes", "plain.log")), MonotonicOffset("0"));
+    }
+
+    [Fact]
     public void SetupFailureExitsFive()
     {
         string bin = Directory.CreateDirectory(Path.Combine(_dir, "bin")).FullName;
@@ -110,6 +128,9 @@ public sealed class NodeTests : IDisposable
         Assert.Contains("ip addr add 10.0.0.2/24", failure.GetProperty("command").GetString(), StringComparison.Ordinal);
         Assert.Contains("stand-in ip refuses addr add", failure.GetProperty("stderr").GetString(), StringComparison.Ordinal);
     }
+
+    private static Predicate<string> MonotonicOffset(string seconds) =>
+        l => Regex.IsMatch(l, $@"^monotonic\s+{seconds}\s+0$", RegexOptions.None, TimeSpan.FromSeconds(1));
 
     private static JsonObject Json(object scenario) => JsonNode.Parse(JsonSerializer.Serialize(scenario))!.AsObject();
 

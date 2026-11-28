@@ -60,6 +60,36 @@ public sealed class ScenarioTests
         Assert.Equal(65536, defaults.Nodes[1].Up.QueueBytes);
     }
 
+    [Theory]
+    [InlineData("-1", null)]
+    [InlineData("1.5", null)]
+    [InlineData("\"5\"", null)]
+    [InlineData("1000001", null)]
+    [InlineData("0", 0)]
+    [InlineData("5", 5)]
+    [InlineData(null, 0)]
+    public void ClockOffsetSecondsBounds(string? value, int? expected)
+    {
+        var root = JsonNode.Parse(Example)!.AsObject();
+        if (value is not null)
+        {
+            root["nodes"]![0]!["clockOffsetSeconds"] = JsonNode.Parse(value);
+        }
+
+        var result = ScenarioLoader.Load(root.ToJsonString());
+
+        if (expected is null)
+        {
+            var error = Assert.IsType<ScenarioError>(result);
+            Assert.Equal("$.nodes[0].clockOffsetSeconds", error.JsonPath);
+            Assert.Equal("must be an integer from 0 to 1000000", error.Message);
+        }
+        else
+        {
+            Assert.Equal(expected, Assert.IsType<Scenario>(result).Nodes[0].ClockOffsetSeconds);
+        }
+    }
+
     [Fact]
     public void RandomPortsLoad()
     {

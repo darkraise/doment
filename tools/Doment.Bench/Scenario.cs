@@ -56,7 +56,8 @@ internal sealed record NodeSpec(
     IReadOnlyDictionary<string, string> Env,
     bool Wait,
     QueueProfile Up,
-    QueueProfile Down
+    QueueProfile Down,
+    int ClockOffsetSeconds = 0
 );
 
 internal abstract record ScenarioResult;

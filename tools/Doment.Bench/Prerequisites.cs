@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace Doment.Bench;
@@ -7,12 +8,17 @@ internal static class Prerequisites
     private const string DefaultTun = "/dev/net/tun";
     private static readonly string[] Commands = ["unshare", "nsenter", "setpriv", "ip"];
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(60);
+    private static readonly string[] TimeNamespaceProbe = ["unshare", "--time", "--monotonic", "1", "true"];
+
+    public const string TimeNamespaces = "time namespaces (unshare --time --monotonic)";
+    public const string TimeNamespacesOption = "--time-namespaces";
 
     public static string TunPath =>
         Environment.GetEnvironmentVariable("DOMENT_BENCH_TUN") is { Length: > 0 } path ? path : DefaultTun;
 
     /// <summary>Returns null when every prerequisite holds, otherwise the message naming what failed.</summary>
-    public static string? Check()
+    /// <param name="timeNamespaces">True when a node runs in a time namespace of its own.</param>
+    public static string? Check(bool timeNamespaces)
     {
         foreach (string command in Commands)
         {
@@ -22,7 +28,7 @@ internal static class Prerequisites
             }
         }
 
-        List<string> line = Launch.LaunchLine(["inner", "--check"]);
+        List<string> line = Launch.LaunchLine(timeNamespaces ? ["inner", "--check", TimeNamespacesOption] : ["inner", "--check"]);
         var info = new ProcessStartInfo(line[0])
         {
             RedirectStandardInput = true,
@@ -58,6 +64,49 @@ internal static class Prerequisites
             Console.Error.WriteLine($"doment-bench inner: cannot open {TunPath} read-write: {e.Message}");
             return 4;
         }
+    }
+
+    /// <summary>The inner side of the time namespace check: runs inside the launch line's namespaces.</summary>
+    public static int UnshareTime()
+    {
+        var info = new ProcessStartInfo(TimeNamespaceProbe[0])
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        TimeNamespaceProbe.Skip(1).ToList().ForEach(info.ArgumentList.Add);
+        string failure;
+        try
+        {
+            using var probe =
+                Process.Start(info) ?? throw new InvalidOperationException(TimeNamespaceProbe[0] + " did not start");
+            var stdout = probe.StandardOutput.ReadToEndAsync();
+            var stderr = probe.StandardError.ReadToEndAsync();
+            if (!probe.WaitForExit(CheckTimeout))
+            {
+                probe.Kill(entireProcessTree: true);
+                probe.WaitForExit();
+                failure = $"did not exit within {CheckTimeout.TotalSeconds} s";
+            }
+            else if (probe.ExitCode == 0)
+            {
+                return 0;
+            }
+            else
+            {
+                string output = (stderr.GetAwaiter().GetResult() + stdout.GetAwaiter().GetResult()).Trim();
+                failure = $"exited {probe.ExitCode}: {output}";
+            }
+        }
+        catch (Win32Exception e)
+        {
+            failure = "could not start: " + e.Message;
+        }
+        Console.Error.WriteLine(
+            $"doment-bench inner: {TimeNamespaces} unavailable: `{Launch.Quote(TimeNamespaceProbe)}` {failure}"
+        );
+        return 4;
     }
 
     private static bool OnPath(string command) =>

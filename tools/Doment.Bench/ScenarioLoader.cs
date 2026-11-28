@@ -10,6 +10,7 @@ namespace Doment.Bench;
 internal static partial class ScenarioLoader
 {
     private const int DefaultMappingTimeoutSeconds = 120;
+    private const int MaxClockOffsetSeconds = 1_000_000;
 
     public static ScenarioResult Load(string json)
     {
@@ -216,8 +217,30 @@ internal static partial class ScenarioLoader
         {
             return (null, new ScenarioError($"{path}.command", "a non-empty command is required"));
         }
+        int clockOffset = 0;
+        if (
+            n.ClockOffsetSeconds is { } offset
+            && (
+                offset.ValueKind != JsonValueKind.Number
+                || !offset.TryGetInt32(out clockOffset)
+                || clockOffset is < 0 or > MaxClockOffsetSeconds
+            )
+        )
+        {
+            return (null, new ScenarioError($"{path}.clockOffsetSeconds", "must be an integer from 0 to 1000000"));
+        }
         return (
-            new NodeSpec(n.Name!, n.Network, address, n.Command, n.Env ?? [], n.Wait ?? false, Profile(n.Up), Profile(n.Down)),
+            new NodeSpec(
+                n.Name!,
+                n.Network,
+                address,
+                n.Command,
+                n.Env ?? [],
+                n.Wait ?? false,
+                Profile(n.Up),
+                Profile(n.Down),
+                clockOffset
+            ),
             null
         );
     }
@@ -587,6 +610,7 @@ internal sealed class NodeDto
     public bool? Wait { get; init; }
     public ProfileDto? Up { get; init; }
     public ProfileDto? Down { get; init; }
+    public JsonElement? ClockOffsetSeconds { get; init; }
 }
 
 internal sealed class ProfileDto
