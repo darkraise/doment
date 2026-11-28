@@ -23,6 +23,8 @@ Rules:
 - **One network endpoint per host.** Only the host service opens network sockets. One authenticated connection per
   client carries every channel (control, terminal, video, audio, input, clipboard, files, power), as R118 and R53
   need. That connection stays up while the session agent restarts or the console session changes (R83, R84, R87).
+  Host and client open sockets only through `IDatagramSocket` (`Doment.Core.Transport`), and `UdpDatagramSocket`
+  treats `ConnectionReset` on receive as no datagram, so an ICMP port-unreachable never ends a receive loop.
 - **Policy in one place.** Only the host service holds the device key and authorises (R18). Workers (the session
   agent and the terminal host) accept a link only from the host service, checked by the operating system (socket
   peer credentials, pipe access control), and trust what it sends. The host service reaches them only through the
@@ -91,6 +93,11 @@ link, defined in `Doment.Worker`. Host code never calls a capture, encode, input
   pipe, plus shared memory for the session agent). The terminal host needs the cross-process one on Linux in M4.
   R176 has it built and fault-tested in M2, in the epic "Local worker link", with a simulated session agent, so the
   socket half is not met first in M4 and the shared-memory half first in M7.
+- **Built so far:** `IMediaLink` and the in-process media channel, `InProcessWorkerLink` over `MediaRing` and
+  `MediaWorker` (M1 walking skeleton): leased ring slots with an explicit release, drops on a full ring, slots flagged
+  first and last, a dedicated worker thread. M2's "Local worker link" epic still owes the version exchange, the
+  control, input, cursor, topology, clipboard, prompt and terminal channels, the link states and heartbeat, in-band
+  discontinuities, the slot timestamps and the cross-process implementation.
 
 ## Module map
 
@@ -101,7 +108,7 @@ server lives in `Doment.Core`. Executables are composition roots (arguments, con
 | Project | Holds | References | Kind | First built |
 |---|---|---|---|---|
 | `Doment.Protocol` | Wire formats and parsers for everything that can arrive unauthenticated; control message definitions. No unsafe code, no native calls | - | portable | M1 |
-| `Doment.Core` | Session security, transport, error correction, congestion control, pacing, bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
+| `Doment.Core` | Session security, transport (`IDatagramSocket`, `IFrameSink`), error correction, congestion control, pacing, bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
 | `Doment.Simulation` | A simulated implementation of every seam, synthetic and recorded sources, the verifying sink | Core | portable | M1 |
 | `Doment.Worker` | The worker link contract and its two implementations; the worker side: terminal host logic and the media worker runtime. The shared-memory ring is the only part of this project allowed pointer code | Core | portable | M1 |
 | `Doment.Host` | Network endpoint, policy decision point, session inventory, supervision of workers | Worker | portable | M1 |
@@ -139,7 +146,7 @@ consumes the seam, not before, because a signature with no consumer is a guess.
 
 | Seam | Interface | Called by | Signature declared in | First real implementation |
 |---|---|---|---|---|
-| Capture | `IFrameCapture` | Session agent | M1 Walking skeleton | M7 Desktop Duplication |
+| Capture | `IFrameCapture` | Session agent | M1 Walking skeleton (`Doment.Core.Seams`: `IFrameCapture`, `IPixelReadback`, `CapturedFrame`, `IFrameSurface`) | M7 Desktop Duplication |
 | Video encode | `IVideoEncoder` | Session agent | M1 Measurement harness, completed in M2 Encoder control logic | M7 NVENC, Quick Sync, Media Foundation |
 | Video decode | `IVideoDecoder` | Client | M1 Measurement harness, completed in M6 Video bitstream parsers | M7 Direct3D 11 video decode |
 | Presentation | `IFramePresenter` | Client | M1 Measurement harness, completed in M6 Frame pacing logic | M7 flip-model swap chain |
@@ -164,7 +171,9 @@ Seam rules:
    owned by the platform family that made it. Portable code never reads pixels on the production path. Capture and
    encode come from one family, decode and presentation from one family, chosen once in the composition root.
    Reading pixels back is a separate optional capability, used by the verifying sink and the sharpness measurement.
-2. **Injected clock.** Stages stamp the frame timeline through a clock passed in, so pacing and latency logic run
+   One exception, until the Measurement harness puts `IVideoEncoder` there: the walking skeleton's media worker reads
+   pixels back through `IPixelReadback` into the ring.
+2. **Injected clock.** Stages stamp the frame timeline through a clock passed in (`IMonotonicClock`), so pacing and latency logic run
    against a simulated clock (R74).
 3. **Hot-path discipline.** Seam calls come from dedicated threads owned by the caller, do not allocate at steady
    state, and use no `async` on the frame path.
@@ -180,8 +189,8 @@ Build order:
 - **Portable projects first, on Linux.** Portable projects target `net10.0`, call no operating-system-specific API,
   and are built and verified on Linux from M1 to M6. R6 (compile for linux-x64 and win-x64 on Linux) is enforced by
   the "Repository, build and NativeAOT" epic.
-- **Linux-bound** code lives in `Doment.Platform.Linux`, `Doment.Agent` and the network test bench (`Doment.Bench`
-  and `Doment.Bench.Tests`).
+- **Linux-bound** code lives in `Doment.Platform.Linux`, `Doment.Agent`, the network test bench (`Doment.Bench`
+  and `Doment.Bench.Tests`) and `Doment.EndToEnd.Tests`.
 - **Windows-bound projects from M7**, and Windows-bound code is reached only through an interface declared in a
   portable project.
 - **The Linux solution filter from M7.** Linux builds use a solution filter without the Windows-bound projects,
@@ -421,7 +430,9 @@ checkout and on stand-in trees under `artifacts/acceptance/`, with the user's no
 ### Solution
 
 `doment.slnx` lists the projects of the Module map built so far, under `/src/`, the network test bench
-`tools/Doment.Bench` under `/tools/`, and `tests/Doment.Core.Tests` and `tests/Doment.Bench.Tests` under `/tests/`.
+`tools/Doment.Bench` under `/tools/`, and under `/tests/` `tests/Doment.Core.Tests`, `tests/Doment.Bench.Tests` and
+the walking skeleton's `Doment.Protocol.Tests`, `Doment.Simulation.Tests`, `Doment.Worker.Tests`,
+`Doment.Host.Tests`, `Doment.Client.Tests` and `Doment.EndToEnd.Tests`.
 Every project targets `net10.0`; the libraries set `IsAotCompatible`, and `Doment.Server` (`doment-server`),
 `Doment.Cli` (`doment`) and `Doment.Agent` (`doment-agent`) set `PublishAot` and `TrimmerSingleWarn=false`;
 `Doment.Bench` (`doment-bench`) does not. The
@@ -442,7 +453,7 @@ CSharpier version together.
 
 | Property | Set by | Values |
 |---|---|---|
-| `DomentPlatform` | `build/Doment.Platform.targets`, after the project body, from the Module map's Kind column | `portable`, `linux` (`Doment.Agent`, `Doment.Platform.Linux`, `Doment.Bench`, `Doment.Bench.Tests`) or `windows` (`Doment.Platform.Windows`, `Doment.Service`, `Doment.Session`, `Doment.App`); only a global property overrides it |
+| `DomentPlatform` | `build/Doment.Platform.targets`, after the project body, from the Module map's Kind column | `portable`, `linux` (`Doment.Agent`, `Doment.Platform.Linux`, `Doment.Bench`, `Doment.Bench.Tests`, `Doment.EndToEnd.Tests`) or `windows` (`Doment.Platform.Windows`, `Doment.Service`, `Doment.Session`, `Doment.App`); only a global property overrides it |
 | `DomentSimulation` | `build/Doment.Simulation.targets` | `false` by default; `true` gives `Doment.Cli` and `Doment.Agent` the `Doment.Simulation` reference and `DOMENT_SIMULATION` |
 | `DomentFormatCheck` | `build/Doment.Format.targets`, after the project body | `true`; only a global `false` turns the format check off |
 | `DomentAuditStrict` | `build/Doment.Conventions.props` | `false` by default, `true` in `build/check.sh` |
@@ -564,6 +575,42 @@ missing prerequisite fails them.
 - Each node's TUN device has a transmit queue of 10,000 packets; a router stall longer than that queue at a node's
   send rate loses packets before the router reads them, counted in the node's `tunTxDropped`.
 
+## Walking skeleton
+
+The M1 "Walking skeleton" epic (`docs/dforge/specs/2026-11-27-walking-skeleton-design.md`) carries a synthetic frame
+stream from a simulated capture, through the in-process media ring and the host's endpoint, over UDP, to the client's
+reassembly and a byte-for-byte verifying sink. It exists only in simulation builds (`-p:DomentSimulation=true`,
+symbol `DOMENT_SIMULATION`); a release build of either executable keeps the usage line of `StandardOptions` and
+exit 2.
+
+- **Wire format version 0, unstable** (`Doment.Protocol.Skeleton`; Media transport replaces it in M2). Big-endian; an
+  8-byte header (magic `DM`, version 0, type, a non-zero session id chosen by the client); seven types (Hello,
+  Accept, Busy, Fragment, End, Bye, Keepalive); frames of `width * height * 4` bytes split into fragments of at most
+  1,180 payload bytes, so no datagram exceeds 1,200. The parser never throws: it returns one of fifteen rejection
+  identifiers, which host and client count. Nothing is authenticated.
+- **Host session rules** (`Doment.Host.HostEndpoint`): one session at a time; a Hello while idle opens one, any other
+  Hello while a session is active gets Busy 1, one out of bounds Busy 2, a capture that cannot start Busy 3; a
+  dedicated sender thread sends each ring frame's fragments back to back; when the worker ends, End every 200 ms up
+  to 10 times until a Bye (else `no-bye`); 3 s without a Keepalive before the worker ends closes the session as
+  `client-lost`; each session prints one open and one close line on standard error.
+- **Client session rules** (`Doment.Client.ClientSession`): Hello every 200 ms, up to 25; a Keepalive every 500 ms
+  once the session starts; reassembly in a 64-frame window; Bye on End, or on a stall of 3 s, `--timeout` or SIGINT
+  after the start; one JSON summary line on standard output.
+- **Commands.** `doment-agent listen --port <n> [--bind <ipv4>]`: prints `listening <addr>:<port>`, stops on SIGINT or
+  SIGTERM with End `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage. `doment connect
+  <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`: exit 2 usage, 4 no answer, 5 Busy, 3 no
+  End, 1 a corrupt frame, 0 otherwise, checked in that order.
+- **`tools/simulation.sh build`** builds both executables in Debug with `DomentSimulation=true` into
+  `artifacts/simulation/bin` and prints that absolute path as its only standard output line (exit 0, 1 build
+  failed, 2 usage).
+- **End-to-end tests.** `tests/Doment.EndToEnd.Tests` (linux) builds the simulation executables once per run and puts
+  them first on `PATH`; its process tests run agent and client on loopback, and its bench tests run them through the
+  network test bench's clean and impaired (NAT, delay, jitter, 5 % loss) scenarios.
+  `tests/build/walking-skeleton.acceptance.sh` checks the release usage lines and the simulation build from outside
+  the checkout.
+- **Test time** (A18, measured 2026-11-28 on this host): `bash build/check.sh test` takes 337 s (limit 420), and
+  `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 55 s (limit 90).
+
 ## CI
 
 ### The workflow
@@ -625,8 +672,9 @@ with stand-ins (`tests/build/ci-pushed-branches.acceptance.sh`).
   least 20 GB free; it prints every failure.
 - `check` runs `build/check.sh`, then always `build/gate.sh`, and fails when either failed.
 - `acceptance` runs `tests/build/repository-build.acceptance.sh`,
-  `tests/build/repository-build-nativeaot.acceptance.sh`, `tests/build/ci-pushed-branches.acceptance.sh` and
-  `tests/build/gates-declared.acceptance.sh`, each whatever the previous result.
+  `tests/build/repository-build-nativeaot.acceptance.sh`, `tests/build/ci-pushed-branches.acceptance.sh`,
+  `tests/build/gates-declared.acceptance.sh` and `tests/build/walking-skeleton.acceptance.sh`, each whatever the
+  previous result.
 
 ### `DOMENT_GATE_PIN_ON_MASTER`
 
@@ -681,6 +729,8 @@ variable.
 
 ### Windows build and CI
 
+- It tests `UdpDatagramSocket`'s `ConnectionReset` rule on Windows, where a UDP receive reports an earlier ICMP
+  port-unreachable that way.
 - The first project that references `Darkraise.Win32UI` adds the platform rows its restore output shows (its
   generator targets `netstandard2.0`, so more .NET packages than the three NativeAOT ones are expected).
 - On Linux the gate still checks Windows-bound projects: it restores them with `EnableWindowsTargeting=true` passed
@@ -696,6 +746,19 @@ variable.
 - Restore the framework's `DRUI020` editorconfig line when a project references `Darkraise.Win32UI.Generators`.
 - Choose install locations or names so that `doment.exe` and `Doment.exe`, one file name on Windows, never share a
   directory.
+
+### Media transport (M2)
+
+- It replaces wire format version 0 and removes the simulation-only restriction on `listen` and `connect` once
+  sessions are authenticated. Packet marking (R24) builds on `IDatagramSocket`.
+
+### Local worker link (M2)
+
+- It builds the rest of the worker-link contract behind `IMediaLink` (Worker link, "Built so far").
+
+### Measurement harness (M1)
+
+- It puts `IVideoEncoder` where the media worker reads pixels back, and stamps the stages through `IMonotonicClock`.
 
 ### Windows terminal host (M7) and Installers and update (M11)
 

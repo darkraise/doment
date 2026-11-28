@@ -5,8 +5,8 @@ at finishing and at a milestone close.
 
 Before the gates, a checkout (a new clone or a plan's worktree) is synced with `bash tools/framework.sh sync` and has
 `dotnet tool restore` run; gate 1 fails with DOMENT001, DOMENT003 or DOMENT032 when either is missing, each naming its
-remedy. Gate 5 takes about 34 minutes on this host (2026-11-27, with the bench tests) and took about 63 minutes on CI
-before them, so a session runs it in the background.
+remedy. Gate 5 takes about 58 minutes on this host (2026-11-28, with the walking skeleton's tests) and took about 63
+minutes on CI before the bench tests, so a session runs it in the background.
 
 **Applies from M7, not yet gates.** The latency measures SM1 (wired LAN), SM2 (Wi-Fi 6 LAN) and SM3 (internet, direct
 path) and the sharpness measure SM4, as section 3 of `docs/dforge/specs/2026-11-24-doment-design.md` states them, run
@@ -56,4 +56,4 @@ Applies: changes touching any file other than these two kinds: C# source (`*.cs`
 Evidence: output
 Why: the build scripts, the build checks' own C# source under `build/`, the MSBuild targets, the framework pin, the CI
   workflow and this manifest are tested only by these suites; the command is the one CI's acceptance job runs, so a
-  local run and CI agree. It takes about 34 minutes here; the last CI figure, 63 minutes, predates the bench tests.
+  local run and CI agree. It takes about 58 minutes here; the last CI figure, 63 minutes, predates the bench tests.
