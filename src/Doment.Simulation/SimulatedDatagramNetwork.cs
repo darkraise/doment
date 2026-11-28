@@ -56,20 +56,21 @@ public sealed class SimulatedDatagramNetwork
 
     private void Send(Endpoint source, ReadOnlySpan<byte> datagram, SocketAddress to)
     {
-        Endpoint? target;
+        byte[] buffer = Rent(datagram.Length);
+        datagram.CopyTo(buffer);
         lock (_gate)
         {
             Direction direction = DirectionOf(source.Address, to);
             long ordinal = direction.Next++;
-            if (direction.Rule?.Invoke(datagram, ordinal) == true || !_endpoints.TryGetValue(to, out target))
+            if (direction.Rule?.Invoke(datagram, ordinal) == true || !_endpoints.TryGetValue(to, out Endpoint? target))
             {
+                _pool.Push(buffer);
                 return;
             }
-        }
 
-        byte[] buffer = Rent(datagram.Length);
-        datagram.CopyTo(buffer);
-        target.Enqueue(new Queued(buffer, datagram.Length, source.Address));
+            // Enqueued under the gate, so that two threads sending one way are delivered in ordinal order.
+            target.Enqueue(new Queued(buffer, datagram.Length, source.Address));
+        }
     }
 
     private byte[] Rent(int length)
