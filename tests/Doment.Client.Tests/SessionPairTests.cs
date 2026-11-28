@@ -53,7 +53,7 @@ public sealed class SessionPairTests
         int seen = 0;
         DropRule? drop = rule switch
         {
-            DropRuleCase.FirstTwoHellosDropped => (d, ordinal) => ordinal < 2,
+            DropRuleCase.FirstTwoHellosDropped => (d, ordinal) => ordinal < 2 && Interlocked.Increment(ref seen) > 0,
             DropRuleCase.FirstByeDropped => (d, _) => IsType(d, MessageType.Bye) && Interlocked.Increment(ref seen) == 1,
             DropRuleCase.EverySecondKeepaliveDropped => (d, _) =>
                 IsType(d, MessageType.Keepalive) && Interlocked.Increment(ref seen) % 2 == 0,
@@ -118,11 +118,19 @@ public sealed class SessionPairTests
                 break;
 
             default:
+                Assert.True(result.Accepted);
                 Assert.True(result.Ended);
                 Assert.Equal(0, result.ExitCode);
                 // Under load the simulated capture skips frames and the ring drops some: both are gaps the spec
-                // counts as missing, so only frames that were sent are owed.
-                Assert.InRange(result.Complete + result.RingDrops, 1, parameters.Frames);
+                // counts as missing, so only frames that were sent are owed, and every one of them is.
+                string close = Assert.Single(lines, l => l.Contains(" close ", StringComparison.Ordinal));
+                Assert.Equal(FramesSent(close), result.Complete);
+                Assert.True(result.Complete >= parameters.Frames / 2, $"complete {result.Complete}; {close}");
+                // The rule fired: two Hellos dropped, or a later Bye or Keepalive sent after the one dropped.
+                Assert.True(
+                    rule == DropRuleCase.FirstTwoHellosDropped ? Volatile.Read(ref seen) == 2 : Volatile.Read(ref seen) >= 2,
+                    $"{rule} saw {Volatile.Read(ref seen)}"
+                );
                 Assert.Equal(0, result.Corrupt);
                 Assert.Equal(0, result.Incomplete);
                 Assert.Single(
@@ -181,6 +189,12 @@ public sealed class SessionPairTests
         Assert.True(hostThread.Join(TimeSpan.FromSeconds(5)));
         Assert.NotNull(result);
         Assert.Equal(0, session.ReceiveSteadyAllocatedBytes);
+    }
+
+    private static long FramesSent(string close)
+    {
+        string[] words = close.Split(' ');
+        return long.Parse(words[Array.IndexOf(words, "frames") + 1], System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static bool IsType(ReadOnlySpan<byte> datagram, MessageType type) =>
