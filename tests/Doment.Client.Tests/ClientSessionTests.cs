@@ -76,6 +76,22 @@ public sealed class ClientSessionTests
     }
 
     [Fact]
+    public void EndWithoutAcceptStopsHellos()
+    {
+        using var pair = new ScriptedPair(Three);
+        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.End(id, 0, 0);
+        pair.Host.WaitFor(MessageType.Bye, Generous);
+        int hellos = pair.Host.Count(MessageType.Hello);
+        ClientResult result = pair.Finish(Generous);
+
+        Assert.True(result.Ended);
+        Assert.Equal(0, result.ExitCode);
+        // One Hello may already be on its way when the End arrives; the 500 ms Bye window would hold two more.
+        Assert.InRange(pair.Host.Count(MessageType.Hello) - hellos, 0, 1);
+    }
+
+    [Fact]
     public void KeepalivesAndBye()
     {
         using var pair = new ScriptedPair(Three);

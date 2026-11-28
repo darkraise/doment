@@ -79,7 +79,8 @@ public sealed class ClientSession(
 
             if (!_started)
             {
-                if (now >= nextHello)
+                // An End whose Accept was lost still ends the session: no Hello after it.
+                if (endedAt < 0 && now >= nextHello)
                 {
                     if (hellos == Hellos)
                     {
@@ -114,14 +115,15 @@ public sealed class ClientSession(
             clock.WaitUntil(Math.Min(now + frequency / 100, deadline), interrupt);
         }
 
+        // The receiver stops first, so that an End it handles is either in the result or never seen.
+        _stopReceiving = true;
+        receiver.Join();
         bool ended = Volatile.Read(ref _firstEndAt) >= 0;
         if (_started && !ended && Volatile.Read(ref _busy) == 0)
         {
             Send(control, SkeletonWriter.WriteBye(control, _session));
         }
 
-        _stopReceiving = true;
-        receiver.Join();
         return Result(noAnswer, ended);
     }
 
