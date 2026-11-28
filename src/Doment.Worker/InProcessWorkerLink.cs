@@ -17,7 +17,9 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures) : IMediaLi
 
     public int Recreations => _worker?.Recreations ?? 0;
 
-    public CaptureStatus Start(CaptureFormat format, uint frames)
+    public long EncodeFailures => 0;
+
+    public MediaStartStatus Start(CaptureFormat format, uint frames)
     {
         if (_ring is not null)
         {
@@ -26,7 +28,12 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures) : IMediaLi
 
         _ring = new MediaRing(Slots, checked(format.Width * format.Height * 4));
         _worker = new MediaWorker(captures, _ring, format, frames);
-        return _worker.Start();
+        return _worker.Start() switch
+        {
+            CaptureStatus.Ok => MediaStartStatus.Ok,
+            CaptureStatus.Unsupported => MediaStartStatus.Unsupported,
+            _ => MediaStartStatus.Unavailable,
+        };
     }
 
     public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)

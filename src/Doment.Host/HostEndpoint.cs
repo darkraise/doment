@@ -130,7 +130,7 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         }
 
         IMediaLink link = links();
-        CaptureStatus status;
+        MediaStartStatus status;
         SocketAddress peer = Copy(from);
         try
         {
@@ -138,7 +138,7 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
                 new CaptureFormat(parameters.Width, parameters.Height, parameters.FramesPerSecond),
                 parameters.Frames
             );
-            if (status == CaptureStatus.Ok)
+            if (status == MediaStartStatus.Ok)
             {
                 Accept(id, parameters, peer);
             }
@@ -149,10 +149,10 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
             throw;
         }
 
-        if (status != CaptureStatus.Ok)
+        if (status != MediaStartStatus.Ok)
         {
             link.Dispose();
-            Busy(id, status == CaptureStatus.Unsupported ? BusyReason.OutOfRange : BusyReason.CaptureUnavailable, from);
+            Busy(id, status == MediaStartStatus.Unsupported ? BusyReason.OutOfRange : BusyReason.CaptureUnavailable, from);
             return;
         }
 

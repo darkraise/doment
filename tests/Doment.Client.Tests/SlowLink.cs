@@ -15,7 +15,9 @@ internal sealed class SlowLink(InProcessWorkerLink inner) : IMediaLink
 
     public int Recreations => inner.Recreations;
 
-    public CaptureStatus Start(CaptureFormat format, uint frames) => inner.Start(format, frames);
+    public long EncodeFailures => inner.EncodeFailures;
+
+    public MediaStartStatus Start(CaptureFormat format, uint frames) => inner.Start(format, frames);
 
     public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
     {

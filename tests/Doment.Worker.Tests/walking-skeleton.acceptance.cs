@@ -190,7 +190,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         var screen = new SimulatedScreen(SystemClock.Instance, new ScreenFaults(LoseDeviceOnceAt: 10));
         using var link = new InProcessWorkerLink(() => new SimulatedCapture(screen));
-        Assert.Equal(CaptureStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30));
 
         var numbers = new List<uint>();
         RingTake take;

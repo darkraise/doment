@@ -522,7 +522,9 @@ public sealed class WalkingSkeletonAcceptance
 
         public int Recreations => inner.Recreations;
 
-        public CaptureStatus Start(CaptureFormat format, uint frames) => inner.Start(format, frames);
+        public long EncodeFailures => inner.EncodeFailures;
+
+        public MediaStartStatus Start(CaptureFormat format, uint frames) => inner.Start(format, frames);
 
         public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
         {
@@ -770,7 +772,7 @@ public sealed class WalkingSkeletonAcceptance
     // ---------------------------------------------------------------------------------------------------------
     // A26
 
-    private sealed class FakeLink(CaptureStatus start, uint publish = 5, EndReason end = Protocol.Skeleton.EndReason.Done)
+    private sealed class FakeLink(MediaStartStatus start, uint publish = 5, EndReason end = Protocol.Skeleton.EndReason.Done)
         : IMediaLink
     {
         private MediaRing? _ring;
@@ -784,9 +786,11 @@ public sealed class WalkingSkeletonAcceptance
 
         public int Recreations => 0;
 
-        public CaptureStatus Start(CaptureFormat format, uint frames)
+        public long EncodeFailures { get; set; }
+
+        public MediaStartStatus Start(CaptureFormat format, uint frames)
         {
-            if (start != CaptureStatus.Ok)
+            if (start != MediaStartStatus.Ok)
             {
                 return start;
             }
@@ -811,7 +815,7 @@ public sealed class WalkingSkeletonAcceptance
                 IsBackground = true,
             };
             _producer.Start();
-            return CaptureStatus.Ok;
+            return MediaStartStatus.Ok;
         }
 
         public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
@@ -868,10 +872,10 @@ public sealed class WalkingSkeletonAcceptance
     {
         Func<IMediaLink> links = setup switch
         {
-            "fake-unsupported" => () => new FakeLink(CaptureStatus.Unsupported),
+            "fake-unsupported" => () => new FakeLink(MediaStartStatus.Unsupported),
             "no-readback" => () => new InProcessWorkerLink(() => new CaptureWithoutReadback()),
             "simulated-unavailable" => SimulatedLinks(new ScreenFaults(StartUnavailable: true)),
-            "fake-unavailable" => () => new FakeLink(CaptureStatus.Unavailable),
+            "fake-unavailable" => () => new FakeLink(MediaStartStatus.Unavailable),
             _ => throw new ArgumentOutOfRangeException(nameof(setup), setup, null),
         };
         using var pair = new Pair(links);
@@ -894,8 +898,8 @@ public sealed class WalkingSkeletonAcceptance
     {
         Func<IMediaLink> links = setup switch
         {
-            "fake-device-lost" => () => new FakeLink(CaptureStatus.Ok, 5, Protocol.Skeleton.EndReason.DeviceLost),
-            "fake-stalled" => () => new FakeLink(CaptureStatus.Ok, 5, Protocol.Skeleton.EndReason.CaptureStalled),
+            "fake-device-lost" => () => new FakeLink(MediaStartStatus.Ok, 5, Protocol.Skeleton.EndReason.DeviceLost),
+            "fake-stalled" => () => new FakeLink(MediaStartStatus.Ok, 5, Protocol.Skeleton.EndReason.CaptureStalled),
             "simulated-device-lost" => SimulatedLinks(new ScreenFaults(LoseDeviceAlways: true)),
             "simulated-timeout-only" => SimulatedLinks(new ScreenFaults(TimeoutOnly: true)),
             _ => throw new ArgumentOutOfRangeException(nameof(setup), setup, null),

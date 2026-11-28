@@ -85,8 +85,8 @@ public sealed class HostEndpointTests
         var fakes = new List<FakeMediaLink>();
         Func<IMediaLink> links = rule switch
         {
-            HelloRule.UnavailableGetsBusy3 => Track(fakes, CaptureStatus.Unavailable),
-            HelloRule.UnsupportedGetsBusy2 => Track(fakes, CaptureStatus.Unsupported),
+            HelloRule.UnavailableGetsBusy3 => Track(fakes, MediaStartStatus.Unavailable),
+            HelloRule.UnsupportedGetsBusy2 => Track(fakes, MediaStartStatus.Unsupported),
             _ => HostHarness.Simulated(),
         };
         using var host = new HostHarness(links);
@@ -345,7 +345,7 @@ public sealed class HostEndpointTests
         var fakes = new List<FakeMediaLink>();
         var network = new SimulatedDatagramNetwork();
         using var host = new HostHarness(
-            Track(fakes, CaptureStatus.Ok, publish: 30),
+            Track(fakes, MediaStartStatus.Ok, publish: 30),
             new FailingSocket(network.Open(HostHarness.HostAddress), failOn, nth),
             network
         );
@@ -401,7 +401,7 @@ public sealed class HostEndpointTests
         Assert.Equal(0, host.Endpoint.SenderSteadyAllocatedBytes);
     }
 
-    private static Func<IMediaLink> Track(List<FakeMediaLink> fakes, CaptureStatus start, uint publish = 5) =>
+    private static Func<IMediaLink> Track(List<FakeMediaLink> fakes, MediaStartStatus start, uint publish = 5) =>
         () =>
         {
             var fake = new FakeMediaLink(start, publish);

@@ -7,8 +7,11 @@ namespace Doment.Host.Tests;
 
 // A link that answers Start with a scripted status, publishes `publish` pattern frames at the format's rate, then
 // ends the stream with a scripted reason.
-internal sealed class FakeMediaLink(CaptureStatus start = CaptureStatus.Ok, uint publish = 5, EndReason end = EndReason.Done)
-    : IMediaLink
+internal sealed class FakeMediaLink(
+    MediaStartStatus start = MediaStartStatus.Ok,
+    uint publish = 5,
+    EndReason end = EndReason.Done
+) : IMediaLink
 {
     private MediaRing? _ring;
     private Thread? _producer;
@@ -25,9 +28,11 @@ internal sealed class FakeMediaLink(CaptureStatus start = CaptureStatus.Ok, uint
 
     public int Recreations => 0;
 
-    public CaptureStatus Start(CaptureFormat format, uint frames)
+    public long EncodeFailures { get; set; }
+
+    public MediaStartStatus Start(CaptureFormat format, uint frames)
     {
-        if (start != CaptureStatus.Ok)
+        if (start != MediaStartStatus.Ok)
         {
             return start;
         }
@@ -52,7 +57,7 @@ internal sealed class FakeMediaLink(CaptureStatus start = CaptureStatus.Ok, uint
             IsBackground = true,
         };
         _producer.Start();
-        return CaptureStatus.Ok;
+        return MediaStartStatus.Ok;
     }
 
     public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)

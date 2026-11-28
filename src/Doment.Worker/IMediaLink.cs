@@ -12,7 +12,9 @@ public interface IMediaLink : IDisposable
 
     int Recreations { get; }
 
-    CaptureStatus Start(CaptureFormat format, uint frames);
+    long EncodeFailures { get; }
+
+    MediaStartStatus Start(CaptureFormat format, uint frames);
 
     [SuppressMessage(
         "Naming",
@@ -29,4 +31,11 @@ public interface IMediaLink : IDisposable
         Justification = "The seam's signature is fixed by the walking skeleton spec; C# is its only consumer."
     )]
     void Stop();
+}
+
+public enum MediaStartStatus
+{
+    Ok,
+    Unavailable,
+    Unsupported,
 }

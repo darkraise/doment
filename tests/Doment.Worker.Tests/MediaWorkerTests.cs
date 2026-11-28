@@ -145,12 +145,12 @@ public sealed class MediaWorkerTests
         var unavailable = new SimulatedScreen(new ManualClock(), new ScreenFaults(StartUnavailable: true));
         using (var refused = new InProcessWorkerLink(() => new SimulatedCapture(unavailable)))
         {
-            Assert.Equal(CaptureStatus.Unavailable, refused.Start(Small, 30));
+            Assert.Equal(MediaStartStatus.Unavailable, refused.Start(Small, 30));
         }
 
         var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(LoseDeviceOnceAt: 10));
         using var link = new InProcessWorkerLink(() => new SimulatedCapture(screen));
-        Assert.Equal(CaptureStatus.Ok, link.Start(Small, 30));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Small, 30));
 
         var held = new List<RingLease>();
         for (int i = 0; i < 8; i++)
