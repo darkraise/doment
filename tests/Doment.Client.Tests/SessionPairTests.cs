@@ -47,7 +47,11 @@ public sealed class SessionPairTests
         Func<IMediaLink> links = () =>
         {
             var screen = new SimulatedScreen(SystemClock.Instance, faults);
-            var link = new InProcessWorkerLink(() => new SimulatedCapture(screen));
+            var link = new InProcessWorkerLink(
+                () => new SimulatedCapture(screen),
+                () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                screen.Clock
+            );
             return rule == DropRuleCase.RingDropsReachTheClient ? new SlowLink(link) : link;
         };
         int seen = 0;
@@ -154,7 +158,11 @@ public sealed class SessionPairTests
             () =>
             {
                 var screen = new SimulatedScreen(SystemClock.Instance);
-                return new InProcessWorkerLink(() => new SimulatedCapture(screen));
+                return new InProcessWorkerLink(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock
+                );
             },
             SystemClock.Instance,
             log

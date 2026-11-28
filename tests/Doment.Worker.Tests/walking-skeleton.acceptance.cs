@@ -150,11 +150,13 @@ public sealed class WalkingSkeletonAcceptance
                 Interlocked.Increment(ref created);
                 return new SimulatedCapture(screen);
             },
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
             ring,
             new CaptureFormat(Width, Height, 60),
             30
         );
-        Assert.Equal(CaptureStatus.Ok, worker.Start());
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
 
         var numbers = new List<uint>();
         RingTake take;
@@ -189,7 +191,11 @@ public sealed class WalkingSkeletonAcceptance
     public void a13_over_the_in_process_link_the_same_stream_ends_done_and_counts_one_recreation()
     {
         var screen = new SimulatedScreen(SystemClock.Instance, new ScreenFaults(LoseDeviceOnceAt: 10));
-        using var link = new InProcessWorkerLink(() => new SimulatedCapture(screen));
+        using var link = new InProcessWorkerLink(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock
+        );
         Assert.Equal(MediaStartStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30));
 
         var numbers = new List<uint>();

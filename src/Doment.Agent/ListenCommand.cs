@@ -55,7 +55,11 @@ internal static class ListenCommand
     private static InProcessWorkerLink NewLink()
     {
         var screen = new SimulatedScreen(SystemClock.Instance);
-        return new InProcessWorkerLink(() => new SimulatedCapture(screen));
+        return new InProcessWorkerLink(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock
+        );
     }
 
     private static bool TryParse(ReadOnlySpan<string> arguments, [NotNullWhen(true)] out IPEndPoint? bind)

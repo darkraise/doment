@@ -16,8 +16,15 @@ public sealed class MediaWorkerTests
     {
         using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
         var screen = new SimulatedScreen(new ManualClock());
-        var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
-        Assert.Equal(CaptureStatus.Ok, worker.Start());
+        var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
+            ring,
+            Small,
+            30
+        );
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
 
         worker.Dispose();
         worker.Stop();
@@ -31,9 +38,16 @@ public sealed class MediaWorkerTests
     {
         using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
         var screen = new SimulatedScreen(new ManualClock());
-        using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
+            ring,
+            Small,
+            30
+        );
 
-        Assert.Equal(CaptureStatus.Ok, worker.Start());
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
         List<uint> taken = Drain(ring, Small);
 
         Assert.All(taken, n => Assert.InRange(n, 0u, 29u));
@@ -49,9 +63,16 @@ public sealed class MediaWorkerTests
         // A ring that holds the whole stream: no frame is dropped, so every number on both sides of the loss arrives.
         using var ring = new MediaRing(32, Small.Width * Small.Height * 4);
         var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(LoseDeviceOnceAt: 10));
-        using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
+            ring,
+            Small,
+            30
+        );
 
-        Assert.Equal(CaptureStatus.Ok, worker.Start());
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
         List<uint> taken = Drain(ring, Small);
 
         Assert.Equal(Enumerable.Range(0, 30).Select(n => (uint)n), taken);
@@ -65,7 +86,6 @@ public sealed class MediaWorkerTests
     [InlineData("TimeoutOnly")]
     [InlineData("StopMidStream")]
     [InlineData("StartUnavailable")]
-    [InlineData("NoPixelReadback")]
     public void EndReasons(string fault)
     {
         using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
@@ -74,8 +94,15 @@ public sealed class MediaWorkerTests
             case "LoseDeviceAlways":
             {
                 var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(LoseDeviceAlways: true));
-                using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
-                Assert.Equal(CaptureStatus.Ok, worker.Start());
+                using var worker = new MediaWorker(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock,
+                    ring,
+                    Small,
+                    30
+                );
+                Assert.Equal(MediaStartStatus.Ok, worker.Start());
                 Assert.Empty(Drain(ring, Small));
                 Assert.Equal(EndReason.DeviceLost, ring.Ended);
                 Assert.Equal(2, worker.Recreations);
@@ -85,9 +112,16 @@ public sealed class MediaWorkerTests
             case "TimeoutOnly":
             {
                 var screen = new SimulatedScreen(SystemClock.Instance, new ScreenFaults(TimeoutOnly: true));
-                using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
+                using var worker = new MediaWorker(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock,
+                    ring,
+                    Small,
+                    30
+                );
                 var watch = Stopwatch.StartNew();
-                Assert.Equal(CaptureStatus.Ok, worker.Start());
+                Assert.Equal(MediaStartStatus.Ok, worker.Start());
                 Assert.Empty(Drain(ring, Small));
                 long elapsed = watch.ElapsedMilliseconds;
                 Assert.Equal(EndReason.CaptureStalled, ring.Ended);
@@ -98,8 +132,15 @@ public sealed class MediaWorkerTests
             case "StopMidStream":
             {
                 var screen = new SimulatedScreen(SystemClock.Instance);
-                using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 600);
-                Assert.Equal(CaptureStatus.Ok, worker.Start());
+                using var worker = new MediaWorker(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock,
+                    ring,
+                    Small,
+                    600
+                );
+                Assert.Equal(MediaStartStatus.Ok, worker.Start());
                 var stopper = new Thread(() =>
                 {
                     Thread.Sleep(200);
@@ -117,19 +158,15 @@ public sealed class MediaWorkerTests
             case "StartUnavailable":
             {
                 var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(StartUnavailable: true));
-                using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
-                Assert.Equal(CaptureStatus.Unavailable, worker.Start());
-                AssertNothingPublished(ring);
-                break;
-            }
-
-            case "NoPixelReadback":
-            {
-                var stub = new NoReadbackCapture();
-                using var worker = new MediaWorker(() => stub, ring, Small, 30);
-                Assert.Equal(CaptureStatus.Unsupported, worker.Start());
-                Assert.True(stub.Disposed);
-                Assert.False(stub.Started);
+                using var worker = new MediaWorker(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock,
+                    ring,
+                    Small,
+                    30
+                );
+                Assert.Equal(MediaStartStatus.Unavailable, worker.Start());
                 AssertNothingPublished(ring);
                 break;
             }
@@ -140,16 +177,141 @@ public sealed class MediaWorkerTests
     }
 
     [Fact]
+    public void EncodesIntoSlots()
+    {
+        var clock = new ManualClock();
+        using var ring = new MediaRing(32, Small.Width * Small.Height * 4);
+        var screen = new SimulatedScreen(clock);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(clock, TimeSpan.FromMilliseconds(3)),
+            clock,
+            ring,
+            Small,
+            30
+        );
+        long processing = 3 * clock.Frequency / 1000;
+        long Due(long sequence) => ((sequence * clock.Frequency) + Small.FramesPerSecond - 1) / Small.FramesPerSecond;
+
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
+        var taken = new List<uint>();
+        while (ring.Take(Generous, CancellationToken.None, out var lease) == RingTake.Lease)
+        {
+            Assert.True(SyntheticPattern.Verify(lease.FrameNumber, Small.Width, Small.Height, lease.Bytes));
+            Assert.Equal(Due(lease.FrameNumber), lease.CaptureTicks);
+            Assert.True(
+                lease.EncodedTicks >= lease.CaptureTicks + processing,
+                $"frame {lease.FrameNumber} encoded at {lease.EncodedTicks}, captured at {lease.CaptureTicks}"
+            );
+            taken.Add(lease.FrameNumber);
+            ring.Release(lease);
+        }
+
+        Assert.Equal(Enumerable.Range(0, 30).Select(n => (uint)n), taken);
+        Assert.Equal(EndReason.Done, ring.Ended);
+    }
+
+    [Theory]
+    [InlineData(CodecStatus.Unsupported, MediaStartStatus.Unsupported)]
+    [InlineData(CodecStatus.InvalidData, MediaStartStatus.Unsupported)]
+    [InlineData(CodecStatus.Unavailable, MediaStartStatus.Unavailable)]
+    [InlineData(CodecStatus.DeviceLost, MediaStartStatus.Unavailable)]
+    public void EncoderStartOutcomes(CodecStatus start, MediaStartStatus expected)
+    {
+        var screen = new SimulatedScreen(new ManualClock());
+        var faults = new CodecFaults { StartStatus = start };
+        using var link = new InProcessWorkerLink(
+            () => new SimulatedCapture(screen),
+            Encoders(screen.Clock, faults),
+            screen.Clock
+        );
+
+        Assert.Equal(expected, link.Start(Small, 30));
+    }
+
+    [Theory]
+    [InlineData("LoseDeviceOnce")]
+    [InlineData("LoseDeviceAlways")]
+    [InlineData("RestartUnavailable")]
+    [InlineData("InvalidData")]
+    public void EncoderFailureOutcomes(string fault)
+    {
+        var clock = new ManualClock();
+        var screen = new SimulatedScreen(clock);
+        CodecFaults faults = fault switch
+        {
+            "LoseDeviceOnce" => new CodecFaults { LoseDeviceOnceAt = 10 },
+            "LoseDeviceAlways" => new CodecFaults { LoseDeviceAlways = true },
+            "RestartUnavailable" => new CodecFaults { LoseDeviceOnceAt = 10, RestartStatus = CodecStatus.Unavailable },
+            "InvalidData" => new CodecFaults { InvalidDataFrom = 0, InvalidDataTo = 99 },
+            _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, null),
+        };
+        uint frames = fault == "InvalidData" ? 200u : 30u;
+        using var ring = new MediaRing(fault == "InvalidData" ? 8 : 32, Small.Width * Small.Height * 4);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            Encoders(clock, faults),
+            clock,
+            ring,
+            Small,
+            frames
+        );
+
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
+        List<uint> taken = Drain(ring, Small);
+
+        switch (fault)
+        {
+            case "LoseDeviceOnce":
+                Assert.Equal(EndReason.Done, ring.Ended);
+                Assert.Equal(1, worker.Recreations);
+                Assert.Equal(1, worker.EncodeFailures);
+                Assert.Equal(Enumerable.Range(0, 30).Where(n => n != 10).Select(n => (uint)n), taken);
+                break;
+            case "LoseDeviceAlways":
+                Assert.Equal(EndReason.DeviceLost, ring.Ended);
+                Assert.Equal(3, worker.EncodeFailures);
+                Assert.Equal(2, worker.Recreations);
+                Assert.Empty(taken);
+                break;
+            case "RestartUnavailable":
+                Assert.Equal(EndReason.DeviceLost, ring.Ended);
+                Assert.Equal(1, worker.Recreations);
+                Assert.Equal(Enumerable.Range(0, 10).Select(n => (uint)n), taken);
+                break;
+            default:
+                Assert.Equal(EndReason.Done, ring.Ended);
+                Assert.Equal(100, worker.EncodeFailures);
+                Assert.All(taken, n => Assert.InRange(n, 100u, 199u));
+                for (int i = 0; i < 8; i++)
+                {
+                    Assert.True(ring.TryAcquire(out _), $"slot {i} of 8 after the stream");
+                }
+                break;
+        }
+    }
+
+    [Fact]
     public void LinkWrapsWorker()
     {
         var unavailable = new SimulatedScreen(new ManualClock(), new ScreenFaults(StartUnavailable: true));
-        using (var refused = new InProcessWorkerLink(() => new SimulatedCapture(unavailable)))
+        using (
+            var refused = new InProcessWorkerLink(
+                () => new SimulatedCapture(unavailable),
+                () => new SimulatedEncoder(unavailable.Clock, TimeSpan.Zero),
+                unavailable.Clock
+            )
+        )
         {
             Assert.Equal(MediaStartStatus.Unavailable, refused.Start(Small, 30));
         }
 
         var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(LoseDeviceOnceAt: 10));
-        using var link = new InProcessWorkerLink(() => new SimulatedCapture(screen));
+        using var link = new InProcessWorkerLink(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock
+        );
         Assert.Equal(MediaStartStatus.Ok, link.Start(Small, 30));
 
         var held = new List<RingLease>();
@@ -180,9 +342,16 @@ public sealed class MediaWorkerTests
         var format = new CaptureFormat(64, 64, 120);
         using var ring = new MediaRing(8, format.Width * format.Height * 4);
         var screen = new SimulatedScreen(SystemClock.Instance);
-        using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, format, 1500);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
+            ring,
+            format,
+            1500
+        );
 
-        Assert.Equal(CaptureStatus.Ok, worker.Start());
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
         var deadline = Stopwatch.StartNew();
         while (worker.SteadyAllocatedBytes is null && deadline.Elapsed < TimeSpan.FromSeconds(30))
         {
@@ -197,6 +366,13 @@ public sealed class MediaWorkerTests
 
         worker.Stop();
         Assert.Equal(0, worker.SteadyAllocatedBytes);
+    }
+
+    // Every encoder after the first is a recreation, so it starts with the faults' restart status.
+    private static Func<IVideoEncoder> Encoders(IMonotonicClock clock, CodecFaults faults)
+    {
+        int created = 0;
+        return () => new SimulatedEncoder(clock, TimeSpan.Zero, faults, recreated: created++ > 0);
     }
 
     private static List<uint> Drain(MediaRing ring, CaptureFormat format)
@@ -232,32 +408,5 @@ public sealed class MediaWorkerTests
         Assert.Equal(RingTake.Timeout, ring.Take(TimeSpan.FromMilliseconds(50), CancellationToken.None, out _));
         Assert.Null(ring.Ended);
         Assert.Equal(0, ring.Drops);
-    }
-
-    private sealed class NoReadbackCapture : IFrameCapture
-    {
-        public bool Started { get; private set; }
-
-        public bool Disposed { get; private set; }
-
-        public CaptureCapabilities Capabilities { get; } = new(256, 256, 120);
-
-        public CaptureStatus Start(CaptureFormat format)
-        {
-            Started = true;
-            return CaptureStatus.Ok;
-        }
-
-        public CaptureStatus WaitFrame(TimeSpan timeout, CancellationToken stop, out CapturedFrame frame)
-        {
-            frame = default;
-            return CaptureStatus.Stopped;
-        }
-
-        public void Release(in CapturedFrame frame) { }
-
-        public void Stop() { }
-
-        public void Dispose() => Disposed = true;
     }
 }

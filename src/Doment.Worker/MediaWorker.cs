@@ -4,7 +4,14 @@ using Doment.Protocol.Skeleton;
 
 namespace Doment.Worker;
 
-public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, CaptureFormat format, uint frames) : IDisposable
+public sealed class MediaWorker(
+    Func<IFrameCapture> captures,
+    Func<IVideoEncoder> encoders,
+    IMonotonicClock clock,
+    MediaRing ring,
+    CaptureFormat format,
+    uint frames
+) : IDisposable
 {
     private const int LostInARow = 3;
     private const int SteadyFrom = 100;
@@ -13,32 +20,46 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
 
     private readonly CancellationTokenSource _stop = new();
     private IFrameCapture? _capture;
+    private IVideoEncoder? _encoder;
     private Thread? _thread;
     private bool _disposed;
     private int _recreations;
+    private long _encodeFailures;
     private long _steadyAllocatedBytes = -1;
 
     public int Recreations => Volatile.Read(ref _recreations);
 
+    public long EncodeFailures => Interlocked.Read(ref _encodeFailures);
+
     public long? SteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
-    public CaptureStatus Start()
+    public MediaStartStatus Start()
     {
         if (_capture is not null || _thread is not null)
         {
             throw new InvalidOperationException("the worker was already started");
         }
 
-        CaptureStatus status = Open(out IFrameCapture? capture);
-        if (status != CaptureStatus.Ok)
+        CaptureStatus captureStatus = OpenCapture(out IFrameCapture? capture);
+        if (captureStatus != CaptureStatus.Ok)
         {
-            return status;
+            return captureStatus == CaptureStatus.Unsupported ? MediaStartStatus.Unsupported : MediaStartStatus.Unavailable;
+        }
+
+        CodecStatus encoderStatus = OpenEncoder(out IVideoEncoder? encoder);
+        if (encoderStatus != CodecStatus.Ok)
+        {
+            capture!.Dispose();
+            return encoderStatus is CodecStatus.Unsupported or CodecStatus.InvalidData
+                ? MediaStartStatus.Unsupported
+                : MediaStartStatus.Unavailable;
         }
 
         _capture = capture;
+        _encoder = encoder;
         _thread = new Thread(Run) { IsBackground = true, Name = "doment-media-worker" };
         _thread.Start();
-        return CaptureStatus.Ok;
+        return MediaStartStatus.Ok;
     }
 
     // Returns once the worker thread has ended the stream; the ring then holds its end reason.
@@ -65,21 +86,27 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
         _stop.Dispose();
     }
 
-    private CaptureStatus Open(out IFrameCapture? capture)
+    private CaptureStatus OpenCapture(out IFrameCapture? capture)
     {
         capture = captures();
-        if (capture is not IPixelReadback)
-        {
-            capture.Dispose();
-            capture = null;
-            return CaptureStatus.Unsupported;
-        }
-
         CaptureStatus status = capture.Start(format);
         if (status != CaptureStatus.Ok)
         {
             capture.Dispose();
             capture = null;
+        }
+
+        return status;
+    }
+
+    private CodecStatus OpenEncoder(out IVideoEncoder? encoder)
+    {
+        encoder = encoders();
+        CodecStatus status = encoder.Start(new VideoFormat(format.Width, format.Height, format.FramesPerSecond));
+        if (status != CodecStatus.Ok)
+        {
+            encoder.Dispose();
+            encoder = null;
         }
 
         return status;
@@ -94,6 +121,8 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
         }
         finally
         {
+            _encoder?.Dispose();
+            _encoder = null;
             _capture?.Dispose();
             _capture = null;
             ring.Complete(reason);
@@ -104,6 +133,7 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
     {
         CancellationToken stop = _stop.Token;
         int lost = 0;
+        int encoderLost = 0;
         int published = 0;
         long allocatedAtSteadyFrom = 0;
         while (true)
@@ -120,33 +150,52 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
                         return EndReason.Done;
                     }
 
+                    bool encoderGone = false;
                     if (ring.TryAcquire(out RingSlot slot))
                     {
-                        int length = ((IPixelReadback)capture).ReadPixels(frame, slot.Bytes);
-                        ring.Publish(
-                            slot,
-                            (uint)frame.Sequence,
-                            length,
-                            first: true,
-                            last: true,
-                            frame.Timestamp,
-                            SystemClock.Instance.Now
-                        );
-                        published++;
-                        if (published == SteadyFrom)
+                        CodecStatus encoded = _encoder!.Encode(frame, slot.Bytes, out int written);
+                        if (encoded == CodecStatus.Ok)
                         {
-                            allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
-                        }
-                        else if (published == SteadyTo)
-                        {
-                            Volatile.Write(
-                                ref _steadyAllocatedBytes,
-                                GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom
+                            encoderLost = 0;
+                            ring.Publish(
+                                slot,
+                                (uint)frame.Sequence,
+                                written,
+                                first: true,
+                                last: true,
+                                frame.Timestamp,
+                                clock.Now
                             );
+                            published++;
+                            if (published == SteadyFrom)
+                            {
+                                allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+                            }
+                            else if (published == SteadyTo)
+                            {
+                                Volatile.Write(
+                                    ref _steadyAllocatedBytes,
+                                    GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom
+                                );
+                            }
+                        }
+                        else
+                        {
+                            ring.Abandon(slot);
+                            Interlocked.Increment(ref _encodeFailures);
+                            if (encoded == CodecStatus.DeviceLost)
+                            {
+                                encoderGone = ++encoderLost == LostInARow || !RecreateEncoder();
+                            }
                         }
                     }
 
                     capture.Release(frame);
+                    if (encoderGone)
+                    {
+                        return EndReason.DeviceLost;
+                    }
+
                     if (frame.Sequence == frames - 1)
                     {
                         return EndReason.Done;
@@ -169,7 +218,7 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
                     capture.Dispose();
                     _capture = null;
                     Interlocked.Increment(ref _recreations);
-                    if (Open(out IFrameCapture? recreated) != CaptureStatus.Ok)
+                    if (OpenCapture(out IFrameCapture? recreated) != CaptureStatus.Ok)
                     {
                         return EndReason.DeviceLost;
                     }
@@ -178,5 +227,19 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
                     break;
             }
         }
+    }
+
+    private bool RecreateEncoder()
+    {
+        _encoder!.Dispose();
+        _encoder = null;
+        Interlocked.Increment(ref _recreations);
+        if (OpenEncoder(out IVideoEncoder? recreated) != CodecStatus.Ok)
+        {
+            return false;
+        }
+
+        _encoder = recreated;
+        return true;
     }
 }

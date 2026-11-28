@@ -1,9 +1,11 @@
+using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.Worker;
 
-public sealed class InProcessWorkerLink(Func<IFrameCapture> captures) : IMediaLink
+public sealed class InProcessWorkerLink(Func<IFrameCapture> captures, Func<IVideoEncoder> encoders, IMonotonicClock clock)
+    : IMediaLink
 {
     private const int Slots = 8;
 
@@ -17,7 +19,7 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures) : IMediaLi
 
     public int Recreations => _worker?.Recreations ?? 0;
 
-    public long EncodeFailures => 0;
+    public long EncodeFailures => _worker?.EncodeFailures ?? 0;
 
     public MediaStartStatus Start(CaptureFormat format, uint frames)
     {
@@ -27,13 +29,8 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures) : IMediaLi
         }
 
         _ring = new MediaRing(Slots, checked(format.Width * format.Height * 4));
-        _worker = new MediaWorker(captures, _ring, format, frames);
-        return _worker.Start() switch
-        {
-            CaptureStatus.Ok => MediaStartStatus.Ok,
-            CaptureStatus.Unsupported => MediaStartStatus.Unsupported,
-            _ => MediaStartStatus.Unavailable,
-        };
+        _worker = new MediaWorker(captures, encoders, clock, _ring, format, frames);
+        return _worker.Start();
     }
 
     public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)

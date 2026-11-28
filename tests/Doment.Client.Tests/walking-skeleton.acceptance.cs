@@ -96,7 +96,11 @@ public sealed class WalkingSkeletonAcceptance
         () =>
         {
             var screen = new SimulatedScreen(SystemClock.Instance, faults);
-            return new InProcessWorkerLink(() => new SimulatedCapture(screen));
+            return new InProcessWorkerLink(
+                () => new SimulatedCapture(screen),
+                () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                screen.Clock
+            );
         };
 
     private sealed class Pair : IDisposable
@@ -545,7 +549,13 @@ public sealed class WalkingSkeletonAcceptance
         using var pair = new Pair(() =>
         {
             var screen = new SimulatedScreen(SystemClock.Instance);
-            return new SlowLink(new InProcessWorkerLink(() => new SimulatedCapture(screen)));
+            return new SlowLink(
+                new InProcessWorkerLink(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock
+                )
+            );
         });
 
         ClientResult result = pair.RunClient(new StreamParameters(60, 60, 64, 64));
@@ -569,8 +579,15 @@ public sealed class WalkingSkeletonAcceptance
         const int Height = 64;
         var screen = new SimulatedScreen(SystemClock.Instance);
         using var ring = new MediaRing(8, Width * Height * 4);
-        using var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, new CaptureFormat(Width, Height, 120), 1400);
-        Assert.Equal(CaptureStatus.Ok, worker.Start());
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
+            ring,
+            new CaptureFormat(Width, Height, 120),
+            1400
+        );
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
         RingTake take;
         while ((take = ring.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
@@ -844,28 +861,9 @@ public sealed class WalkingSkeletonAcceptance
         }
     }
 
-    private sealed class CaptureWithoutReadback : IFrameCapture
-    {
-        public CaptureCapabilities Capabilities { get; } = new(256, 256, 120);
-
-        public CaptureStatus Start(CaptureFormat format) => CaptureStatus.Ok;
-
-        public CaptureStatus WaitFrame(TimeSpan timeout, CancellationToken stop, out CapturedFrame frame)
-        {
-            frame = default;
-            return CaptureStatus.Timeout;
-        }
-
-        public void Release(in CapturedFrame frame) { }
-
-        public void Stop() { }
-
-        public void Dispose() { }
-    }
-
     [Theory]
     [InlineData("fake-unsupported", 2, 2)]
-    [InlineData("no-readback", 2, 2)]
+    [InlineData("encoder-unsupported", 2, 2)]
     [InlineData("simulated-unavailable", 3, 3)]
     [InlineData("fake-unavailable", 3, 3)]
     public void a26_a_capture_that_cannot_start_gives_busy_and_the_client_exits_5(string setup, int busy, int expectedReason)
@@ -873,7 +871,16 @@ public sealed class WalkingSkeletonAcceptance
         Func<IMediaLink> links = setup switch
         {
             "fake-unsupported" => () => new FakeLink(MediaStartStatus.Unsupported),
-            "no-readback" => () => new InProcessWorkerLink(() => new CaptureWithoutReadback()),
+            "encoder-unsupported" => () =>
+            {
+                var screen = new SimulatedScreen(SystemClock.Instance);
+                var faults = new CodecFaults { StartStatus = CodecStatus.Unsupported };
+                return new InProcessWorkerLink(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero, faults),
+                    screen.Clock
+                );
+            },
             "simulated-unavailable" => SimulatedLinks(new ScreenFaults(StartUnavailable: true)),
             "fake-unavailable" => () => new FakeLink(MediaStartStatus.Unavailable),
             _ => throw new ArgumentOutOfRangeException(nameof(setup), setup, null),

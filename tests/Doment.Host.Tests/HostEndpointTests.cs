@@ -72,6 +72,48 @@ public sealed class HostEndpointTests
         Assert.InRange(client.MaxFragmentLength, 1, SkeletonLimits.MaxDatagram);
     }
 
+    [Theory]
+    [InlineData("lost-once")]
+    [InlineData("invalid-data")]
+    public void EncoderFaultsReachClient(string fault)
+    {
+        CodecFaults faults =
+            fault == "lost-once"
+                ? new CodecFaults { LoseDeviceOnceAt = 10 }
+                : new CodecFaults { InvalidDataFrom = 0, InvalidDataTo = 99 };
+        uint frames = fault == "lost-once" ? 30u : 200u;
+        using var host = new HostHarness(() =>
+        {
+            var screen = new SimulatedScreen(SystemClock.Instance);
+            int created = 0;
+            return new InProcessWorkerLink(
+                () => new SimulatedCapture(screen),
+                () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero, faults, recreated: created++ > 0),
+                screen.Clock
+            );
+        });
+        using var client = host.Client(ClientA, 0x0a0b0c0d, keepalive: true);
+
+        client.Hello(new StreamParameters(frames, 60, 64, 64));
+
+        Received end = client.WaitFor(r => r.Type == MessageType.End, TimeSpan.FromSeconds(20));
+        TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
+        Dictionary<uint, byte[]> received = client.CompleteFrames();
+        Assert.NotEmpty(received);
+        Assert.All(received, f => Assert.True(SyntheticPattern.Verify(f.Key, 64, 64, f.Value), $"frame {f.Key}"));
+        if (fault == "lost-once")
+        {
+            Assert.Contains(" recreated 1 ", close.Text, StringComparison.Ordinal);
+            Assert.Contains(" end bye worker done", close.Text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(" encodeFailed 100 ", close.Text, StringComparison.Ordinal);
+            Assert.Equal(100u, end.EncodeFailures);
+            Assert.All(received.Keys, n => Assert.InRange(n, 100u, 199u));
+        }
+    }
+
     [Fact]
     public void CloseLineAndEndCarryEncodeFailures()
     {
@@ -579,7 +621,11 @@ internal sealed class HostHarness : IDisposable
         () =>
         {
             var screen = new SimulatedScreen(SystemClock.Instance, faults);
-            return new InProcessWorkerLink(() => new SimulatedCapture(screen));
+            return new InProcessWorkerLink(
+                () => new SimulatedCapture(screen),
+                () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                screen.Clock
+            );
         };
 
     public ScriptedClient Client(IPEndPoint address, uint session, bool autoBye = true, bool keepalive = false) =>
@@ -614,6 +660,8 @@ internal sealed class ScriptedClient : IDisposable
     private readonly Lock _gate = new();
     private readonly List<Received> _received = [];
     private readonly Dictionary<uint, int> _fragments = [];
+    private readonly Dictionary<uint, SortedDictionary<ushort, byte[]>> _payloads = [];
+    private readonly Dictionary<uint, ushort> _fragmentCounts = [];
     private readonly Thread _receiver;
     private volatile bool _disposed;
     private int _maxFragmentLength;
@@ -679,6 +727,17 @@ internal sealed class ScriptedClient : IDisposable
         }
     }
 
+    // Each frame whose every fragment arrived, its payloads joined in fragment order.
+    public Dictionary<uint, byte[]> CompleteFrames()
+    {
+        lock (_gate)
+        {
+            return _payloads
+                .Where(p => p.Value.Count == _fragmentCounts[p.Key])
+                .ToDictionary(p => p.Key, p => p.Value.Values.SelectMany(b => b).ToArray());
+        }
+    }
+
     public Received WaitFor(Func<Received, bool> match, TimeSpan timeout, int nth = 1)
     {
         var watch = Stopwatch.StartNew();
@@ -738,6 +797,13 @@ internal sealed class ScriptedClient : IDisposable
                 if (message.Type == MessageType.Fragment)
                 {
                     _fragments[message.FrameNumber] = _fragments.GetValueOrDefault(message.FrameNumber) + 1;
+                    if (!_payloads.TryGetValue(message.FrameNumber, out var payloads))
+                    {
+                        payloads = [];
+                        _payloads[message.FrameNumber] = payloads;
+                    }
+                    payloads[message.FragmentIndex] = message.Payload.ToArray();
+                    _fragmentCounts[message.FrameNumber] = message.FragmentCount;
                     _maxFragmentLength = Math.Max(_maxFragmentLength, length);
                     continue;
                 }

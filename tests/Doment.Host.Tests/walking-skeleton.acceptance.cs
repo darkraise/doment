@@ -154,7 +154,11 @@ public sealed class WalkingSkeletonAcceptance
             Func<IMediaLink> links = () =>
             {
                 var screen = new SimulatedScreen(SystemClock.Instance, faults);
-                return new InProcessWorkerLink(() => new SimulatedCapture(screen));
+                return new InProcessWorkerLink(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock
+                );
             };
             var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log);
             _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
