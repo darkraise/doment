@@ -208,9 +208,22 @@ step_aot() {
   fi
 }
 
+# Writes each failing test's `failed <name> (<duration>)` line and the first line of its message, so an
+# intermittent failure is named in the cause rather than lost with the output.
+test_cause() {
+  awk '/^failed / { print; want = 1; next }
+    want && /^  from / { next }
+    want { sub(/^ +/, "  "); print; want = 0 }' "$OUTPUT" > "$CAUSE"
+}
+
 step_test() {
   # One test module at a time, so the timing-bound bench tests do not share the host with another module.
-  call_ok 600 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" --max-parallel-test-modules 1 || return 1
+  call 600 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" --max-parallel-test-modules 1
+  if [[ $RC -ne 0 ]]; then
+    test_cause
+    [[ $TIMED_OUT -eq 0 && -s $CAUSE ]] || call_cause
+    return 1
+  fi
   # The totals are the two-space indented lines of the last `Test run summary:` block.
   tac "$OUTPUT" | awk '/^Test run summary:/ { exit } { print }' | tac |
     grep -E '^  (total|failed|succeeded|skipped): [0-9]+$' | sed 's/^  /    /' > "$AFTER"
