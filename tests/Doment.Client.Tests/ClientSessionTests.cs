@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Doment.Core;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
@@ -27,6 +28,128 @@ public sealed class ClientSessionTests
 {
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
     private static readonly StreamParameters Three = new(3, 60, 64, 64);
+
+    [Fact]
+    public void SendsProbes()
+    {
+        var parameters = new StreamParameters(600, 60, 64, 64);
+        using var pair = new ScriptedPair(parameters);
+        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        Thread.Sleep(300);
+        Assert.Equal(0, pair.Host.Count(MessageType.Probe));
+        long accepted = Stopwatch.GetTimestamp();
+        pair.Host.Accept(id, parameters);
+        Thread.Sleep(1300);
+        pair.Interrupt();
+        pair.Finish(Generous);
+
+        List<Received> probes = pair.Host.All(MessageType.Probe);
+        Assert.InRange(probes.Count(p => ScriptedHost.Seconds(accepted, p.At) <= 1.0), 4, 6);
+        for (int i = 0; i < probes.Count; i++)
+        {
+            Assert.Equal(id, probes[i].Session);
+            Assert.True(i == 0 || probes[i].Sequence > probes[i - 1].Sequence, $"probe {i} reuses a sequence");
+            long receivedNs = Nanoseconds.FromTicks(probes[i].At, Stopwatch.Frequency);
+            Assert.InRange(receivedNs - (long)probes[i].T1, 0, 1_000_000);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProbeRepliesFeedEstimate(bool unpublishedAndRepeated)
+    {
+        const long Offset = 5_000_000_000;
+        var parameters = new StreamParameters(30, 60, 64, 64);
+        using var pair = new ScriptedPair(parameters);
+        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.AnswerProbes(Offset);
+        pair.Host.Accept(id, parameters);
+        Received probe = pair.Host.WaitFor(MessageType.Probe, Generous, nth: 2);
+        if (unpublishedAndRepeated)
+        {
+            // Holding each for 1 s at the host makes its round trip negative, so either would win the window if taken.
+            ulong t2 = probe.T1 + Offset;
+            pair.Host.ProbeReply(id, probe.Sequence + 1000, probe.T1, t2, t2 + 1_000_000_000);
+            pair.Host.ProbeReply(id, probe.Sequence, probe.T1, t2, t2 + 1_000_000_000);
+        }
+
+        for (uint f = 0; f < parameters.Frames; f++)
+        {
+            pair.Host.Frame(id, f, parameters);
+            long sent = NowNs() + Offset;
+            pair.Host.Timing(id, f, sent - 2_000_000, sent - 1_000_000, sent);
+        }
+
+        pair.Host.End(id, parameters.Frames, 0);
+        ClientResult result = pair.Finish(Generous);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(30, result.Complete);
+        OffsetEstimate estimate = Assert.NotNull(pair.Session.Timeline.Summarize(null, parameters.Frames).FinalEstimate);
+        Assert.InRange(estimate.OffsetNs - (Offset - (estimate.RoundTripNs / 2)), -1, 1);
+        Assert.InRange(estimate.BoundNs - (estimate.RoundTripNs / 2), -1, 1);
+        // Plus 1 ns: the sample and the bound each halve in integers.
+        Assert.InRange(Math.Abs(estimate.OffsetNs - Offset), 0, estimate.BoundNs + 1);
+    }
+
+    [Fact]
+    public void TimingJoinsFrames()
+    {
+        const long Encode = 1_000_000;
+        const long Send = 2_000_000;
+        const long Later = 500_000_000;
+        using var pair = new ScriptedPair(Three);
+        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        long origin = NowNs();
+        long[] captures = [origin, origin + 16_000_000, origin + 32_000_000];
+
+        pair.Host.Timing(id, 0, captures[0], captures[0] + Encode, captures[0] + Send);
+        Thread.Sleep(300);
+        Assert.Equal(0, pair.Host.Count(MessageType.Keepalive));
+        Assert.Equal(0, pair.Host.Count(MessageType.Probe));
+
+        pair.Host.AnswerProbes(0);
+        pair.Host.Accept(id, Three);
+        pair.Host.WaitFor(MessageType.Probe, Generous);
+        pair.Host.Frame(id, 0, Three);
+        pair.Host.Frame(id, 1, Three);
+        pair.Host.Timing(id, 1, captures[1], captures[1] + Encode, captures[1] + Send);
+        pair.Host.Frame(id, 2, Three);
+        pair.Host.Timing(id, 2, captures[2], captures[2] + Encode, captures[2] + Send);
+        pair.Host.Timing(id, 2, captures[2] + Later, captures[2] + Encode + Later, captures[2] + Send + Later);
+        pair.Host.Timing(id, Three.Frames, origin, origin, origin);
+
+        // Timing alone, then ProbeReply alone, each for longer than the 3-second stall rule.
+        pair.Host.AnswerProbes(null);
+        for (int i = 0; i < 9; i++)
+        {
+            Thread.Sleep(400);
+            pair.Host.Timing(id, 0, captures[0] + Later, captures[0] + Later, captures[0] + Later);
+        }
+
+        pair.Host.AnswerProbes(0);
+        Thread.Sleep(3600);
+        pair.Host.End(id, Three.Frames, 0);
+        ClientResult result = pair.Finish(Generous);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.Ended);
+        Assert.Equal(3, result.Complete);
+        Assert.Equal([new KeyValuePair<string, long>("frame-number", 1)], result.Rejected);
+        TimelineSummary summary = pair.Session.Timeline.Summarize(null, Three.Frames);
+        Assert.Equal(3, summary.TimingsReceived);
+        long bound = Assert.NotNull(summary.MaxBoundNs);
+        for (uint f = 0; f < Three.Frames; f++)
+        {
+            FrameRecord record = Assert.Single(summary.Frames, r => r.Frame == f);
+            long offset = Assert.NotNull(record.OffsetNs);
+            Assert.InRange(offset, -bound, bound);
+            Assert.Equal<long?>(captures[f] - offset, record.CaptureNs);
+            Assert.Equal<long?>(captures[f] + Encode - offset, record.EncodedNs);
+            Assert.Equal<long?>(captures[f] + Send - offset, record.SentNs);
+        }
+    }
 
     [Fact]
     public void BusyEndsSession()
@@ -236,9 +359,11 @@ public sealed class ClientSessionTests
         Assert.Equal(2, json.RootElement.GetProperty("ringDrops").GetInt64());
         Assert.Equal(JsonValueKind.True, json.RootElement.GetProperty("accepted").ValueKind);
     }
+
+    private static long NowNs() => Nanoseconds.FromTicks(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
 }
 
-internal sealed record Received(MessageType Type, uint Session, long At);
+internal sealed record Received(MessageType Type, uint Session, long At, uint Sequence, ulong T1);
 
 // A client running ClientSession on its own thread against a host scripted from SkeletonWriter.
 internal sealed class ScriptedPair : IDisposable
@@ -258,7 +383,7 @@ internal sealed class ScriptedPair : IDisposable
         Host = new ScriptedHost(_network.Open(HostAddress), ClientAddress);
         Rogue = _network.Open(RogueEndpoint);
         _clientSocket = _network.Open(ClientEndpoint);
-        var session = new ClientSession(
+        Session = new ClientSession(
             _clientSocket,
             HostAddress,
             parameters,
@@ -266,11 +391,13 @@ internal sealed class ScriptedPair : IDisposable
             SystemClock.Instance,
             timeout ?? TimeSpan.FromSeconds(30)
         );
-        _thread = new Thread(() => Volatile.Write(ref _result, session.Run(_interrupt.Token))) { IsBackground = true };
+        _thread = new Thread(() => Volatile.Write(ref _result, Session.Run(_interrupt.Token))) { IsBackground = true };
         _thread.Start();
     }
 
     public ScriptedHost Host { get; }
+
+    public ClientSession Session { get; }
 
     public IDatagramSocket Rogue { get; }
 
@@ -304,8 +431,12 @@ internal sealed class ScriptedHost : IDisposable
     private readonly Lock _gate = new();
     private readonly List<Received> _received = [];
     private readonly Thread _receiver;
+    private const long Silent = long.MinValue;
+
     private readonly byte[] _buffer = new byte[SkeletonLimits.MaxDatagram];
+    private readonly byte[] _replyBuffer = new byte[SkeletonLimits.MaxDatagram];
     private volatile bool _disposed;
+    private long _probeOffsetNs = Silent;
 
     public ScriptedHost(IDatagramSocket socket, SocketAddress client)
     {
@@ -327,6 +458,15 @@ internal sealed class ScriptedHost : IDisposable
     public void End(uint id, uint framesSent, uint ringDrops) =>
         Raw(_buffer.AsSpan(0, SkeletonWriter.WriteEnd(_buffer, id, framesSent, ringDrops, 0, EndReason.Done)));
 
+    public void Timing(uint id, uint frame, long captureNs, long encodedNs, long sentNs) =>
+        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteTiming(_buffer, id, frame, (ulong)captureNs, (ulong)encodedNs, (ulong)sentNs)));
+
+    public void ProbeReply(uint id, uint sequence, ulong t1, ulong t2, ulong t3) =>
+        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteProbeReply(_buffer, id, sequence, t1, t2, t3)));
+
+    // With an offset, the receive thread answers each Probe at once with t2 = t3 = t1 + the offset; null stops it.
+    public void AnswerProbes(long? offsetNs) => Volatile.Write(ref _probeOffsetNs, offsetNs ?? Silent);
+
     public void Frame(uint id, uint number, StreamParameters parameters, int? corruptByte = null)
     {
         var frame = new byte[parameters.FrameBytes];
@@ -347,6 +487,14 @@ internal sealed class ScriptedHost : IDisposable
         lock (_gate)
         {
             return _received.Count(r => r.Type == type);
+        }
+    }
+
+    public List<Received> All(MessageType type)
+    {
+        lock (_gate)
+        {
+            return [.. _received.Where(r => r.Type == type)];
         }
     }
 
@@ -394,15 +542,29 @@ internal sealed class ScriptedHost : IDisposable
         var from = new SocketAddress(_client.Family);
         while (!_disposed)
         {
-            if (
-                _socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int length)
-                && SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message) == Rejection.None
-            )
+            if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int length))
             {
-                lock (_gate)
-                {
-                    _received.Add(new Received(message.Type, message.Session, Stopwatch.GetTimestamp()));
-                }
+                continue;
+            }
+
+            long at = Stopwatch.GetTimestamp();
+            if (SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
+            {
+                continue;
+            }
+
+            // Answered before it is recorded, so a test that saw the Probe knows its reply is already sent.
+            long offset = Volatile.Read(ref _probeOffsetNs);
+            if (message.Type == MessageType.Probe && offset != Silent)
+            {
+                ulong t = message.T1 + (ulong)offset;
+                int n = SkeletonWriter.WriteProbeReply(_replyBuffer, message.Session, message.ProbeSequence, message.T1, t, t);
+                _socket.Send(_replyBuffer.AsSpan(0, n), _client);
+            }
+
+            lock (_gate)
+            {
+                _received.Add(new Received(message.Type, message.Session, at, message.ProbeSequence, message.T1));
             }
         }
     }

@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography;
 using Doment.Core.Seams;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
 
@@ -19,6 +20,8 @@ public sealed class ClientSession(
     private const int Hellos = 25;
     private const int SteadyFrom = 100;
     private const int SteadyTo = 1100;
+    private const int EstimatorSamples = 64;
+    private const int DefaultDeadlineMs = 33;
     private static readonly TimeSpan ReceiveSlice = TimeSpan.FromMilliseconds(20);
 
     private readonly SocketAddress _host = host.Serialize();
@@ -26,6 +29,7 @@ public sealed class ClientSession(
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly byte[] _receiveBuffer = new byte[SkeletonLimits.MaxDatagram * 2];
     private readonly byte[] _replyBuffer = new byte[SkeletonLimits.HeaderBytes];
+    private readonly ClockOffsetEstimator _estimator = new(EstimatorSamples);
     private uint _session;
     private volatile bool _stopReceiving;
     private volatile bool _started;
@@ -36,6 +40,12 @@ public sealed class ClientSession(
     private uint _ringDrops;
     private uint _encodeFailures;
     private long _steadyAllocatedBytes = -1;
+    private uint _publishedProbe;
+    private uint _highestReply;
+    private ulong _seenReplies;
+
+    // Read after Run returns.
+    public FrameTimeline Timeline { get; } = new(requested.Frames, DefaultDeadlineMs);
 
     public long? ReceiveSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
@@ -50,6 +60,7 @@ public sealed class ClientSession(
         long frequency = clock.Frequency;
         long helloInterval = frequency / 5;
         long keepaliveInterval = frequency / 2;
+        long probeInterval = frequency / 5;
         long byeWindow = frequency / 2;
         long stall = 3 * frequency;
         long start = clock.Now;
@@ -60,6 +71,8 @@ public sealed class ClientSession(
         int hellos = 1;
         long nextHello = start + helloInterval;
         long nextKeepalive = long.MaxValue;
+        long nextProbe = long.MaxValue;
+        uint probes = 0;
         var receiver = new Thread(Receive) { IsBackground = true, Name = "doment-client-receive" };
         receiver.Start();
 
@@ -99,12 +112,22 @@ public sealed class ClientSession(
                 if (nextKeepalive == long.MaxValue)
                 {
                     nextKeepalive = now;
+                    nextProbe = now;
                 }
 
                 if (now >= nextKeepalive)
                 {
                     Send(control, SkeletonWriter.WriteKeepalive(control, _session));
                     nextKeepalive += keepaliveInterval;
+                }
+
+                if (endedAt < 0 && now >= nextProbe)
+                {
+                    // Published before t1 is taken, so a reply that beats the send is still accepted.
+                    Volatile.Write(ref _publishedProbe, ++probes);
+                    ulong t1 = (ulong)Nanoseconds.FromTicks(clock.Now, frequency);
+                    Send(control, SkeletonWriter.WriteProbe(control, _session, probes, t1));
+                    nextProbe += probeInterval;
                 }
 
                 if (endedAt < 0 && now - Volatile.Read(ref _lastHeard) >= stall)
@@ -174,7 +197,13 @@ public sealed class ClientSession(
         bool steadyFromTaken = false;
         while (!_stopReceiving)
         {
-            if (!socket.TryReceive(_receiveBuffer, from, ReceiveSlice, out int length) || !from.Equals(_host))
+            if (!socket.TryReceive(_receiveBuffer, from, ReceiveSlice, out int length))
+            {
+                continue;
+            }
+
+            long now = clock.Now;
+            if (!from.Equals(_host))
             {
                 continue;
             }
@@ -194,7 +223,7 @@ public sealed class ClientSession(
             switch (message.Type)
             {
                 case MessageType.Accept:
-                    Heard();
+                    Heard(now);
                     if (message.Parameters != requested)
                     {
                         _rejected[(int)Rejection.AcceptMismatch]++;
@@ -206,7 +235,7 @@ public sealed class ClientSession(
                     break;
 
                 case MessageType.Busy:
-                    Heard();
+                    Heard(now);
                     if (!_started)
                     {
                         Interlocked.CompareExchange(ref _busy, (int)message.Busy, 0);
@@ -215,8 +244,9 @@ public sealed class ClientSession(
                     break;
 
                 case MessageType.Fragment:
-                    Heard();
+                    Heard(now);
                     _started = true;
+                    long before = _reassembler.Complete;
                     rejection = _reassembler.Offer(message);
                     if (rejection != Rejection.None)
                     {
@@ -225,6 +255,16 @@ public sealed class ClientSession(
                     }
 
                     long complete = _reassembler.Complete;
+                    if (complete > before)
+                    {
+                        long receivedNs = Nanoseconds.FromTicks(now, clock.Frequency);
+                        Timeline.Completed(
+                            message.FrameNumber,
+                            receivedNs,
+                            _estimator.TryEstimate(receivedNs, out OffsetEstimate estimate) ? estimate : null
+                        );
+                    }
+
                     if (!steadyFromTaken && complete >= SteadyFrom)
                     {
                         steadyFromTaken = true;
@@ -237,9 +277,39 @@ public sealed class ClientSession(
 
                     break;
 
+                case MessageType.Timing:
+                    Heard(now);
+                    if (message.FrameNumber >= requested.Frames)
+                    {
+                        _rejected[(int)Rejection.FrameNumber]++;
+                        break;
+                    }
+
+                    Timeline.HostInstants(
+                        message.FrameNumber,
+                        (long)message.CaptureNs,
+                        (long)message.EncodedNs,
+                        (long)message.SentNs
+                    );
+                    break;
+
+                case MessageType.ProbeReply:
+                    Heard(now);
+                    if (FirstReply(message.ProbeSequence))
+                    {
+                        _estimator.Add(
+                            (long)message.T1,
+                            (long)message.T2,
+                            (long)message.T3,
+                            Nanoseconds.FromTicks(now, clock.Frequency)
+                        );
+                    }
+
+                    break;
+
                 case MessageType.End:
-                    Heard();
-                    End(message.RingDrops, message.EncodeFailures);
+                    Heard(now);
+                    End(now, message.RingDrops, message.EncodeFailures);
                     break;
 
                 default:
@@ -249,9 +319,8 @@ public sealed class ClientSession(
     }
 
     // The first End closes the stream and is answered with Bye; each further End within 500 ms gets a Bye too.
-    private void End(uint ringDrops, uint encodeFailures)
+    private void End(long now, uint ringDrops, uint encodeFailures)
     {
-        long now = clock.Now;
         long first = Volatile.Read(ref _firstEndAt);
         if (first < 0)
         {
@@ -269,5 +338,31 @@ public sealed class ClientSession(
         socket.Send(_replyBuffer.AsSpan(0, n), _host);
     }
 
-    private void Heard() => Volatile.Write(ref _lastHeard, clock.Now);
+    private void Heard(long now) => Volatile.Write(ref _lastHeard, now);
+
+    // A sliding window over the last 64 sequences: a reply older than that is too old for the estimate anyway.
+    private bool FirstReply(uint sequence)
+    {
+        if (sequence == 0 || sequence > Volatile.Read(ref _publishedProbe))
+        {
+            return false;
+        }
+
+        if (sequence > _highestReply)
+        {
+            uint shift = sequence - _highestReply;
+            _seenReplies = shift >= 64 ? 1UL : (_seenReplies << (int)shift) | 1UL;
+            _highestReply = sequence;
+            return true;
+        }
+
+        uint age = _highestReply - sequence;
+        if (age >= 64 || (_seenReplies & (1UL << (int)age)) != 0)
+        {
+            return false;
+        }
+
+        _seenReplies |= 1UL << (int)age;
+        return true;
+    }
 }
