@@ -13,7 +13,7 @@ public sealed class ParserTests
             { "seven bytes", Rejection.Short, "short" },
             { "wrong magic", Rejection.Magic, "magic" },
             { "version 1", Rejection.Version, "version" },
-            { "type 8", Rejection.Type, "type" },
+            { "type 11", Rejection.Type, "type" },
             { "Bye of 9 bytes", Rejection.Length, "length" },
             { "Fragment of 19 bytes", Rejection.Length, "length" },
             { "datagram of 1201 bytes", Rejection.Length, "length" },
@@ -54,6 +54,25 @@ public sealed class ParserTests
         Assert.Equal(Rejection.None, actual);
         Assert.Equal(MessageType.Hello, message.Type);
         Assert.False(message.Parameters.InBounds);
+    }
+
+    [Theory]
+    [InlineData(MessageType.Timing, 36)]
+    [InlineData(MessageType.Probe, 20)]
+    [InlineData(MessageType.ProbeReply, 36)]
+    public void NewTypesWrongLength(MessageType type, int total)
+    {
+        var buffer = new byte[64];
+        SkeletonWriter.WriteBye(buffer, Session);
+        buffer[3] = (byte)type;
+
+        Assert.Equal(Rejection.Length, SkeletonParser.Parse(buffer.AsSpan(0, total - 1), out _));
+        Assert.Equal(Rejection.Length, SkeletonParser.Parse(buffer.AsSpan(0, total + 1), out _));
+        Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, total), out var message));
+        Assert.Equal(type, message.Type);
+
+        buffer[3] = 11;
+        Assert.Equal(Rejection.Type, SkeletonParser.Parse(buffer.AsSpan(0, total), out _));
     }
 
     [Fact]
@@ -111,9 +130,9 @@ public sealed class ParserTests
                 SkeletonWriter.WriteBye(buffer, Session);
                 buffer[2] = 1;
                 return buffer[..8];
-            case "type 8":
+            case "type 11":
                 SkeletonWriter.WriteBye(buffer, Session);
-                buffer[3] = 8;
+                buffer[3] = 11;
                 return buffer[..8];
             case "Bye of 9 bytes":
                 SkeletonWriter.WriteBye(buffer, Session);

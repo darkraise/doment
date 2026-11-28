@@ -27,7 +27,7 @@ public static class SkeletonParser
         }
 
         byte type = datagram[3];
-        if (type is < (byte)MessageType.Hello or > (byte)MessageType.Keepalive)
+        if (type is < (byte)MessageType.Hello or > (byte)MessageType.ProbeReply)
         {
             return Rejection.Type;
         }
@@ -49,6 +49,8 @@ public static class SkeletonParser
             MessageType.Busy => ParseBusy(session, datagram, body, out message),
             MessageType.Fragment => ParseFragment(session, body, out message),
             MessageType.End => ParseEnd(session, datagram, body, out message),
+            MessageType.Timing => ParseTiming(session, datagram, body, out message),
+            MessageType.Probe or MessageType.ProbeReply => ParseProbe(kind, session, datagram, body, out message),
             _ => ParseEmpty(kind, session, datagram, out message),
         };
     }
@@ -184,6 +186,58 @@ public static class SkeletonParser
             FramesSent = BinaryPrimitives.ReadUInt32BigEndian(body),
             RingDrops = BinaryPrimitives.ReadUInt32BigEndian(body[4..]),
             End = (EndReason)reason,
+        };
+        return Rejection.None;
+    }
+
+    private static Rejection ParseTiming(
+        uint session,
+        ReadOnlySpan<byte> datagram,
+        ReadOnlySpan<byte> body,
+        out SkeletonMessage message
+    )
+    {
+        message = default;
+        if (datagram.Length != 36)
+        {
+            return Rejection.Length;
+        }
+
+        message = new SkeletonMessage
+        {
+            Type = MessageType.Timing,
+            Session = session,
+            FrameNumber = BinaryPrimitives.ReadUInt32BigEndian(body),
+            CaptureNs = BinaryPrimitives.ReadUInt64BigEndian(body[4..]),
+            EncodedNs = BinaryPrimitives.ReadUInt64BigEndian(body[12..]),
+            SentNs = BinaryPrimitives.ReadUInt64BigEndian(body[20..]),
+        };
+        return Rejection.None;
+    }
+
+    private static Rejection ParseProbe(
+        MessageType kind,
+        uint session,
+        ReadOnlySpan<byte> datagram,
+        ReadOnlySpan<byte> body,
+        out SkeletonMessage message
+    )
+    {
+        message = default;
+        bool reply = kind == MessageType.ProbeReply;
+        if (datagram.Length != (reply ? 36 : 20))
+        {
+            return Rejection.Length;
+        }
+
+        message = new SkeletonMessage
+        {
+            Type = kind,
+            Session = session,
+            ProbeSequence = BinaryPrimitives.ReadUInt32BigEndian(body),
+            T1 = BinaryPrimitives.ReadUInt64BigEndian(body[4..]),
+            T2 = reply ? BinaryPrimitives.ReadUInt64BigEndian(body[12..]) : 0,
+            T3 = reply ? BinaryPrimitives.ReadUInt64BigEndian(body[20..]) : 0,
         };
         return Rejection.None;
     }

@@ -51,6 +51,41 @@ public static class SkeletonWriter
         return 17;
     }
 
+    public static int WriteTiming(
+        Span<byte> destination,
+        uint session,
+        uint frameNumber,
+        ulong captureNs,
+        ulong encodedNs,
+        ulong sentNs
+    )
+    {
+        Span<byte> body = Header(destination, MessageType.Timing, session, 36);
+        BinaryPrimitives.WriteUInt32BigEndian(body, frameNumber);
+        BinaryPrimitives.WriteUInt64BigEndian(body[4..], captureNs);
+        BinaryPrimitives.WriteUInt64BigEndian(body[12..], encodedNs);
+        BinaryPrimitives.WriteUInt64BigEndian(body[20..], sentNs);
+        return 36;
+    }
+
+    public static int WriteProbe(Span<byte> destination, uint session, uint sequence, ulong t1)
+    {
+        Span<byte> body = Header(destination, MessageType.Probe, session, 20);
+        BinaryPrimitives.WriteUInt32BigEndian(body, sequence);
+        BinaryPrimitives.WriteUInt64BigEndian(body[4..], t1);
+        return 20;
+    }
+
+    public static int WriteProbeReply(Span<byte> destination, uint session, uint sequence, ulong t1, ulong t2, ulong t3)
+    {
+        Span<byte> body = Header(destination, MessageType.ProbeReply, session, 36);
+        BinaryPrimitives.WriteUInt32BigEndian(body, sequence);
+        BinaryPrimitives.WriteUInt64BigEndian(body[4..], t1);
+        BinaryPrimitives.WriteUInt64BigEndian(body[12..], t2);
+        BinaryPrimitives.WriteUInt64BigEndian(body[20..], t3);
+        return 36;
+    }
+
     public static int WriteBye(Span<byte> destination, uint session)
     {
         Header(destination, MessageType.Bye, session, SkeletonLimits.HeaderBytes);

@@ -332,7 +332,7 @@ public sealed class WalkingSkeletonAcceptance
             "short" => [0x44, 0x4D, 0, Fragment, 0, 0, 0],
             "magic" => [0x44, 0x4E, 0, End, (byte)(session >> 24), (byte)(session >> 16), (byte)(session >> 8), (byte)session],
             "version" => Header(End, session, 17, version: 1),
-            "type" => Header(9, session, 8),
+            "type" => Header(11, session, 8),
             "length" => Header(End, session, 18),
             "accept-bounds" => ControlOf(Accept, session, 0, 60, 64, 64),
             "busy-reason" => OneByte(Busy, session, 0, 9),

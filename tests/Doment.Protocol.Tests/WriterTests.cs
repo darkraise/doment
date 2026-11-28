@@ -68,6 +68,49 @@ public sealed class WriterTests
         Assert.Equal(Session, keepalive.Session);
     }
 
+    [Theory]
+    [InlineData(MessageType.Timing)]
+    [InlineData(MessageType.Probe)]
+    [InlineData(MessageType.ProbeReply)]
+    public void TimingProbeReplyRoundTrip(MessageType type)
+    {
+        const ulong a = 0xFEDC_BA98_7654_3210;
+        const ulong b = 0x8000_0000_0000_0001;
+        const ulong c = 0x0123_4567_89AB_CDEF;
+        var buffer = new byte[SkeletonLimits.MaxDatagram];
+
+        int n = type switch
+        {
+            MessageType.Timing => SkeletonWriter.WriteTiming(buffer, Session, 0xF000_0001, a, b, c),
+            MessageType.Probe => SkeletonWriter.WriteProbe(buffer, Session, 0xF000_0002, a),
+            _ => SkeletonWriter.WriteProbeReply(buffer, Session, 0xF000_0003, a, b, c),
+        };
+
+        Assert.Equal(type == MessageType.Probe ? 20 : 36, n);
+        Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, n), out var message));
+        Assert.Equal(type, message.Type);
+        Assert.Equal(Session, message.Session);
+        switch (type)
+        {
+            case MessageType.Timing:
+                Assert.Equal(0xF000_0001u, message.FrameNumber);
+                Assert.Equal(a, message.CaptureNs);
+                Assert.Equal(b, message.EncodedNs);
+                Assert.Equal(c, message.SentNs);
+                break;
+            case MessageType.Probe:
+                Assert.Equal(0xF000_0002u, message.ProbeSequence);
+                Assert.Equal(a, message.T1);
+                break;
+            default:
+                Assert.Equal(0xF000_0003u, message.ProbeSequence);
+                Assert.Equal(a, message.T1);
+                Assert.Equal(b, message.T2);
+                Assert.Equal(c, message.T3);
+                break;
+        }
+    }
+
     [Fact]
     public void FieldsAreBigEndian()
     {

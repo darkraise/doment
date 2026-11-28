@@ -9,6 +9,9 @@ public enum MessageType : byte
     End,
     Bye,
     Keepalive,
+    Timing,
+    Probe,
+    ProbeReply,
 }
 
 public enum BusyReason : byte
@@ -102,6 +105,20 @@ public readonly ref struct SkeletonMessage
     public uint RingDrops { get; init; }
 
     public EndReason End { get; init; }
+
+    public ulong CaptureNs { get; init; }
+
+    public ulong EncodedNs { get; init; }
+
+    public ulong SentNs { get; init; }
+
+    public uint ProbeSequence { get; init; }
+
+    public ulong T1 { get; init; }
+
+    public ulong T2 { get; init; }
+
+    public ulong T3 { get; init; }
 }
 
 public static class SkeletonIdentifiers

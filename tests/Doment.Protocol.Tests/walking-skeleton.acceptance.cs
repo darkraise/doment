@@ -83,7 +83,7 @@ public sealed class WalkingSkeletonAcceptance
             { "version", "version:1" },
             { "version", "version:255" },
             { "type", "type:0" },
-            { "type", "type:8" },
+            { "type", "type:11" },
             { "type", "type:255" },
             { "length", "length:bye of 9" },
             { "length", "length:keepalive of 9" },
@@ -129,7 +129,7 @@ public sealed class WalkingSkeletonAcceptance
             "version:1" => Header(6, 1, 8, version: 1),
             "version:255" => Header(6, 1, 8, version: 255),
             "type:0" => Header(0, 1, 8),
-            "type:8" => Header(8, 1, 8),
+            "type:11" => Header(11, 1, 8),
             "type:255" => Header(255, 1, 8),
             "length:bye of 9" => Header(6, 1, 9),
             "length:keepalive of 9" => Header(7, 1, 9),
@@ -224,13 +224,13 @@ public sealed class WalkingSkeletonAcceptance
                 datagram[0] = 0x44;
                 datagram[1] = 0x4D;
                 datagram[2] = 0;
-                datagram[3] = (byte)random.Next(0, 9);
+                datagram[3] = (byte)random.Next(0, 12);
             }
 
             Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
             if (rejection == Rejection.None)
             {
-                Assert.InRange((int)message.Type, 1, 7);
+                Assert.InRange((int)message.Type, 1, 10);
                 messages++;
             }
             else

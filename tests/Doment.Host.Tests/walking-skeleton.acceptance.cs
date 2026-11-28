@@ -289,7 +289,7 @@ public sealed class WalkingSkeletonAcceptance
                 (byte)session,
             ],
             "version" => Header(Keepalive, session, 8, version: 1),
-            "type" => Header(9, session, 8),
+            "type" => Header(11, session, 8),
             "length" => Header(Keepalive, session, 9),
             "accept-bounds" => HelloOf(session, 0, 60, 64, 64, type: Accept),
             "busy-reason" => OneByte(Busy, session, 0, 9),
