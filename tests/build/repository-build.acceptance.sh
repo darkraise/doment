@@ -169,7 +169,7 @@ A3_ROWS=(
   "tests/Doment.Client.Tests/Doment.Client.Tests.csproj|Doment.Client.csproj Doment.Host.csproj Doment.Simulation.csproj Doment.Worker.csproj"
   "tools/Doment.Bench/Doment.Bench.csproj|"
   "tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj|Doment.Bench.csproj"
-  "tests/Doment.EndToEnd.Tests/Doment.EndToEnd.Tests.csproj|"
+  "tests/Doment.EndToEnd.Tests/Doment.EndToEnd.Tests.csproj|Doment.Core.csproj"
 )
 
 t_A3() {

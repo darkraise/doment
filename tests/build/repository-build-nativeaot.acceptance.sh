@@ -161,7 +161,7 @@ t_A3() {
   case_ "direct references"
   declare -A want=([Protocol]="" [Core]="Darkraise Doment.Protocol" [Simulation]="Doment.Core" [Worker]="Doment.Core"
     [Host]="Doment.Worker" [Client]="Doment.Core" [Server]="Doment.Core" [Cli]="Doment.Client" [Agent]="Doment.Host"
-    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench" [Protocol.Tests]="Doment.Protocol" [Simulation.Tests]="Doment.Simulation" [Worker.Tests]="Doment.Simulation Doment.Worker" [Host.Tests]="Doment.Host Doment.Simulation" [Client.Tests]="Doment.Client Doment.Host Doment.Simulation Doment.Worker" [EndToEnd.Tests]="")
+    [Core.Tests]="Doment.Core" [Bench]="" [Bench.Tests]="Doment.Bench" [Protocol.Tests]="Doment.Protocol" [Simulation.Tests]="Doment.Simulation" [Worker.Tests]="Doment.Simulation Doment.Worker" [Host.Tests]="Doment.Host Doment.Simulation" [Client.Tests]="Doment.Client Doment.Host Doment.Simulation Doment.Worker" [EndToEnd.Tests]="Doment.Core")
   local p got
   declare -A refs
   for p in "${projects_all[@]}" Core.Tests; do
