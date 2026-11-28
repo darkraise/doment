@@ -12,7 +12,7 @@ fi
 
 OUT="$ROOT/artifacts/simulation/bin"
 for project in src/Doment.Agent/Doment.Agent.csproj src/Doment.Cli/Doment.Cli.csproj; do
-  if ! timeout 600 dotnet build "$ROOT/$project" -c Debug -p:DomentSimulation=true -o "$OUT" -nologo -v q >&2 2>&1; then
+  if ! timeout 600 dotnet build "$ROOT/$project" -c Debug -p:DomentSimulation=true -o "$OUT" --disable-build-servers -nologo -v q >&2 2>&1; then
     echo "simulation: the build of $project failed" >&2
     exit 1
   fi
