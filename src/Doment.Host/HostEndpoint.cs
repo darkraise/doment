@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
@@ -44,21 +45,32 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
                 Close("stopped", stopping: true);
             }
         }
+        catch
+        {
+            CloseAfterFailure();
+            throw;
+        }
         finally
         {
-            try
-            {
-                // Reached with a session still open only when an exception is leaving Run.
-                if (_session is not null)
-                {
-                    Close("stopped", stopping: false);
-                }
-            }
-            finally
-            {
-                socket.Dispose();
-            }
+            socket.Dispose();
         }
+    }
+
+    // An exception is leaving Run: close the open session, keeping that exception as the one Run throws.
+    private void CloseAfterFailure()
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        try
+        {
+            Close("stopped", stopping: false);
+        }
+#pragma warning disable CA1031 // A second failure while closing would hide the first, which is the cause.
+        catch (Exception) { }
+#pragma warning restore CA1031
     }
 
     private void Handle(ReadOnlySpan<byte> datagram, SocketAddress from)
@@ -162,10 +174,10 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
             return;
         }
 
-        if (active.Failure is { } failure)
+        if (active.Failure is not null)
         {
+            // Close rethrows the sender's failure.
             Close("stopped", stopping: false);
-            failure.Throw();
         }
 
         active.ReportWorker(log);
@@ -179,14 +191,25 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         }
     }
 
+    // Throws the sender's failure once the session is closed; a failed sender closes the session as stopped, also
+    // when a Bye arrives before Poll has seen the failure.
     private void Close(string end, bool stopping)
     {
         HostSession active = _session!;
-        active.Close(end, stopping, _rejected, log, _control);
-        active.Dispose();
         _session = null;
         _lastClosedId = active.Id;
         _lastClosedPeer = active.Peer;
+        ExceptionDispatchInfo? failure = active.Failure;
+        try
+        {
+            active.Close(failure is null ? end : "stopped", stopping, _rejected, log, _control);
+        }
+        finally
+        {
+            active.Dispose();
+        }
+
+        (failure ?? active.Failure)?.Throw();
     }
 
     private void Accept(uint id, StreamParameters parameters, SocketAddress to)
