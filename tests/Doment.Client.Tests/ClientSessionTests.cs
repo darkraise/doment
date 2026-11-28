@@ -52,8 +52,8 @@ public sealed class ClientSessionTests
         uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
         var buffer = new byte[SkeletonLimits.MaxDatagram];
 
-        pair.Rogue.Send(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id, 0, 0, EndReason.Done)), pair.ClientAddress);
-        pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id + 1, 0, 0, EndReason.Done)));
+        pair.Rogue.Send(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id, 0, 0, 0, EndReason.Done)), pair.ClientAddress);
+        pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id + 1, 0, 0, 0, EndReason.Done)));
         pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteBye(buffer, id)));
         pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteAccept(buffer, id, Three with { Frames = 4 })));
         pair.Host.Accept(id, Three);
@@ -325,7 +325,7 @@ internal sealed class ScriptedHost : IDisposable
     public void Busy(uint id, BusyReason reason) => Raw(_buffer.AsSpan(0, SkeletonWriter.WriteBusy(_buffer, id, reason)));
 
     public void End(uint id, uint framesSent, uint ringDrops) =>
-        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteEnd(_buffer, id, framesSent, ringDrops, EndReason.Done)));
+        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteEnd(_buffer, id, framesSent, ringDrops, 0, EndReason.Done)));
 
     public void Frame(uint id, uint number, StreamParameters parameters, int? corruptByte = null)
     {

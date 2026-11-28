@@ -384,9 +384,9 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
                 while (true)
                 {
                     int n = socket.Receive(inbox);
-                    if (n == 17 && inbox[3] == 5)
+                    if (n == 21 && inbox[3] == 5)
                     {
-                        Volatile.Write(ref reason, inbox[16]);
+                        Volatile.Write(ref reason, inbox[20]);
                         return;
                     }
                 }

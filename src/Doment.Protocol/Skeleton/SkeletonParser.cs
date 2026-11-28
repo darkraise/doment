@@ -168,12 +168,12 @@ public static class SkeletonParser
     )
     {
         message = default;
-        if (datagram.Length != 17)
+        if (datagram.Length != 21)
         {
             return Rejection.Length;
         }
 
-        byte reason = body[8];
+        byte reason = body[12];
         if (reason is < (byte)EndReason.Done or > (byte)EndReason.CaptureStalled)
         {
             return Rejection.EndReason;
@@ -185,6 +185,7 @@ public static class SkeletonParser
             Session = session,
             FramesSent = BinaryPrimitives.ReadUInt32BigEndian(body),
             RingDrops = BinaryPrimitives.ReadUInt32BigEndian(body[4..]),
+            EncodeFailures = BinaryPrimitives.ReadUInt32BigEndian(body[8..]),
             End = (EndReason)reason,
         };
         return Rejection.None;

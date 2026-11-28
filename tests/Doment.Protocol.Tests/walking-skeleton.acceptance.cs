@@ -62,8 +62,8 @@ public sealed class WalkingSkeletonAcceptance
 
     private static byte[] End(byte reason)
     {
-        byte[] d = Header(5, 0xAABBCCDD, 17);
-        d[16] = reason;
+        byte[] d = Header(5, 0xAABBCCDD, 21);
+        d[20] = reason;
         return d;
     }
 
@@ -92,8 +92,8 @@ public sealed class WalkingSkeletonAcceptance
             { "length", "length:accept of 17" },
             { "length", "length:busy of 8" },
             { "length", "length:busy of 10" },
-            { "length", "length:end of 16" },
-            { "length", "length:end of 18" },
+            { "length", "length:end of 20" },
+            { "length", "length:end of 22" },
             { "length", "length:fragment of 19" },
             { "length", "length:1201 bytes" },
             { "accept-bounds", "accept-bounds:frames 0" },
@@ -138,8 +138,8 @@ public sealed class WalkingSkeletonAcceptance
             "length:accept of 17" => Header(2, 1, 17),
             "length:busy of 8" => Header(3, 1, 8),
             "length:busy of 10" => Header(3, 1, 10),
-            "length:end of 16" => Header(5, 1, 16),
-            "length:end of 18" => Header(5, 1, 18),
+            "length:end of 20" => Header(5, 1, 20),
+            "length:end of 22" => Header(5, 1, 22),
             "length:fragment of 19" => Header(4, 1, 19),
             "length:1201 bytes" => Fragment(0, 2360, 0, 2, 1181),
             "accept-bounds:frames 0" => Hello(0, 60, 64, 64, type: 2),

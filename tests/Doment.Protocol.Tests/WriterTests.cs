@@ -46,13 +46,15 @@ public sealed class WriterTests
         Assert.Equal((ushort)2, fragment.FragmentCount);
         Assert.Equal(payload, fragment.Payload.ToArray());
 
-        n = SkeletonWriter.WriteEnd(buffer, Session, 1200, 3, EndReason.CaptureStalled);
-        Assert.Equal(17, n);
+        n = SkeletonWriter.WriteEnd(buffer, Session, 1200, 3, 7, EndReason.CaptureStalled);
+        Assert.Equal(21, n);
+        Assert.Equal((byte)EndReason.CaptureStalled, buffer[20]);
         Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, n), out var end));
         Assert.Equal(MessageType.End, end.Type);
         Assert.Equal(Session, end.Session);
         Assert.Equal(1200u, end.FramesSent);
         Assert.Equal(3u, end.RingDrops);
+        Assert.Equal(7u, end.EncodeFailures);
         Assert.Equal(EndReason.CaptureStalled, end.End);
 
         n = SkeletonWriter.WriteBye(buffer, Session);

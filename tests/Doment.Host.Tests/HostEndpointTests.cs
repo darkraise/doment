@@ -59,7 +59,7 @@ public sealed class HostEndpointTests
         Received end = client.WaitFor(r => r.Type == MessageType.End, Generous);
         TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
         Assert.Equal(
-            "session 0a0b0c0d close peer 10.0.0.2:40000 frames 30 ringDrops 0 recreated 0 rejected 0 end bye worker done",
+            "session 0a0b0c0d close peer 10.0.0.2:40000 frames 30 ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
             close.Text
         );
         Assert.Contains("session 0a0b0c0d open peer 10.0.0.2:40000 64x64 fps 60 frames 30", host.Log.Texts());
@@ -70,6 +70,23 @@ public sealed class HostEndpointTests
         Assert.Equal(Enumerable.Range(0, 30).Select(n => (uint)n), fragments.Keys.Order());
         Assert.All(fragments.Values, count => Assert.Equal(14, count));
         Assert.InRange(client.MaxFragmentLength, 1, SkeletonLimits.MaxDatagram);
+    }
+
+    [Fact]
+    public void CloseLineAndEndCarryEncodeFailures()
+    {
+        using var host = new HostHarness(() => new FakeMediaLink(publish: 30) { EncodeFailures = 3 });
+        using var client = host.Client(ClientA, 0x0a0b0c0d);
+
+        client.Hello(Short);
+
+        Received end = client.WaitFor(r => r.Type == MessageType.End, Generous);
+        TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
+        Assert.Equal(
+            "session 0a0b0c0d close peer 10.0.0.2:40000 frames 30 ringDrops 0 encodeFailed 3 recreated 0 rejected 0 end bye worker done",
+            close.Text
+        );
+        Assert.Equal(3u, end.EncodeFailures);
     }
 
     [Theory]
@@ -430,7 +447,15 @@ public sealed class HostEndpointTests
 
 internal readonly record struct TimedLine(string Text, long At);
 
-internal sealed record Received(MessageType Type, uint Session, BusyReason Busy, EndReason End, uint FramesSent, long At);
+internal sealed record Received(
+    MessageType Type,
+    uint Session,
+    BusyReason Busy,
+    EndReason End,
+    uint FramesSent,
+    uint EncodeFailures,
+    long At
+);
 
 internal sealed class LogWriter : TextWriter
 {
@@ -724,6 +749,7 @@ internal sealed class ScriptedClient : IDisposable
                         message.Busy,
                         message.End,
                         message.FramesSent,
+                        message.EncodeFailures,
                         Stopwatch.GetTimestamp()
                     )
                 );

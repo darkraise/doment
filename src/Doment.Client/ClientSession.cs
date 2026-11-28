@@ -34,6 +34,7 @@ public sealed class ClientSession(
     private long _lastHeard;
     private long _firstEndAt = -1;
     private uint _ringDrops;
+    private uint _encodeFailures;
     private long _steadyAllocatedBytes = -1;
 
     public long? ReceiveSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
@@ -238,7 +239,7 @@ public sealed class ClientSession(
 
                 case MessageType.End:
                     Heard();
-                    End(message.RingDrops);
+                    End(message.RingDrops, message.EncodeFailures);
                     break;
 
                 default:
@@ -248,13 +249,14 @@ public sealed class ClientSession(
     }
 
     // The first End closes the stream and is answered with Bye; each further End within 500 ms gets a Bye too.
-    private void End(uint ringDrops)
+    private void End(uint ringDrops, uint encodeFailures)
     {
         long now = clock.Now;
         long first = Volatile.Read(ref _firstEndAt);
         if (first < 0)
         {
             _ringDrops = ringDrops;
+            _encodeFailures = encodeFailures;
             _reassembler.End();
             Volatile.Write(ref _firstEndAt, now);
         }

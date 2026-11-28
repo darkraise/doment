@@ -148,9 +148,9 @@ public sealed class ParserTests
             case "Busy reason 4":
                 return buffer[..SkeletonWriter.WriteBusy(buffer, Session, (BusyReason)4)];
             case "End reason 0":
-                return buffer[..SkeletonWriter.WriteEnd(buffer, Session, 1, 0, 0)];
+                return buffer[..SkeletonWriter.WriteEnd(buffer, Session, 1, 0, 0, 0)];
             case "End reason 5":
-                return buffer[..SkeletonWriter.WriteEnd(buffer, Session, 1, 0, (EndReason)5)];
+                return buffer[..SkeletonWriter.WriteEnd(buffer, Session, 1, 0, 0, (EndReason)5)];
             case "frame length 0":
                 return buffer[..SkeletonWriter.WriteFragment(buffer, Session, 0, 0, 0, 1, [])];
             case "frame length 262145":

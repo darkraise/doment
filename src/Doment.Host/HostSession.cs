@@ -131,7 +131,14 @@ internal sealed class HostSession : IDisposable
         int framesSent = Volatile.Read(ref _framesSent);
         if (stopping)
         {
-            int n = SkeletonWriter.WriteEnd(buffer, Id, (uint)framesSent, (uint)_link.RingDrops, EndReason.Stopped);
+            int n = SkeletonWriter.WriteEnd(
+                buffer,
+                Id,
+                (uint)framesSent,
+                (uint)_link.RingDrops,
+                (uint)_link.EncodeFailures,
+                EndReason.Stopped
+            );
             _socket.Send(buffer[..n], Peer);
         }
 
@@ -145,7 +152,7 @@ internal sealed class HostSession : IDisposable
         log.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"session {Id:x8} close peer {PeerText} frames {framesSent} ringDrops {_link.RingDrops} recreated {_link.Recreations} rejected {total} end {end} worker {worker.Identifier()}"
+                $"session {Id:x8} close peer {PeerText} frames {framesSent} ringDrops {_link.RingDrops} encodeFailed {_link.EncodeFailures} recreated {_link.Recreations} rejected {total} end {end} worker {worker.Identifier()}"
             )
         );
         for (int i = 0; i < rejected.Length; i++)
@@ -236,7 +243,14 @@ internal sealed class HostSession : IDisposable
                 return;
             }
 
-            int n = SkeletonWriter.WriteEnd(_senderBuffer, Id, (uint)sent, (uint)_link.RingDrops, reason);
+            int n = SkeletonWriter.WriteEnd(
+                _senderBuffer,
+                Id,
+                (uint)sent,
+                (uint)_link.RingDrops,
+                (uint)_link.EncodeFailures,
+                reason
+            );
             _socket.Send(_senderBuffer.AsSpan(0, n), Peer);
             next += interval;
         }

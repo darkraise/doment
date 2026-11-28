@@ -42,13 +42,21 @@ public static class SkeletonWriter
         return total;
     }
 
-    public static int WriteEnd(Span<byte> destination, uint session, uint framesSent, uint ringDrops, EndReason reason)
+    public static int WriteEnd(
+        Span<byte> destination,
+        uint session,
+        uint framesSent,
+        uint ringDrops,
+        uint encodeFailures,
+        EndReason reason
+    )
     {
-        Span<byte> body = Header(destination, MessageType.End, session, 17);
+        Span<byte> body = Header(destination, MessageType.End, session, 21);
         BinaryPrimitives.WriteUInt32BigEndian(body, framesSent);
         BinaryPrimitives.WriteUInt32BigEndian(body[4..], ringDrops);
-        body[8] = (byte)reason;
-        return 17;
+        BinaryPrimitives.WriteUInt32BigEndian(body[8..], encodeFailures);
+        body[12] = (byte)reason;
+        return 21;
     }
 
     public static int WriteTiming(

@@ -300,10 +300,10 @@ public sealed class WalkingSkeletonAcceptance
 
     private static byte[] EndOf(uint session, uint framesSent, uint ringDrops, byte reason)
     {
-        byte[] d = Header(End, session, 17);
+        byte[] d = Header(End, session, 21);
         U32(d, 8, framesSent);
         U32(d, 12, ringDrops);
-        d[16] = reason;
+        d[20] = reason;
         return d;
     }
 
@@ -336,7 +336,7 @@ public sealed class WalkingSkeletonAcceptance
             "length" => Header(End, session, 18),
             "accept-bounds" => ControlOf(Accept, session, 0, 60, 64, 64),
             "busy-reason" => OneByte(Busy, session, 0, 9),
-            "end-reason" => OneByte(End, session, 7, 17),
+            "end-reason" => OneByte(End, session, 7, 21),
             "fragment-length" => FragmentOf(session, 0, 262145, 0, 223, 1180),
             "fragment-count" => FragmentOf(session, 0, 16384, 0, 15, 1180),
             "fragment-index" => FragmentOf(session, 0, 16384, 14, 14, 0),
@@ -916,7 +916,7 @@ public sealed class WalkingSkeletonAcceptance
                 Interlocked.CompareExchange(ref acceptAt, Stopwatch.GetTimestamp(), 0);
                 if (TypeOf(d) == End && Interlocked.CompareExchange(ref endAt, Stopwatch.GetTimestamp(), 0) == 0)
                 {
-                    endReasonByte = d[16];
+                    endReasonByte = d[20];
                 }
 
                 return false;

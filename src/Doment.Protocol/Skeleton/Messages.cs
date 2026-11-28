@@ -104,6 +104,8 @@ public readonly ref struct SkeletonMessage
 
     public uint RingDrops { get; init; }
 
+    public uint EncodeFailures { get; init; }
+
     public EndReason End { get; init; }
 
     public ulong CaptureNs { get; init; }

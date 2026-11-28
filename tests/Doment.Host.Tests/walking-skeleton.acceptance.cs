@@ -293,7 +293,7 @@ public sealed class WalkingSkeletonAcceptance
             "length" => Header(Keepalive, session, 9),
             "accept-bounds" => HelloOf(session, 0, 60, 64, 64, type: Accept),
             "busy-reason" => OneByte(Busy, session, 0, 9),
-            "end-reason" => OneByte(End, session, 7, 17),
+            "end-reason" => OneByte(End, session, 7, 21),
             "fragment-length" => FragmentOf(session, 0, 262145, 0, 223, 1180),
             "fragment-count" => FragmentOf(session, 0, 2360, 0, 3, 1180),
             "fragment-index" => FragmentOf(session, 0, 2360, 2, 2, 0),
