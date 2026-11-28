@@ -47,7 +47,7 @@ internal sealed class FakeMediaLink(
                 if (ring.TryAcquire(out RingSlot slot))
                 {
                     SyntheticPattern.Fill(i, format.Width, format.Height, slot.Bytes);
-                    ring.Publish(slot, i, format.Width * format.Height * 4, true, true);
+                    ring.Publish(slot, i, format.Width * format.Height * 4, true, true, 0, 0);
                 }
             }
 

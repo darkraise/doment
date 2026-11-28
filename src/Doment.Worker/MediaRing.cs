@@ -32,7 +32,16 @@ public readonly struct RingLease
     private readonly byte[] _buffer;
     private readonly int _length;
 
-    internal RingLease(byte[] buffer, int index, uint frameNumber, int length, bool first, bool last)
+    internal RingLease(
+        byte[] buffer,
+        int index,
+        uint frameNumber,
+        int length,
+        bool first,
+        bool last,
+        long captureTicks,
+        long encodedTicks
+    )
     {
         _buffer = buffer;
         _length = length;
@@ -40,9 +49,15 @@ public readonly struct RingLease
         FrameNumber = frameNumber;
         First = first;
         Last = last;
+        CaptureTicks = captureTicks;
+        EncodedTicks = encodedTicks;
     }
 
     public uint FrameNumber { get; }
+
+    public long CaptureTicks { get; }
+
+    public long EncodedTicks { get; }
 
     public bool First { get; }
 
@@ -72,6 +87,8 @@ public sealed class MediaRing : IDisposable
     private readonly int[] _lengths;
     private readonly bool[] _firsts;
     private readonly bool[] _lasts;
+    private readonly long[] _captureTicks;
+    private readonly long[] _encodedTicks;
     private readonly int[] _free;
     private readonly int[] _published;
     private int _freeHead;
@@ -93,6 +110,8 @@ public sealed class MediaRing : IDisposable
         _lengths = new int[slots];
         _firsts = new bool[slots];
         _lasts = new bool[slots];
+        _captureTicks = new long[slots];
+        _encodedTicks = new long[slots];
         _free = new int[slots];
         _published = new int[slots];
         for (int i = 0; i < slots; i++)
@@ -137,7 +156,15 @@ public sealed class MediaRing : IDisposable
         }
     }
 
-    public void Publish(in RingSlot slot, uint frameNumber, int length, bool first, bool last)
+    public void Publish(
+        in RingSlot slot,
+        uint frameNumber,
+        int length,
+        bool first,
+        bool last,
+        long captureTicks,
+        long encodedTicks
+    )
     {
         int index = slot.Index;
         ArgumentOutOfRangeException.ThrowIfNegative(length);
@@ -153,12 +180,31 @@ public sealed class MediaRing : IDisposable
             _lengths[index] = length;
             _firsts[index] = first;
             _lasts[index] = last;
+            _captureTicks[index] = captureTicks;
+            _encodedTicks[index] = encodedTicks;
             _states[index] = SlotState.Published;
             _published[(_publishedHead + _publishedCount) % _published.Length] = index;
             _publishedCount++;
         }
 
         _signal.Set();
+    }
+
+    // Puts an acquired slot that will not be published back on the free list; it is not a drop.
+    public void Abandon(in RingSlot slot)
+    {
+        int index = slot.Index;
+        lock (_gate)
+        {
+            if (_states[index] != SlotState.Writing)
+            {
+                throw new InvalidOperationException("the slot was not acquired");
+            }
+
+            _states[index] = SlotState.Free;
+            _free[(_freeHead + _freeCount) % _free.Length] = index;
+            _freeCount++;
+        }
     }
 
     public void Complete(EndReason reason)
@@ -197,7 +243,9 @@ public sealed class MediaRing : IDisposable
                         _frameNumbers[index],
                         _lengths[index],
                         _firsts[index],
-                        _lasts[index]
+                        _lasts[index],
+                        _captureTicks[index],
+                        _encodedTicks[index]
                     );
                     return RingTake.Lease;
                 }

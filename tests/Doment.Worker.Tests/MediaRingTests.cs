@@ -14,7 +14,7 @@ public sealed class MediaRingTests
         for (uint i = 0; i < 8; i++)
         {
             Assert.True(ring.TryAcquire(out var slot));
-            ring.Publish(slot, i, 64, true, true);
+            ring.Publish(slot, i, 64, true, true, 0, 0);
         }
 
         var watch = Stopwatch.StartNew();
@@ -48,7 +48,7 @@ public sealed class MediaRingTests
                 }
 
                 slot.Bytes.Fill((byte)i);
-                ring.Publish(slot, i, (int)i + 1, i % 2 == 0, i % 3 == 0);
+                ring.Publish(slot, i, (int)i + 1, i % 2 == 0, i % 3 == 0, 0, 0);
             }
         })
         {
@@ -75,7 +75,7 @@ public sealed class MediaRingTests
     {
         using var ring = new MediaRing(8, 16);
         Assert.True(ring.TryAcquire(out var slot));
-        Assert.Throws<ArgumentOutOfRangeException>(() => ring.Publish(slot, 0, -1, true, true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ring.Publish(slot, 0, -1, true, true, 0, 0));
         foreach (TimeSpan timeout in new[] { Timeout.InfiniteTimeSpan, TimeSpan.FromDays(2), TimeSpan.MaxValue })
         {
             Assert.Throws<ArgumentOutOfRangeException>(() => ring.Take(timeout, CancellationToken.None, out _));
@@ -88,14 +88,14 @@ public sealed class MediaRingTests
         using var ring = new MediaRing(8, 16);
         Assert.True(ring.TryAcquire(out var first));
         first.Bytes.Fill(0xAB);
-        ring.Publish(first, 0, 16, true, true);
+        ring.Publish(first, 0, 16, true, true, 0, 0);
         Assert.Equal(RingTake.Lease, ring.Take(Generous, CancellationToken.None, out var held));
 
         int acquired = 0;
         while (ring.TryAcquire(out var slot))
         {
             slot.Bytes.Clear();
-            ring.Publish(slot, (uint)(acquired + 1), 16, true, true);
+            ring.Publish(slot, (uint)(acquired + 1), 16, true, true, 0, 0);
             acquired++;
         }
 
@@ -112,7 +112,7 @@ public sealed class MediaRingTests
         for (uint i = 0; i < 3; i++)
         {
             Assert.True(ring.TryAcquire(out var slot));
-            ring.Publish(slot, i, 8, true, true);
+            ring.Publish(slot, i, 8, true, true, 0, 0);
         }
 
         ring.Complete(EndReason.DeviceLost);
@@ -180,7 +180,7 @@ public sealed class MediaRingTests
                     if (ring.TryAcquire(out var slot))
                     {
                         slot.Bytes[0] = (byte)i;
-                        ring.Publish(slot, i, 256, true, true);
+                        ring.Publish(slot, i, 256, true, true, 0, 0);
                     }
                 }
 
@@ -211,5 +211,61 @@ public sealed class MediaRingTests
         Assert.Equal(RingTake.End, take);
         Assert.Equal(EndReason.Done, ring.Ended);
         Assert.Equal(Frames, taken + ring.Drops);
+    }
+
+    [Fact]
+    public void LeaseCarriesTicks()
+    {
+        using var ring = new MediaRing(8, 16);
+        Assert.True(ring.TryAcquire(out var slot));
+        ring.Publish(slot, 4, 16, true, true, captureTicks: 100, encodedTicks: 250);
+
+        Assert.Equal(RingTake.Lease, ring.Take(Generous, CancellationToken.None, out var lease));
+
+        Assert.Equal(4u, lease.FrameNumber);
+        Assert.Equal(100, lease.CaptureTicks);
+        Assert.Equal(250, lease.EncodedTicks);
+    }
+
+    [Fact]
+    public void AbandonReturnsSlot()
+    {
+        using var ring = new MediaRing(8, 16);
+        var slots = new RingSlot[8];
+        for (int i = 0; i < 8; i++)
+        {
+            Assert.True(ring.TryAcquire(out slots[i]));
+        }
+
+        ring.Abandon(slots[3]);
+
+        Assert.True(ring.TryAcquire(out var again));
+        Assert.Equal(0, ring.Drops);
+        for (int i = 0; i < 8; i++)
+        {
+            if (i != 3)
+            {
+                ring.Publish(slots[i], (uint)i, 16, true, true, 0, 0);
+            }
+        }
+        ring.Abandon(again);
+        var taken = new List<uint>();
+        while (ring.Take(TimeSpan.Zero, CancellationToken.None, out var lease) == RingTake.Lease)
+        {
+            taken.Add(lease.FrameNumber);
+            ring.Release(lease);
+        }
+        Assert.Equal([0u, 1u, 2u, 4u, 5u, 6u, 7u], taken);
+
+        for (int cycle = 0; cycle < 100; cycle++)
+        {
+            Assert.True(ring.TryAcquire(out var slot));
+            ring.Abandon(slot);
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            Assert.True(ring.TryAcquire(out _), $"slot {i} of 8 after 100 cycles");
+        }
+        Assert.Equal(0, ring.Drops);
     }
 }

@@ -22,7 +22,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         Assert.True(ring.TryAcquire(out RingSlot slot), $"no free slot for frame {number}");
         slot.Bytes.Fill(fill);
-        ring.Publish(in slot, number, 16, first: true, last: true);
+        ring.Publish(in slot, number, 16, first: true, last: true, captureTicks: 0, encodedTicks: 0);
     }
 
     [Fact]

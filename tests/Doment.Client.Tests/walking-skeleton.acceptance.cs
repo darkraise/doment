@@ -805,7 +805,7 @@ public sealed class WalkingSkeletonAcceptance
                     if (ring.TryAcquire(out RingSlot slot))
                     {
                         SyntheticPattern.Fill(i, format.Width, format.Height, slot.Bytes);
-                        ring.Publish(in slot, i, format.Width * format.Height * 4, true, true);
+                        ring.Publish(in slot, i, format.Width * format.Height * 4, true, true, 0, 0);
                     }
                 }
 

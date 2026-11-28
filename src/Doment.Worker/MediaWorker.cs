@@ -1,3 +1,4 @@
+using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Protocol.Skeleton;
 
@@ -122,7 +123,15 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
                     if (ring.TryAcquire(out RingSlot slot))
                     {
                         int length = ((IPixelReadback)capture).ReadPixels(frame, slot.Bytes);
-                        ring.Publish(slot, (uint)frame.Sequence, length, first: true, last: true);
+                        ring.Publish(
+                            slot,
+                            (uint)frame.Sequence,
+                            length,
+                            first: true,
+                            last: true,
+                            frame.Timestamp,
+                            SystemClock.Instance.Now
+                        );
                         published++;
                         if (published == SteadyFrom)
                         {
