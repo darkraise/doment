@@ -62,7 +62,7 @@ public sealed class UdpDatagramSocket : IDatagramSocket
     public bool TryReceive(Span<byte> buffer, SocketAddress from, TimeSpan timeout, out int length)
     {
         length = 0;
-        long deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
+        long deadline = Stopwatch.GetTimestamp() + Timeouts.Ticks(timeout, Stopwatch.Frequency);
         try
         {
             while (!_disposed)
@@ -73,7 +73,8 @@ public sealed class UdpDatagramSocket : IDatagramSocket
                     return false;
                 }
 
-                long micros = Math.Clamp(remaining * 1_000_000 / Stopwatch.Frequency, 0, SliceMicroseconds);
+                long micros = Math.Clamp(remaining, 0, Stopwatch.Frequency) * 1_000_000 / Stopwatch.Frequency;
+                micros = Math.Min(micros, SliceMicroseconds);
                 if (!_socket.Poll((int)micros, SelectMode.SelectRead) || _disposed)
                 {
                     continue;

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using Doment.Core;
 using Doment.Core.Transport;
 
 namespace Doment.Simulation;
@@ -140,7 +141,7 @@ public sealed class SimulatedDatagramNetwork
         public bool TryReceive(Span<byte> buffer, SocketAddress from, TimeSpan timeout, out int length)
         {
             length = 0;
-            long deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
+            long deadline = Stopwatch.GetTimestamp() + Timeouts.Ticks(timeout, Stopwatch.Frequency);
             Queued item;
             lock (_queueGate)
             {

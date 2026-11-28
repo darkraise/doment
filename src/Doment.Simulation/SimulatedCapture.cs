@@ -1,3 +1,4 @@
+using Doment.Core;
 using Doment.Core.Seams;
 
 namespace Doment.Simulation;
@@ -51,7 +52,7 @@ public sealed class SimulatedCapture(SimulatedScreen screen) : IFrameCapture, IP
 
         IMonotonicClock clock = screen.Clock;
         long now = clock.Now;
-        long deadline = now + (long)(timeout.TotalSeconds * clock.Frequency);
+        long deadline = now + Timeouts.Ticks(timeout, clock.Frequency);
         long next = screen.LastReturned + 1;
         long due = screen.Due(next);
         if (screen.Faults.TimeoutOnly || due > deadline)
