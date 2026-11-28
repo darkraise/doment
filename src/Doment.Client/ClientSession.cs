@@ -414,6 +414,7 @@ public sealed class ClientSession(
     // thread; one dedicated present thread takes the refreshes.
     private sealed class MediaPath : IFrameSink
     {
+        private const int LossesInARow = 3;
         private static readonly TimeSpan RefreshSlice = TimeSpan.FromMilliseconds(250);
 
         private readonly IFrameSink _sink;
@@ -428,6 +429,9 @@ public sealed class ClientSession(
         private IVideoDecoder? _decoder;
         private IFramePresenter? _presenter;
         private bool _decoding;
+        private int _decoderLosses;
+        private int _presenterLosses;
+        private string? _failure;
         private bool _presenting;
         private bool _submitted;
         private long _lastSubmit;
@@ -457,8 +461,8 @@ public sealed class ClientSession(
 
         public Reassembler Reassembler { get; }
 
-        // "decoder <status>" or "presenter <status>": set when a start fails.
-        public string? Failure { get; private set; }
+        // "decoder <status>" or "presenter <status>": set when a start fails or a seam is lost for good; the first wins.
+        public string? Failure => Volatile.Read(ref _failure);
 
         public bool Start()
         {
@@ -466,7 +470,7 @@ public sealed class ClientSession(
             CodecStatus status = _decoder.Start(_format);
             if (status != CodecStatus.Ok)
             {
-                Failure = "decoder " + status.ToString();
+                Fail("decoder", status);
                 Close();
                 return false;
             }
@@ -475,7 +479,7 @@ public sealed class ClientSession(
             status = _presenter.Start(_format, _refreshHz);
             if (status != CodecStatus.Ok)
             {
-                Failure = "presenter " + status.ToString();
+                Fail("presenter", status);
                 Close();
                 return false;
             }
@@ -517,9 +521,15 @@ public sealed class ClientSession(
             if (status != CodecStatus.Ok)
             {
                 Timeline.DecodeFailed(frameNumber);
+                if (status == CodecStatus.DeviceLost)
+                {
+                    ReplaceDecoder();
+                }
+
                 return true;
             }
 
+            _decoderLosses = 0;
             Timeline.Decoded(frameNumber, Nanoseconds.FromTicks(_clock.Now, _clock.Frequency));
             lock (_presentLock)
             {
@@ -567,17 +577,17 @@ public sealed class ClientSession(
                         );
                         refreshed = true;
                         lastRefresh = refresh.Ticks;
+                        _presenterLosses = 0;
                         break;
 
                     case PresentStatus.Timeout when !_draining:
                         break;
 
-                    case PresentStatus.DeviceLost:
-                        StopPresenting();
-                        return;
+                    case PresentStatus.DeviceLost when ReplacePresenter():
+                        break;
 
                     default:
-                        // Stopped, or no refresh within a slice while draining: nothing more will show.
+                        // Stopped, lost for good, or no refresh within a slice while draining: nothing more will show.
                         return;
                 }
             }
@@ -592,15 +602,64 @@ public sealed class ClientSession(
             }
         }
 
-        // The presenter releases the frames it held unshown, which count as replaced.
-        private void StopPresenting()
+        // On the receive thread. Frames already submitted stay valid: their surfaces belong to the family.
+        private void ReplaceDecoder()
+        {
+            _decoder?.Dispose();
+            _decoder = null;
+            if (++_decoderLosses == LossesInARow)
+            {
+                _decoding = false;
+                Fail("decoder", CodecStatus.DeviceLost);
+                return;
+            }
+
+            IVideoDecoder next = _decoders();
+            CodecStatus status = next.Start(_format);
+            if (status != CodecStatus.Ok)
+            {
+                next.Dispose();
+                _decoding = false;
+                Fail("decoder", status);
+                return;
+            }
+
+            _decoder = next;
+        }
+
+        // On the present thread, under the lock Submit takes. The old presenter releases the frames it held unshown,
+        // which count as replaced; false when presentation stops for good.
+        private bool ReplacePresenter()
         {
             lock (_presentLock)
             {
-                _presenting = false;
-                _presenter?.Stop();
+                _presenter?.Dispose();
+                _presenter = null;
+                _submitted = false;
+                if (++_presenterLosses == LossesInARow)
+                {
+                    _presenting = false;
+                    Fail("presenter", CodecStatus.DeviceLost);
+                    return false;
+                }
+
+                IFramePresenter next = _presenters();
+                CodecStatus status = next.Start(_format, _refreshHz);
+                if (status != CodecStatus.Ok)
+                {
+                    next.Dispose();
+                    _presenting = false;
+                    Fail("presenter", status);
+                    return false;
+                }
+
+                _presenter = next;
+                return true;
             }
         }
+
+        private void Fail(string seam, CodecStatus status) =>
+            Interlocked.CompareExchange(ref _failure, seam + " " + status.ToString(), null);
 
         private void Close()
         {

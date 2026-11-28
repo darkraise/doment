@@ -24,6 +24,12 @@ public enum DropRuleCase
 public enum MediaFault
 {
     DecoderInvalidAt7,
+    DecoderLostOnceAt10,
+    DecoderLostAlways,
+    DecoderRestartUnavailable,
+    PresenterLostOnceAt20,
+    PresenterLostAlways,
+    PresenterRestartUnavailable,
 }
 
 [Collection(ClientGroup.Name)]
@@ -172,6 +178,12 @@ public sealed class SessionPairTests
 
     [Theory]
     [InlineData(MediaFault.DecoderInvalidAt7)]
+    [InlineData(MediaFault.DecoderLostOnceAt10)]
+    [InlineData(MediaFault.DecoderLostAlways)]
+    [InlineData(MediaFault.DecoderRestartUnavailable)]
+    [InlineData(MediaFault.PresenterLostOnceAt20)]
+    [InlineData(MediaFault.PresenterLostAlways)]
+    [InlineData(MediaFault.PresenterRestartUnavailable)]
     public void FailureOutcomes(MediaFault fault)
     {
         var parameters = new StreamParameters(120, 60, 64, 64);
@@ -181,18 +193,93 @@ public sealed class SessionPairTests
                 parameters,
                 decoderFaults: new CodecFaults { InvalidDataFrom = 7, InvalidDataTo = 7 }
             ),
+            MediaFault.DecoderLostOnceAt10 => new SimulatedMedia(
+                parameters,
+                decoderFaults: new CodecFaults { LoseDeviceOnceAt = 10 }
+            ),
+            MediaFault.DecoderLostAlways => new SimulatedMedia(
+                parameters,
+                decoderFaults: new CodecFaults { LoseDeviceAlways = true }
+            ),
+            MediaFault.DecoderRestartUnavailable => new SimulatedMedia(
+                parameters,
+                decoderFaults: new CodecFaults { LoseDeviceOnceAt = 10, RestartStatus = CodecStatus.Unavailable }
+            ),
+            MediaFault.PresenterLostOnceAt20 => new SimulatedMedia(
+                parameters,
+                presenterFaults: new CodecFaults { LoseDeviceOnceAt = 20 }
+            ),
+            MediaFault.PresenterLostAlways => new SimulatedMedia(
+                parameters,
+                presenterFaults: new CodecFaults { LoseDeviceAlways = true }
+            ),
+            MediaFault.PresenterRestartUnavailable => new SimulatedMedia(
+                parameters,
+                presenterFaults: new CodecFaults { LoseDeviceOnceAt = 20, RestartStatus = CodecStatus.Unavailable }
+            ),
             _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, null),
         };
 
         ClientResult result = RunPair(parameters, media);
         TimelineSummary timeline = result.Report.Timeline;
         AssertAccounted(timeline);
+        Assert.True(result.Ended, "no End");
+        // Every decoded frame is released exactly once: by the presenter, or unsubmitted by the client.
+        Assert.Equal(timeline.Frames.Count(r => r.DecodedNs is not null), media.Family.Released);
+        long complete = timeline.Frames.Count(r => r.ReceivedNs is not null);
         switch (fault)
         {
             case MediaFault.DecoderInvalidAt7:
                 Assert.Equal(0, result.ExitCode);
                 Assert.Equal("decodeFailed", Assert.Single(timeline.Frames, r => r.Frame == 7).Class);
                 Assert.Equal(1, timeline.DecodeFailed);
+                break;
+
+            case MediaFault.DecoderLostOnceAt10:
+                Assert.Equal(0, result.ExitCode);
+                Assert.Equal(2, media.DecodersCreated);
+                Assert.Equal("decodeFailed", Assert.Single(timeline.Frames, r => r.Frame == 10).Class);
+                Assert.Equal(1, timeline.DecodeFailed);
+                Assert.Contains(timeline.Frames, r => r.Frame > 10 && r.Class is "onTime" or "late");
+                break;
+
+            case MediaFault.DecoderLostAlways:
+                Assert.Equal(6, result.ExitCode);
+                Assert.Equal("decoder DeviceLost", result.Failure);
+                Assert.Equal(3, media.DecodersCreated);
+                Assert.Equal(complete, timeline.DecodeFailed);
+                Assert.Equal(0, timeline.Shown);
+                break;
+
+            case MediaFault.DecoderRestartUnavailable:
+                Assert.Equal(6, result.ExitCode);
+                Assert.Equal("decoder Unavailable", result.Failure);
+                Assert.Equal(2, media.DecodersCreated);
+                Assert.All(
+                    timeline.Frames.Where(r => r.Frame >= 10 && r.ReceivedNs is not null),
+                    r => Assert.Equal("decodeFailed", r.Class)
+                );
+                break;
+
+            case MediaFault.PresenterLostOnceAt20:
+                Assert.Equal(0, result.ExitCode);
+                Assert.Equal(2, media.PresentersCreated);
+                Assert.Contains(timeline.Frames, r => r.Frame > 30 && r.Class is "onTime" or "late");
+                break;
+
+            case MediaFault.PresenterLostAlways:
+                Assert.Equal(6, result.ExitCode);
+                Assert.Equal("presenter DeviceLost", result.Failure);
+                Assert.Equal(3, media.PresentersCreated);
+                Assert.Equal(0, timeline.Shown);
+                Assert.Equal(timeline.Frames.Count(r => r.DecodedNs is not null), timeline.Replaced);
+                break;
+
+            case MediaFault.PresenterRestartUnavailable:
+                Assert.Equal(6, result.ExitCode);
+                Assert.Equal("presenter Unavailable", result.Failure);
+                Assert.Equal(2, media.PresentersCreated);
+                Assert.DoesNotContain(timeline.Frames, r => r.Frame > 30 && r.Class is "onTime" or "late");
                 break;
 
             default:
