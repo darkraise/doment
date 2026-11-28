@@ -895,7 +895,7 @@ t_A28() {
 declare -A DESC=(
   [A1]="dotnet and global.json pin 10.0.404" [A2]="solution builds clean" [A3]="project references match section 3"
   [A4]="NativeAOT publish and --version" [A5]="packs 10.0.14 or later, no audit finding" [A6]="trim-unsafe fixture fails the aot step"
-  [A7]="portable step builds nine projects for two runtimes" [A8]="CA1416 on an unguarded Registry call" [A9]="DOMENT033 findings"
+  [A7]="portable step builds fourteen projects for two runtimes" [A8]="CA1416 on an unguarded Registry call" [A9]="DOMENT033 findings"
   [A10]="editorconfig and csharpierrc match the framework" [A11]="style and CA rules fail the build" [A12]="format check, stamp and design-time skip"
   [A13]="DOMENT032 when the tool is not restored" [A14]="a project cannot switch the checks off" [A15]="simulation property adds the reference"
   [A16]="DOMENT030 on a release publish" [A17]="tests under MTP and runtime 10.0.14 or later" [A18]="check.sh steps, failure and unknown step"
