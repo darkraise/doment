@@ -13,6 +13,7 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
     private readonly CancellationTokenSource _stop = new();
     private IFrameCapture? _capture;
     private Thread? _thread;
+    private bool _disposed;
     private int _recreations;
     private long _steadyAllocatedBytes = -1;
 
@@ -42,13 +43,24 @@ public sealed class MediaWorker(Func<IFrameCapture> captures, MediaRing ring, Ca
     // Returns once the worker thread has ended the stream; the ring then holds its end reason.
     public void Stop()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         _stop.Cancel();
         _thread?.Join();
     }
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         Stop();
+        _disposed = true;
         _stop.Dispose();
     }
 

@@ -12,6 +12,21 @@ public sealed class MediaWorkerTests
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public void StopAfterDisposeIsHarmless()
+    {
+        using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
+        var screen = new SimulatedScreen(new ManualClock());
+        var worker = new MediaWorker(() => new SimulatedCapture(screen), ring, Small, 30);
+        Assert.Equal(CaptureStatus.Ok, worker.Start());
+
+        worker.Dispose();
+        worker.Stop();
+        worker.Dispose();
+
+        Assert.NotNull(ring.Ended);
+    }
+
+    [Fact]
     public void PublishesRequestedFrames()
     {
         using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
