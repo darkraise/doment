@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Doment.Core.Timing;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.Client;
@@ -20,7 +21,9 @@ public sealed record ClientResult(
     IReadOnlyList<KeyValuePair<string, long>> Rejected,
     bool Ended,
     int ExitCode,
-    BusyReason? Busy
+    BusyReason? Busy,
+    HarnessReportModel Report,
+    string? Failure
 )
 {
     // One line, the thirteen fields in the spec's order; ExitCode and Busy are not written.

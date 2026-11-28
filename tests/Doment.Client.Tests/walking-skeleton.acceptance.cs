@@ -122,11 +122,15 @@ public sealed class WalkingSkeletonAcceptance
         public ClientResult RunClient(StreamParameters parameters, IFrameSink? sink = null, TimeSpan? timeout = null)
         {
             using IDatagramSocket socket = Network.Open(ClientAddress);
+            var media = new SimulatedMedia(parameters);
             var session = new ClientSession(
                 socket,
                 HostAddress,
                 parameters,
                 sink ?? new VerifyingSink(parameters),
+                media.Decoder,
+                media.Presenter,
+                media.Options,
                 SystemClock.Instance,
                 timeout ?? TimeSpan.FromSeconds(60)
             );
@@ -409,11 +413,15 @@ public sealed class WalkingSkeletonAcceptance
         public ClientResult Run(StreamParameters parameters)
         {
             using IDatagramSocket socket = network.Open(ClientAddress);
+            var media = new SimulatedMedia(parameters);
             return new ClientSession(
                 socket,
                 HostAddress,
                 parameters,
                 new VerifyingSink(parameters),
+                media.Decoder,
+                media.Presenter,
+                media.Options,
                 SystemClock.Instance,
                 TimeSpan.FromSeconds(60)
             ).Run(CancellationToken.None);
@@ -608,11 +616,15 @@ public sealed class WalkingSkeletonAcceptance
         hostThread.Start();
         var parameters = new StreamParameters(1500, 120, 64, 64);
         using UdpDatagramSocket clientSocket = UdpDatagramSocket.Open(null);
+        var media = new SimulatedMedia(parameters);
         var session = new ClientSession(
             clientSocket,
             hostAddress,
             parameters,
             new VerifyingSink(parameters),
+            media.Decoder,
+            media.Presenter,
+            media.Options,
             SystemClock.Instance,
             TimeSpan.FromSeconds(60)
         );

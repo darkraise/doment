@@ -1,5 +1,7 @@
 using System.Net;
 using Doment.Core;
+using Doment.Core.Seams;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Protocol.Skeleton;
@@ -17,6 +19,11 @@ public enum DropRuleCase
     StartUnavailable,
     LoseDeviceAlways,
     TimeoutOnly,
+}
+
+public enum MediaFault
+{
+    DecoderInvalidAt7,
 }
 
 [Collection(ClientGroup.Name)]
@@ -80,11 +87,15 @@ public sealed class SessionPairTests
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
         using IDatagramSocket clientSocket = network.Open(ClientAddress);
+        var media = new SimulatedMedia(parameters);
         var session = new ClientSession(
             clientSocket,
             HostAddress,
             parameters,
             new VerifyingSink(parameters),
+            media.Decoder,
+            media.Presenter,
+            media.Options,
             SystemClock.Instance,
             TimeSpan.FromSeconds(30)
         );
@@ -147,6 +158,49 @@ public sealed class SessionPairTests
     }
 
     [Fact]
+    public void DeliveryAccounted()
+    {
+        var parameters = new StreamParameters(120, 60, 64, 64);
+        ClientResult result = RunPair(parameters, new SimulatedMedia(parameters));
+
+        Assert.Equal(0, result.ExitCode);
+        TimelineSummary timeline = result.Report.Timeline;
+        AssertAccounted(timeline);
+        Assert.True(timeline.Shown > 0, "no frame was shown");
+        Assert.True(timeline.EndToEnd.Count > 0, "no frame was timed");
+    }
+
+    [Theory]
+    [InlineData(MediaFault.DecoderInvalidAt7)]
+    public void FailureOutcomes(MediaFault fault)
+    {
+        var parameters = new StreamParameters(120, 60, 64, 64);
+        SimulatedMedia media = fault switch
+        {
+            MediaFault.DecoderInvalidAt7 => new SimulatedMedia(
+                parameters,
+                decoderFaults: new CodecFaults { InvalidDataFrom = 7, InvalidDataTo = 7 }
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, null),
+        };
+
+        ClientResult result = RunPair(parameters, media);
+        TimelineSummary timeline = result.Report.Timeline;
+        AssertAccounted(timeline);
+        switch (fault)
+        {
+            case MediaFault.DecoderInvalidAt7:
+                Assert.Equal(0, result.ExitCode);
+                Assert.Equal("decodeFailed", Assert.Single(timeline.Frames, r => r.Frame == 7).Class);
+                Assert.Equal(1, timeline.DecodeFailed);
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(fault), fault, null);
+        }
+    }
+
+    [Fact]
     public void ReceiveDoesNotAllocate()
     {
         var hostSocket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
@@ -172,11 +226,15 @@ public sealed class SessionPairTests
 
         var parameters = new StreamParameters(1500, 120, 64, 64);
         using UdpDatagramSocket clientSocket = UdpDatagramSocket.Open(null);
+        var media = new SimulatedMedia(parameters);
         var session = new ClientSession(
             clientSocket,
             hostAddress,
             parameters,
             new VerifyingSink(parameters),
+            media.Decoder,
+            media.Presenter,
+            media.Options,
             SystemClock.Instance,
             TimeSpan.FromSeconds(30)
         );
@@ -197,6 +255,78 @@ public sealed class SessionPairTests
         Assert.True(hostThread.Join(TimeSpan.FromSeconds(5)));
         Assert.NotNull(result);
         Assert.Equal(0, session.ReceiveSteadyAllocatedBytes);
+    }
+
+    // Spec sections 8 and 9: every captured frame is shown or in one drop class, and the stages count the timed shows.
+    private static void AssertAccounted(TimelineSummary timeline)
+    {
+        long captured = Assert.NotNull(timeline.Captured);
+        long dropped = Assert.NotNull(timeline.Dropped);
+        Assert.Equal(captured, timeline.Shown + dropped);
+        Assert.Equal<long?>(
+            dropped,
+            timeline.RingDrops + timeline.EncodeFailed + timeline.LostInNetwork + timeline.DecodeFailed + timeline.Replaced
+        );
+        Assert.True(timeline.Refreshes >= timeline.Shown, $"refreshes {timeline.Refreshes}, shown {timeline.Shown}");
+        StageStats[] stages =
+        [
+            timeline.Encode,
+            timeline.Send,
+            timeline.Receive,
+            timeline.Decode,
+            timeline.Present,
+            timeline.EndToEnd,
+        ];
+        foreach (StageStats stage in stages)
+        {
+            Assert.Equal(timeline.OnTime + timeline.Late, stage.Count);
+            if (stage.Count > 0)
+            {
+                Assert.True(stage.MinNs <= stage.P50Ns && stage.P50Ns <= stage.P99Ns && stage.P99Ns <= stage.MaxNs, $"{stage}");
+            }
+        }
+    }
+
+    // A host and a client over SimulatedDatagramNetwork on the system clock, run to the host's close line.
+    private static ClientResult RunPair(StreamParameters parameters, SimulatedMedia media)
+    {
+        var network = new SimulatedDatagramNetwork();
+        var log = new LockedLog();
+        using var stop = new CancellationTokenSource();
+        var endpoint = new HostEndpoint(
+            network.Open(HostAddress),
+            () =>
+            {
+                var screen = new SimulatedScreen(SystemClock.Instance);
+                return new InProcessWorkerLink(
+                    () => new SimulatedCapture(screen),
+                    () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                    screen.Clock
+                );
+            },
+            SystemClock.Instance,
+            log
+        );
+        var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
+        hostThread.Start();
+        using IDatagramSocket clientSocket = network.Open(ClientAddress);
+        var session = new ClientSession(
+            clientSocket,
+            HostAddress,
+            parameters,
+            new VerifyingSink(parameters),
+            media.Decoder,
+            media.Presenter,
+            media.Options,
+            SystemClock.Instance,
+            TimeSpan.FromSeconds(30)
+        );
+
+        ClientResult result = session.Run(CancellationToken.None);
+        WaitForLine(log, l => l.Contains(" close ", StringComparison.Ordinal));
+        stop.Cancel();
+        Assert.True(hostThread.Join(TimeSpan.FromSeconds(5)));
+        return result;
     }
 
     private static long FramesSent(string close)

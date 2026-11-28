@@ -34,11 +34,16 @@ internal static class ConnectCommand
         Console.CancelKeyPress += cancel;
         try
         {
+            var family = new SimulatedVideoFamily();
+            uint anchor = (uint)(parameters.FramesPerSecond / 2);
             var session = new ClientSession(
                 socket,
                 host,
                 parameters,
                 new VerifyingSink(parameters),
+                () => new SimulatedDecoder(SystemClock.Instance, TimeSpan.Zero, family),
+                () => new SimulatedPresenter(SystemClock.Instance, family, anchor),
+                new PresentOptions(parameters.FramesPerSecond, 33),
                 SystemClock.Instance,
                 timeout
             );

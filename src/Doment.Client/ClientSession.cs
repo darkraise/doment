@@ -13,6 +13,9 @@ public sealed class ClientSession(
     IPEndPoint host,
     StreamParameters requested,
     IFrameSink sink,
+    Func<IVideoDecoder> decoders,
+    Func<IFramePresenter> presenters,
+    PresentOptions present,
     IMonotonicClock clock,
     TimeSpan timeout
 )
@@ -21,11 +24,10 @@ public sealed class ClientSession(
     private const int SteadyFrom = 100;
     private const int SteadyTo = 1100;
     private const int EstimatorSamples = 64;
-    private const int DefaultDeadlineMs = 33;
     private static readonly TimeSpan ReceiveSlice = TimeSpan.FromMilliseconds(20);
 
     private readonly SocketAddress _host = host.Serialize();
-    private readonly Reassembler _reassembler = new(requested.Frames, requested.FrameBytes, sink);
+    private readonly MediaPath _media = new(requested, sink, decoders, presenters, present, clock);
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly byte[] _receiveBuffer = new byte[SkeletonLimits.MaxDatagram * 2];
     private readonly byte[] _replyBuffer = new byte[SkeletonLimits.HeaderBytes];
@@ -39,13 +41,18 @@ public sealed class ClientSession(
     private long _firstEndAt = -1;
     private uint _ringDrops;
     private uint _encodeFailures;
+    private uint _framesSent;
+    private EndReason? _workerEnd;
+    private long _probesSent;
+    private long _probesAnswered;
+    private long _minRoundTripNs = long.MaxValue;
     private long _steadyAllocatedBytes = -1;
     private uint _publishedProbe;
     private uint _highestReply;
     private ulong _seenReplies;
 
     // Read after Run returns.
-    public FrameTimeline Timeline { get; } = new(requested.Frames, DefaultDeadlineMs);
+    public FrameTimeline Timeline => _media.Timeline;
 
     public long? ReceiveSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
@@ -56,6 +63,11 @@ public sealed class ClientSession(
         {
             _session = BinaryPrimitives.ReadUInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
         } while (_session == 0);
+
+        if (!_media.Start())
+        {
+            return Result(noAnswer: false, ended: false);
+        }
 
         long frequency = clock.Frequency;
         long helloInterval = frequency / 5;
@@ -75,6 +87,7 @@ public sealed class ClientSession(
         uint probes = 0;
         var receiver = new Thread(Receive) { IsBackground = true, Name = "doment-client-receive" };
         receiver.Start();
+        _media.StartPresenting();
 
         bool noAnswer = false;
         while (true)
@@ -125,6 +138,7 @@ public sealed class ClientSession(
                 {
                     // Published before t1 is taken, so a reply that beats the send is still accepted.
                     Volatile.Write(ref _publishedProbe, ++probes);
+                    _probesSent++;
                     ulong t1 = (ulong)Nanoseconds.FromTicks(clock.Now, frequency);
                     Send(control, SkeletonWriter.WriteProbe(control, _session, probes, t1));
                     nextProbe += probeInterval;
@@ -142,6 +156,7 @@ public sealed class ClientSession(
         // The receiver stops first, so that an End it handles is either in the result or never seen.
         _stopReceiving = true;
         receiver.Join();
+        _media.Finish();
         bool ended = Volatile.Read(ref _firstEndAt) >= 0;
         if (_started && !ended && Volatile.Read(ref _busy) == 0)
         {
@@ -163,28 +178,54 @@ public sealed class ClientSession(
         }
 
         BusyReason? busy = _busy == 0 ? null : (BusyReason)_busy;
+        string? failure = _media.Failure;
         int exitCode =
-            noAnswer ? 4
+            failure is not null ? 6
+            : noAnswer ? 4
             : busy is not null ? 5
             : !ended ? 3
-            : _reassembler.Corrupt > 0 ? 1
+            : _media.Reassembler.Corrupt > 0 ? 1
             : 0;
+        EndCounts? end = _workerEnd is { } reason ? new EndCounts(_framesSent, _ringDrops, _encodeFailures, reason) : null;
+        var report = new HarnessReportModel
+        {
+            Session = _session,
+            Peer = host.ToString(),
+            Width = requested.Width,
+            Height = requested.Height,
+            Fps = requested.FramesPerSecond,
+            RefreshHz = present.RefreshHz,
+            DeadlineMs = present.DeadlineMs,
+            Requested = requested.Frames,
+            Accepted = _accepted,
+            Ended = ended,
+            ExitCode = exitCode,
+            Busy = busy,
+            Rejected = rejected,
+            WorkerEnd = _workerEnd,
+            ProbesSent = _probesSent,
+            ProbesAnswered = _probesAnswered,
+            MinRoundTripNs = _probesAnswered > 0 ? _minRoundTripNs : null,
+            Timeline = Timeline.Summarize(end, requested.Frames),
+        };
         return new ClientResult(
             _session,
             host.ToString(),
             requested.Frames,
             _accepted,
-            _reassembler.Complete,
-            _reassembler.Incomplete,
-            _reassembler.Late,
-            requested.Frames - _reassembler.Complete - _reassembler.Incomplete,
-            _reassembler.Corrupt,
-            _reassembler.OutOfOrder,
+            _media.Reassembler.Complete,
+            _media.Reassembler.Incomplete,
+            _media.Reassembler.Late,
+            requested.Frames - _media.Reassembler.Complete - _media.Reassembler.Incomplete,
+            _media.Reassembler.Corrupt,
+            _media.Reassembler.OutOfOrder,
             _ringDrops,
             rejected,
             ended,
             exitCode,
-            busy
+            busy,
+            report,
+            failure
         );
     }
 
@@ -246,15 +287,15 @@ public sealed class ClientSession(
                 case MessageType.Fragment:
                     Heard(now);
                     _started = true;
-                    long before = _reassembler.Complete;
-                    rejection = _reassembler.Offer(message);
+                    long before = _media.Reassembler.Complete;
+                    rejection = _media.Reassembler.Offer(message);
                     if (rejection != Rejection.None)
                     {
                         _rejected[(int)rejection]++;
                         break;
                     }
 
-                    long complete = _reassembler.Complete;
+                    long complete = _media.Reassembler.Complete;
                     if (complete > before)
                     {
                         long receivedNs = Nanoseconds.FromTicks(now, clock.Frequency);
@@ -297,11 +338,12 @@ public sealed class ClientSession(
                     Heard(now);
                     if (FirstReply(message.ProbeSequence))
                     {
-                        _estimator.Add(
-                            (long)message.T1,
-                            (long)message.T2,
-                            (long)message.T3,
-                            Nanoseconds.FromTicks(now, clock.Frequency)
+                        long t4 = Nanoseconds.FromTicks(now, clock.Frequency);
+                        _estimator.Add((long)message.T1, (long)message.T2, (long)message.T3, t4);
+                        _probesAnswered++;
+                        _minRoundTripNs = Math.Min(
+                            _minRoundTripNs,
+                            (t4 - (long)message.T1) - ((long)message.T3 - (long)message.T2)
                         );
                     }
 
@@ -309,7 +351,7 @@ public sealed class ClientSession(
 
                 case MessageType.End:
                     Heard(now);
-                    End(now, message.RingDrops, message.EncodeFailures);
+                    End(now, message);
                     break;
 
                 default:
@@ -319,14 +361,16 @@ public sealed class ClientSession(
     }
 
     // The first End closes the stream and is answered with Bye; each further End within 500 ms gets a Bye too.
-    private void End(long now, uint ringDrops, uint encodeFailures)
+    private void End(long now, in SkeletonMessage end)
     {
         long first = Volatile.Read(ref _firstEndAt);
         if (first < 0)
         {
-            _ringDrops = ringDrops;
-            _encodeFailures = encodeFailures;
-            _reassembler.End();
+            _framesSent = end.FramesSent;
+            _ringDrops = end.RingDrops;
+            _encodeFailures = end.EncodeFailures;
+            _workerEnd = end.End;
+            _media.Reassembler.End();
             Volatile.Write(ref _firstEndAt, now);
         }
         else if (now >= first + clock.Frequency / 2)
@@ -364,5 +408,211 @@ public sealed class ClientSession(
 
         _seenReplies |= 1UL << (int)age;
         return true;
+    }
+
+    // The decode and present path (spec sections 4 and 8). The reassembler hands it each complete frame on the receive
+    // thread; one dedicated present thread takes the refreshes.
+    private sealed class MediaPath : IFrameSink
+    {
+        private static readonly TimeSpan RefreshSlice = TimeSpan.FromMilliseconds(250);
+
+        private readonly IFrameSink _sink;
+        private readonly Func<IVideoDecoder> _decoders;
+        private readonly Func<IFramePresenter> _presenters;
+        private readonly VideoFormat _format;
+        private readonly int _refreshHz;
+        private readonly IMonotonicClock _clock;
+
+        // Taken by Submit on the receive thread and by the present thread when it stops or replaces the presenter.
+        private readonly Lock _presentLock = new();
+        private IVideoDecoder? _decoder;
+        private IFramePresenter? _presenter;
+        private bool _decoding;
+        private bool _presenting;
+        private bool _submitted;
+        private long _lastSubmit;
+        private volatile bool _draining;
+        private Thread? _thread;
+
+        public MediaPath(
+            StreamParameters requested,
+            IFrameSink sink,
+            Func<IVideoDecoder> decoders,
+            Func<IFramePresenter> presenters,
+            PresentOptions present,
+            IMonotonicClock clock
+        )
+        {
+            _sink = sink;
+            _decoders = decoders;
+            _presenters = presenters;
+            _format = new VideoFormat(requested.Width, requested.Height, requested.FramesPerSecond);
+            _refreshHz = present.RefreshHz;
+            _clock = clock;
+            Timeline = new FrameTimeline(requested.Frames, present.DeadlineMs);
+            Reassembler = new Reassembler(requested.Frames, requested.FrameBytes, this);
+        }
+
+        public FrameTimeline Timeline { get; }
+
+        public Reassembler Reassembler { get; }
+
+        // "decoder <status>" or "presenter <status>": set when a start fails.
+        public string? Failure { get; private set; }
+
+        public bool Start()
+        {
+            _decoder = _decoders();
+            CodecStatus status = _decoder.Start(_format);
+            if (status != CodecStatus.Ok)
+            {
+                Failure = "decoder " + status.ToString();
+                Close();
+                return false;
+            }
+
+            _presenter = _presenters();
+            status = _presenter.Start(_format, _refreshHz);
+            if (status != CodecStatus.Ok)
+            {
+                Failure = "presenter " + status.ToString();
+                Close();
+                return false;
+            }
+
+            _decoding = true;
+            _presenting = true;
+            return true;
+        }
+
+        public void StartPresenting()
+        {
+            _thread = new Thread(Present) { IsBackground = true, Name = "doment-client-present" };
+            _thread.Start();
+        }
+
+        // Called once the receive thread has stopped: no Submit follows.
+        public void Finish()
+        {
+            _draining = true;
+            _thread?.Join();
+            Close();
+        }
+
+        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
+        {
+            if (!_sink.Frame(frameNumber, bytes))
+            {
+                Timeline.DecodeFailed(frameNumber);
+                return false;
+            }
+
+            if (!_decoding || _decoder is null)
+            {
+                Timeline.DecodeFailed(frameNumber);
+                return true;
+            }
+
+            CodecStatus status = _decoder.Decode(frameNumber, bytes, out DecodedFrame decoded);
+            if (status != CodecStatus.Ok)
+            {
+                Timeline.DecodeFailed(frameNumber);
+                return true;
+            }
+
+            Timeline.Decoded(frameNumber, Nanoseconds.FromTicks(_clock.Now, _clock.Frequency));
+            lock (_presentLock)
+            {
+                if (_presenting && _presenter is not null)
+                {
+                    _presenter.Submit(decoded);
+                    _submitted = true;
+                    _lastSubmit = _clock.Now;
+                }
+                else
+                {
+                    // Decoded after presentation stopped: released unsubmitted, so it counts as replaced.
+                    _decoder.Release(decoded);
+                }
+            }
+
+            return true;
+        }
+
+        private void Present()
+        {
+            bool refreshed = false;
+            long lastRefresh = 0;
+            while (true)
+            {
+                if (_draining && Drained(refreshed, lastRefresh))
+                {
+                    return;
+                }
+
+                IFramePresenter? presenter = _presenter;
+                if (presenter is null)
+                {
+                    return;
+                }
+
+                PresentStatus status = presenter.WaitRefresh(RefreshSlice, CancellationToken.None, out RefreshEvent refresh);
+                switch (status)
+                {
+                    case PresentStatus.Ok:
+                        Timeline.Refreshed(
+                            Nanoseconds.FromTicks(refresh.Ticks, _clock.Frequency),
+                            refresh.FrameNumber,
+                            refresh.IsNew
+                        );
+                        refreshed = true;
+                        lastRefresh = refresh.Ticks;
+                        break;
+
+                    case PresentStatus.Timeout when !_draining:
+                        break;
+
+                    case PresentStatus.DeviceLost:
+                        StopPresenting();
+                        return;
+
+                    default:
+                        // Stopped, or no refresh within a slice while draining: nothing more will show.
+                        return;
+                }
+            }
+        }
+
+        // The end of presentation (spec section 8): the first refresh at or after the last Submit.
+        private bool Drained(bool refreshed, long lastRefresh)
+        {
+            lock (_presentLock)
+            {
+                return !_presenting || !_submitted || (refreshed && lastRefresh >= _lastSubmit);
+            }
+        }
+
+        // The presenter releases the frames it held unshown, which count as replaced.
+        private void StopPresenting()
+        {
+            lock (_presentLock)
+            {
+                _presenting = false;
+                _presenter?.Stop();
+            }
+        }
+
+        private void Close()
+        {
+            lock (_presentLock)
+            {
+                _presenting = false;
+                _presenter?.Dispose();
+                _presenter = null;
+            }
+
+            _decoder?.Dispose();
+            _decoder = null;
+        }
     }
 }

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Doment.Core;
+using Doment.Core.Seams;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
@@ -14,6 +15,21 @@ namespace Doment.Client.Tests;
 public sealed class ClientGroup
 {
     public const string Name = "Client";
+}
+
+public enum ExitCase
+{
+    Done,
+    Corrupt,
+    Interrupted,
+    NoAnswer,
+    Busy,
+}
+
+public enum StartFailure
+{
+    Decoder,
+    Presenter,
 }
 
 public enum StallRule
@@ -28,6 +44,107 @@ public sealed class ClientSessionTests
 {
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
     private static readonly StreamParameters Three = new(3, 60, 64, 64);
+
+    [Theory]
+    [InlineData(StartFailure.Decoder)]
+    [InlineData(StartFailure.Presenter)]
+    public void StartFailureExits6(StartFailure seam)
+    {
+        var unavailable = new CodecFaults { StartStatus = CodecStatus.Unavailable };
+        var media = new SimulatedMedia(
+            Three,
+            decoderFaults: seam == StartFailure.Decoder ? unavailable : null,
+            presenterFaults: seam == StartFailure.Presenter ? unavailable : null
+        );
+        using var pair = new ScriptedPair(Three, media: media);
+        ClientResult result = pair.Finish(Generous);
+        Thread.Sleep(300);
+
+        Assert.Equal(6, result.ExitCode);
+        Assert.Equal(seam == StartFailure.Decoder ? "decoder Unavailable" : "presenter Unavailable", result.Failure);
+        Assert.Equal(0, pair.Host.Datagrams);
+        Assert.Equal(6, result.Report.ExitCode);
+        Assert.False(result.Report.Accepted);
+    }
+
+    [Theory]
+    [InlineData(ExitCase.Done, 0)]
+    [InlineData(ExitCase.Corrupt, 1)]
+    [InlineData(ExitCase.Interrupted, 3)]
+    [InlineData(ExitCase.NoAnswer, 4)]
+    [InlineData(ExitCase.Busy, 5)]
+    public void ReportOnEveryExit(ExitCase exit, int code)
+    {
+        using var pair = new ScriptedPair(Three);
+        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        switch (exit)
+        {
+            case ExitCase.Done:
+            case ExitCase.Corrupt:
+                pair.Host.AnswerProbes(0);
+                pair.Host.Accept(id, Three);
+                for (uint f = 0; f < Three.Frames; f++)
+                {
+                    pair.Host.Frame(id, f, Three, corruptByte: exit == ExitCase.Corrupt && f == 1 ? 100 : null);
+                }
+
+                pair.Host.End(id, Three.Frames, 0);
+                break;
+
+            case ExitCase.Interrupted:
+                pair.Host.Accept(id, Three);
+                pair.Host.Frame(id, 0, Three);
+                Thread.Sleep(300);
+                pair.Interrupt();
+                break;
+
+            case ExitCase.Busy:
+                pair.Host.Busy(id, BusyReason.Busy);
+                break;
+
+            default:
+                break;
+        }
+
+        ClientResult result = pair.Finish(TimeSpan.FromSeconds(15));
+
+        Assert.Equal(code, result.ExitCode);
+        HarnessReportModel report = result.Report;
+        Assert.Equal(code, report.ExitCode);
+        Assert.Equal(result.Accepted, report.Accepted);
+        Assert.Equal(result.Ended, report.Ended);
+        TimelineSummary timeline = report.Timeline;
+        if (exit == ExitCase.Interrupted)
+        {
+            Assert.Null(report.WorkerEnd);
+            Assert.Null(timeline.Captured);
+            Assert.Null(timeline.Skipped);
+            Assert.Null(timeline.Dropped);
+            Assert.Null(timeline.RingDrops);
+            Assert.Null(timeline.EncodeFailed);
+            Assert.Null(timeline.LostInNetwork);
+        }
+
+        if (exit is ExitCase.Done or ExitCase.Corrupt)
+        {
+            Assert.Equal(EndReason.Done, report.WorkerEnd);
+            Assert.Equal<long?>(Three.Frames, timeline.Captured);
+        }
+
+        if (exit is ExitCase.NoAnswer or ExitCase.Busy)
+        {
+            StageStats[] stages =
+            [
+                timeline.Encode,
+                timeline.Send,
+                timeline.Receive,
+                timeline.Decode,
+                timeline.Present,
+                timeline.EndToEnd,
+            ];
+            Assert.All(stages, stage => Assert.Equal(new StageStats(0, null, null, null, null), stage));
+        }
+    }
 
     [Fact]
     public void SendsProbes()
@@ -363,6 +480,44 @@ public sealed class ClientSessionTests
     private static long NowNs() => Nanoseconds.FromTicks(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
 }
 
+// The simulated decoder and presenter of one family, on the system clock, as connect builds them: refresh at the
+// stream's rate, deadline 33 ms, anchor fps / 2. Instances after the first are created as recreated.
+internal sealed class SimulatedMedia(
+    StreamParameters parameters,
+    CodecFaults? decoderFaults = null,
+    CodecFaults? presenterFaults = null
+)
+{
+    private int _decoders;
+    private int _presenters;
+
+    public SimulatedVideoFamily Family { get; } = new();
+
+    public PresentOptions Options { get; } = new(parameters.FramesPerSecond, 33);
+
+    public int DecodersCreated => Volatile.Read(ref _decoders);
+
+    public int PresentersCreated => Volatile.Read(ref _presenters);
+
+    public IVideoDecoder Decoder() =>
+        new SimulatedDecoder(
+            SystemClock.Instance,
+            TimeSpan.Zero,
+            Family,
+            decoderFaults,
+            recreated: Interlocked.Increment(ref _decoders) > 1
+        );
+
+    public IFramePresenter Presenter() =>
+        new SimulatedPresenter(
+            SystemClock.Instance,
+            Family,
+            (uint)(parameters.FramesPerSecond / 2),
+            presenterFaults,
+            recreated: Interlocked.Increment(ref _presenters) > 1
+        );
+}
+
 internal sealed record Received(MessageType Type, uint Session, long At, uint Sequence, ulong T1);
 
 // A client running ClientSession on its own thread against a host scripted from SkeletonWriter.
@@ -378,8 +533,9 @@ internal sealed class ScriptedPair : IDisposable
     private readonly Thread _thread;
     private ClientResult? _result;
 
-    public ScriptedPair(StreamParameters parameters, TimeSpan? timeout = null)
+    public ScriptedPair(StreamParameters parameters, TimeSpan? timeout = null, SimulatedMedia? media = null)
     {
+        media ??= new SimulatedMedia(parameters);
         Host = new ScriptedHost(_network.Open(HostAddress), ClientAddress);
         Rogue = _network.Open(RogueEndpoint);
         _clientSocket = _network.Open(ClientEndpoint);
@@ -388,6 +544,9 @@ internal sealed class ScriptedPair : IDisposable
             HostAddress,
             parameters,
             new VerifyingSink(parameters),
+            media.Decoder,
+            media.Presenter,
+            media.Options,
             SystemClock.Instance,
             timeout ?? TimeSpan.FromSeconds(30)
         );
@@ -437,6 +596,7 @@ internal sealed class ScriptedHost : IDisposable
     private readonly byte[] _replyBuffer = new byte[SkeletonLimits.MaxDatagram];
     private volatile bool _disposed;
     private long _probeOffsetNs = Silent;
+    private int _datagrams;
 
     public ScriptedHost(IDatagramSocket socket, SocketAddress client)
     {
@@ -445,6 +605,9 @@ internal sealed class ScriptedHost : IDisposable
         _receiver = new Thread(Receive) { IsBackground = true };
         _receiver.Start();
     }
+
+    // Every datagram that reached the socket, parsed or not.
+    public int Datagrams => Volatile.Read(ref _datagrams);
 
     public static double Seconds(long from, long to) => (double)(to - from) / Stopwatch.Frequency;
 
@@ -548,6 +711,7 @@ internal sealed class ScriptedHost : IDisposable
             }
 
             long at = Stopwatch.GetTimestamp();
+            Interlocked.Increment(ref _datagrams);
             if (SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
             {
                 continue;
