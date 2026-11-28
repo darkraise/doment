@@ -20,6 +20,7 @@ public enum HelloRule
 {
     RepeatedHelloGetsAcceptAgain,
     OtherIdGetsBusy,
+    SameIdOtherAddressGetsBusy,
     OutOfBoundsGetsBusy2,
     UnavailableGetsBusy3,
     UnsupportedGetsBusy2,
@@ -31,6 +32,7 @@ public enum EndingRule
     FiveEndsDropped,
     NoBye,
     ClientLost,
+    SameIdOtherAddressIsIgnored,
     KeepalivesKeepStreamOpen,
     StopMidStream,
     WorkerDeviceLost,
@@ -73,6 +75,7 @@ public sealed class HostEndpointTests
     [Theory]
     [InlineData(HelloRule.RepeatedHelloGetsAcceptAgain)]
     [InlineData(HelloRule.OtherIdGetsBusy)]
+    [InlineData(HelloRule.SameIdOtherAddressGetsBusy)]
     [InlineData(HelloRule.OutOfBoundsGetsBusy2)]
     [InlineData(HelloRule.UnavailableGetsBusy3)]
     [InlineData(HelloRule.UnsupportedGetsBusy2)]
@@ -109,6 +112,19 @@ public sealed class HostEndpointTests
                 Assert.Equal(BusyReason.Busy, b.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 1 peer 10.0.0.3:40000", Generous);
                 Assert.Single(host.Log.Texts(), l => l.Contains(" open ", StringComparison.Ordinal));
+                break;
+            }
+
+            case HelloRule.SameIdOtherAddressGetsBusy:
+            {
+                using var b = host.Client(ClientB, 1);
+                a.Hello(Long);
+                a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+                b.Hello(Long);
+                Assert.Equal(BusyReason.Busy, b.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
+                host.Log.WaitLine(l => l == "busy 1 peer 10.0.0.3:40000", Generous);
+                Assert.Equal(0, b.Count(MessageType.Accept));
+                Assert.Equal(1, a.Count(MessageType.Accept));
                 break;
             }
 
@@ -161,6 +177,7 @@ public sealed class HostEndpointTests
     [InlineData(EndingRule.FiveEndsDropped)]
     [InlineData(EndingRule.NoBye)]
     [InlineData(EndingRule.ClientLost)]
+    [InlineData(EndingRule.SameIdOtherAddressIsIgnored)]
     [InlineData(EndingRule.KeepalivesKeepStreamOpen)]
     [InlineData(EndingRule.StopMidStream)]
     [InlineData(EndingRule.WorkerDeviceLost)]
@@ -217,6 +234,22 @@ public sealed class HostEndpointTests
                 using var b = host.Client(ClientB, 2);
                 b.Hello(Short);
                 b.WaitFor(r => r.Type == MessageType.Accept, Generous);
+                break;
+            }
+
+            case EndingRule.SameIdOtherAddressIsIgnored:
+            {
+                // B carries A's id from another address: its Bye must not close A's session, nor its keepalives
+                // keep it open.
+                using var a = host.Client(ClientA, 1);
+                using var b = host.Client(ClientB, 1, keepalive: true);
+                a.Hello(Long);
+                a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+                long lastSent = a.LastSent;
+                b.Bye();
+                TimedLine close = CloseLine(host);
+                Assert.EndsWith("end client-lost worker stopped", close.Text, StringComparison.Ordinal);
+                Assert.InRange(Seconds(lastSent, close.At), 3.0, 4.0);
                 break;
             }
 
@@ -325,7 +358,7 @@ public sealed class HostEndpointTests
         }
 
         Assert.True(host.WaitEnded(Generous), "Run did not return");
-        Assert.IsType<System.Net.Sockets.SocketException>(host.RunFailure);
+        Assert.IsType<System.Net.Sockets.SocketException>(host.TakeRunFailure());
         Assert.Contains(" end stopped ", CloseLine(host).Text, StringComparison.Ordinal);
         FakeMediaLink link = Assert.Single(fakes);
         Assert.True(link.StopCalled);
@@ -508,7 +541,8 @@ internal sealed class HostHarness : IDisposable
 
     public SimulatedDatagramNetwork Network { get; }
 
-    public Exception? RunFailure => Volatile.Read(ref _runFailure);
+    // Taking the failure marks it as expected; Dispose fails the test on any failure left untaken.
+    public Exception? TakeRunFailure() => Interlocked.Exchange(ref _runFailure, null);
 
     public LogWriter Log { get; } = new();
 
@@ -536,9 +570,11 @@ internal sealed class HostHarness : IDisposable
 
     public void Dispose()
     {
-        Stop(TimeSpan.FromSeconds(10));
+        bool stopped = Stop(TimeSpan.FromSeconds(10));
         _stop.Dispose();
         Log.Dispose();
+        Assert.True(stopped, "Run did not return within 10 s of the stop");
+        Assert.Null(Volatile.Read(ref _runFailure));
     }
 }
 
