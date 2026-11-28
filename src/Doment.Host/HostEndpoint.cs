@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
 using Doment.Worker;
@@ -34,7 +35,7 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
             {
                 if (socket.TryReceive(buffer, from, Tick, out int length))
                 {
-                    Handle(buffer.AsSpan(0, length), from);
+                    Handle(buffer.AsSpan(0, length), from, clock.Now);
                 }
 
                 Poll();
@@ -73,7 +74,7 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
 #pragma warning restore CA1031
     }
 
-    private void Handle(ReadOnlySpan<byte> datagram, SocketAddress from)
+    private void Handle(ReadOnlySpan<byte> datagram, SocketAddress from, long receivedAt)
     {
         Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
         if (rejection != Rejection.None)
@@ -90,6 +91,11 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
 
             case MessageType.Keepalive when _session is { } active && active.IsFrom(message.Session, from):
                 active.LastHeard = clock.Now;
+                break;
+
+            case MessageType.Probe when _session is { } active && active.IsFrom(message.Session, from):
+                active.LastHeard = clock.Now;
+                ProbeReply(message, receivedAt, from);
                 break;
 
             case MessageType.Bye when _session is { } active && active.IsFrom(message.Session, from):
@@ -215,6 +221,14 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
     private void Accept(uint id, StreamParameters parameters, SocketAddress to)
     {
         int n = SkeletonWriter.WriteAccept(_control, id, parameters);
+        socket.Send(_control.AsSpan(0, n), to);
+    }
+
+    private void ProbeReply(in SkeletonMessage probe, long receivedAt, SocketAddress to)
+    {
+        ulong t2 = (ulong)Nanoseconds.FromTicks(receivedAt, clock.Frequency);
+        ulong t3 = (ulong)Nanoseconds.FromTicks(clock.Now, clock.Frequency);
+        int n = SkeletonWriter.WriteProbeReply(_control, probe.Session, probe.ProbeSequence, probe.T1, t2, t3);
         socket.Send(_control.AsSpan(0, n), to);
     }
 

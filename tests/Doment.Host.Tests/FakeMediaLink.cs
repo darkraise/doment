@@ -30,6 +30,10 @@ internal sealed class FakeMediaLink(
 
     public long EncodeFailures { get; set; }
 
+    public static long CaptureTicksOf(uint frame) => 1_000_000 + frame * 10_000L;
+
+    public static long EncodedTicksOf(uint frame) => CaptureTicksOf(frame) + 3_000;
+
     public MediaStartStatus Start(CaptureFormat format, uint frames)
     {
         if (start != MediaStartStatus.Ok)
@@ -47,7 +51,7 @@ internal sealed class FakeMediaLink(
                 if (ring.TryAcquire(out RingSlot slot))
                 {
                     SyntheticPattern.Fill(i, format.Width, format.Height, slot.Bytes);
-                    ring.Publish(slot, i, format.Width * format.Height * 4, true, true, 0, 0);
+                    ring.Publish(slot, i, format.Width * format.Height * 4, true, true, CaptureTicksOf(i), EncodedTicksOf(i));
                 }
             }
 

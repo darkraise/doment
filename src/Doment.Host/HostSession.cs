@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
 using Doment.Worker;
@@ -219,6 +220,16 @@ internal sealed class HostSession : IDisposable
                 _socket.Send(_senderBuffer.AsSpan(0, n), Peer);
             }
 
+            long sentAt = _clock.Now;
+            int timing = SkeletonWriter.WriteTiming(
+                _senderBuffer,
+                Id,
+                lease.FrameNumber,
+                (ulong)Nanoseconds.FromTicks(lease.CaptureTicks, _clock.Frequency),
+                (ulong)Nanoseconds.FromTicks(lease.EncodedTicks, _clock.Frequency),
+                (ulong)Nanoseconds.FromTicks(sentAt, _clock.Frequency)
+            );
+            _socket.Send(_senderBuffer.AsSpan(0, timing), Peer);
             _link.Release(lease);
             sent++;
             Volatile.Write(ref _framesSent, sent);

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
@@ -112,6 +113,63 @@ public sealed class HostEndpointTests
             Assert.Equal(100u, end.EncodeFailures);
             Assert.All(received.Keys, n => Assert.InRange(n, 100u, 199u));
         }
+    }
+
+    [Fact]
+    public void TimingPerFrame()
+    {
+        using var host = new HostHarness(() => new FakeMediaLink(publish: 30));
+        using var client = host.Client(ClientA, 0x0a0b0c0d);
+
+        client.Hello(Short);
+
+        client.WaitFor(r => r.Type == MessageType.End, Generous);
+        List<TimingSeen> timings = client.Timings();
+        Assert.Equal(Enumerable.Range(0, 30).Select(n => (uint)n), timings.Select(t => t.Frame));
+        long frequency = SystemClock.Instance.Frequency;
+        foreach (TimingSeen timing in timings)
+        {
+            Assert.True(timing.AfterLastFragment, $"frame {timing.Frame}'s Timing came before its last fragment");
+            Assert.Equal((ulong)Nanoseconds.FromTicks(FakeMediaLink.CaptureTicksOf(timing.Frame), frequency), timing.CaptureNs);
+            Assert.Equal((ulong)Nanoseconds.FromTicks(FakeMediaLink.EncodedTicksOf(timing.Frame), frequency), timing.EncodedNs);
+            Assert.True(timing.SentNs >= timing.EncodedNs, $"frame {timing.Frame} sent before it was encoded");
+        }
+    }
+
+    [Fact]
+    public void ProbeReplies()
+    {
+        using var host = new HostHarness(HostHarness.Simulated());
+        using var client = host.Client(ClientA, 0x0a0b0c0d);
+        using var other = host.Client(ClientB, 0x0a0b0c0d);
+
+        client.Hello(Long);
+        client.WaitFor(r => r.Type == MessageType.Accept, Generous);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        uint sent = 0;
+        while (watch.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            client.Probe(0x0a0b0c0d, sent, 1_000 + sent);
+            sent++;
+            Thread.Sleep(200);
+        }
+        client.Probe(0x0a0b0c0e, 1_000, 7);
+        other.Probe(0x0a0b0c0d, 1_001, 7);
+        Thread.Sleep(300);
+
+        List<ReplySeen> replies = client.Replies();
+        Assert.Equal(Enumerable.Range(0, (int)sent).Select(n => (uint)n), replies.Select(r => r.Sequence));
+        Assert.All(
+            replies,
+            r =>
+            {
+                Assert.Equal(0x0a0b0c0du, r.Session);
+                Assert.Equal(1_000 + r.Sequence, r.T1);
+                Assert.True(r.T2 <= r.T3, $"probe {r.Sequence}: t2 {r.T2} after t3 {r.T3}");
+            }
+        );
+        Assert.Empty(other.Replies());
+        Assert.DoesNotContain(host.Log.Texts(), l => l.Contains(" close ", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -489,6 +547,10 @@ public sealed class HostEndpointTests
 
 internal readonly record struct TimedLine(string Text, long At);
 
+internal sealed record TimingSeen(uint Frame, ulong CaptureNs, ulong EncodedNs, ulong SentNs, bool AfterLastFragment);
+
+internal sealed record ReplySeen(uint Session, uint Sequence, ulong T1, ulong T2, ulong T3);
+
 internal sealed record Received(
     MessageType Type,
     uint Session,
@@ -662,6 +724,8 @@ internal sealed class ScriptedClient : IDisposable
     private readonly Dictionary<uint, int> _fragments = [];
     private readonly Dictionary<uint, SortedDictionary<ushort, byte[]>> _payloads = [];
     private readonly Dictionary<uint, ushort> _fragmentCounts = [];
+    private readonly List<TimingSeen> _timings = [];
+    private readonly List<ReplySeen> _replies = [];
     private readonly Thread _receiver;
     private volatile bool _disposed;
     private int _maxFragmentLength;
@@ -725,6 +789,28 @@ internal sealed class ScriptedClient : IDisposable
         {
             return new Dictionary<uint, int>(_fragments);
         }
+    }
+
+    public List<TimingSeen> Timings()
+    {
+        lock (_gate)
+        {
+            return [.. _timings];
+        }
+    }
+
+    public List<ReplySeen> Replies()
+    {
+        lock (_gate)
+        {
+            return [.. _replies];
+        }
+    }
+
+    public void Probe(uint session, uint sequence, ulong t1)
+    {
+        var datagram = new byte[SkeletonLimits.MaxDatagram];
+        SendRaw(datagram.AsSpan(0, SkeletonWriter.WriteProbe(datagram, session, sequence, t1)));
     }
 
     // Each frame whose every fragment arrived, its payloads joined in fragment order.
@@ -805,6 +891,23 @@ internal sealed class ScriptedClient : IDisposable
                     payloads[message.FragmentIndex] = message.Payload.ToArray();
                     _fragmentCounts[message.FrameNumber] = message.FragmentCount;
                     _maxFragmentLength = Math.Max(_maxFragmentLength, length);
+                    continue;
+                }
+
+                if (message.Type == MessageType.Timing)
+                {
+                    bool complete =
+                        _fragmentCounts.TryGetValue(message.FrameNumber, out ushort count)
+                        && _payloads[message.FrameNumber].Count == count;
+                    _timings.Add(
+                        new TimingSeen(message.FrameNumber, message.CaptureNs, message.EncodedNs, message.SentNs, complete)
+                    );
+                    continue;
+                }
+
+                if (message.Type == MessageType.ProbeReply)
+                {
+                    _replies.Add(new ReplySeen(message.Session, message.ProbeSequence, message.T1, message.T2, message.T3));
                     continue;
                 }
 
