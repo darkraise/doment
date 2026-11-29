@@ -311,4 +311,29 @@ public sealed class MeasurementHarnessAcceptance
         Assert.Equal(RingTake.End, take);
         Assert.True(leases > 0);
     }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // A13, worker side
+
+    [Fact]
+    public void a13_the_media_workers_thread_allocates_nothing_over_1000_frames_after_100_warm_up_frames()
+    {
+        var screen = new SimulatedScreen(SystemClock.Instance);
+        using var ring = new MediaRing(8, FrameBytes);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock,
+            ring,
+            Format,
+            1400
+        );
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
+
+        Drain(ring, out RingTake final, out _);
+
+        Assert.Equal(RingTake.End, final);
+        Assert.NotNull(worker.SteadyAllocatedBytes);
+        Assert.Equal(0, worker.SteadyAllocatedBytes);
+    }
 }
