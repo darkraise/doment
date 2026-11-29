@@ -485,7 +485,9 @@ public sealed class ClientSessionTests
 internal sealed class SimulatedMedia(
     StreamParameters parameters,
     CodecFaults? decoderFaults = null,
-    CodecFaults? presenterFaults = null
+    CodecFaults? presenterFaults = null,
+    CodecFaults[]? decoderSeries = null,
+    CodecFaults[]? presenterSeries = null
 )
 {
     private int _decoders;
@@ -499,23 +501,33 @@ internal sealed class SimulatedMedia(
 
     public int PresentersCreated => Volatile.Read(ref _presenters);
 
-    public IVideoDecoder Decoder() =>
-        new SimulatedDecoder(
+    public IVideoDecoder Decoder()
+    {
+        int n = Interlocked.Increment(ref _decoders);
+        return new SimulatedDecoder(
             SystemClock.Instance,
             TimeSpan.Zero,
             Family,
-            decoderFaults,
-            recreated: Interlocked.Increment(ref _decoders) > 1
+            Nth(decoderSeries, n) ?? decoderFaults,
+            recreated: n > 1
         );
+    }
 
-    public IFramePresenter Presenter() =>
-        new SimulatedPresenter(
+    public IFramePresenter Presenter()
+    {
+        int n = Interlocked.Increment(ref _presenters);
+        return new SimulatedPresenter(
             SystemClock.Instance,
             Family,
             (uint)(parameters.FramesPerSecond / 2),
-            presenterFaults,
-            recreated: Interlocked.Increment(ref _presenters) > 1
+            Nth(presenterSeries, n) ?? presenterFaults,
+            recreated: n > 1
         );
+    }
+
+    // Instance n (from 1) takes the series' n-th faults, or none past its end.
+    private static CodecFaults? Nth(CodecFaults[]? series, int n) =>
+        series is not null && n <= series.Length ? series[n - 1] : null;
 }
 
 internal sealed record Received(MessageType Type, uint Session, long At, uint Sequence, ulong T1);

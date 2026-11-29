@@ -176,6 +176,32 @@ public sealed class SessionPairTests
         Assert.True(timeline.EndToEnd.Count > 0, "no frame was timed");
     }
 
+    // An Ok decode, or an Ok refresh, resets the three-in-a-row DeviceLost count: three losses with Ok calls between
+    // them recreate the seam each time and the session ends normally.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LossCountResetsAfterOk(bool presenter)
+    {
+        var parameters = new StreamParameters(120, 60, 64, 64);
+        CodecFaults[] series =
+        [
+            new() { LoseDeviceOnceAt = 10 },
+            new() { LoseDeviceOnceAt = 30 },
+            new() { LoseDeviceOnceAt = 50 },
+        ];
+        SimulatedMedia media = presenter
+            ? new SimulatedMedia(parameters, presenterSeries: series)
+            : new SimulatedMedia(parameters, decoderSeries: series);
+
+        ClientResult result = RunPair(parameters, media);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Null(result.Failure);
+        Assert.Equal(4, presenter ? media.PresentersCreated : media.DecodersCreated);
+        AssertAccounted(result.Report.Timeline);
+    }
+
     [Theory]
     [InlineData(MediaFault.DecoderInvalidAt7)]
     [InlineData(MediaFault.DecoderLostOnceAt10)]
