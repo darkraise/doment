@@ -621,11 +621,13 @@ exit 2.
   network test bench's clean and impaired (NAT, delay, jitter, 5 % loss) scenarios.
   `tests/build/walking-skeleton.acceptance.sh` checks the release usage lines and the simulation build from outside
   the checkout.
-- **Test time.** With the Measurement harness's tests (its A20, limits 420 s and 120 s), `bash build/check.sh test`
-  took 561 s and `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 144 s on this host
-  (2026-11-29, a shared host that was not idle): A20 is not met. The walking skeleton's figures were 337 s and 55 s
-  (2026-11-28). `build/check.sh`'s test step stops at 1200 s. The figures, and each test project's own time, are in the
-  `## Measurements` section of `docs/dforge/plans/2026-11-28-measurement-harness.md`.
+- **Test time.** With the Measurement harness's tests (its A20, limits 420 s and, after amendment A12, 240 s),
+  `bash build/check.sh test` took 296 s and 277 s with three test modules at a time, and
+  `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 207 s (2026-11-29, load average 3 to 10 on a
+  shared host): A20 is met. One module at a time had taken 561 s and 772 s. The walking skeleton's figures were 337 s
+  and 55 s (2026-11-28). `build/check.sh`'s test step stops at 1200 s. The runs are in
+  `docs/dforge/test-simplifier/2026-11-29.md` and the plan's `## Measurements` section in
+  `docs/dforge/plans/2026-11-28-measurement-harness.md`.
 
 ## Measurement harness
 

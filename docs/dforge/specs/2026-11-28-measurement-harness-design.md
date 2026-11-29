@@ -31,7 +31,8 @@
 8. **A18's bar.** Asked at the spec review: 99% on time; at most 1% `replaced` from the anchor on; at most 1% of
    captured frames lost elsewhere. Answer: **"Right"**.
 9. **A20's budget.** Asked at the spec review: 420 s for `build/check.sh test`, 120 s for `Doment.EndToEnd.Tests`.
-   Answer: **"Right"**.
+   Answer: **"Right"**. Amended 2026-11-29 (owner, amendment A12 in `docs/dforge/reviews/2026-11-28-measurement-harness.md`):
+   240 s for `Doment.EndToEnd.Tests`.
 
 Finish: merge
 
@@ -549,7 +550,7 @@ A16. [test, high] Run by `tests/build/measurement-harness.acceptance.sh`: `bash 
 A17. [test, high] The walking skeleton's clean bench run, with `--report`, writes a report with `captured` equal to the agent's `frames <n>` plus its ring drops and encode failures, `ringDrops + encodeFailed + lostInNetwork + decodeFailed + replaced` equal to `dropped`, `lostInNetwork` 0 and `decodeFailed` 0; its impaired run's report has `lostInNetwork` above 0, `offsetNs` within `boundNs` of 0, and the same sums.
 A18. [test, confirmed] In the report of `tools/harness/clean.json` (whose client passes `--report-frames`), run by `tests/Doment.EndToEnd.Tests`, `onTime` is at least 99% of `shown`; at most 1% of the frame records numbered at or above the anchor (`fps / 2`) carry `replaced`; and `ringDrops + encodeFailed + lostInNetwork + decodeFailed` is at most 1% of `captured`.
 A19. [test, high] Gates 1 to 4 pass with no new project; `aot` publishes the same three executables with no warning; `Doment.Host`'s compiled assembly references no `IVideoEncoder`, `IFrameCapture`, `InProcessWorkerLink` or `Doment.Simulation` type, checked from its metadata.
-A20. [demo, confirmed] On this host `bash build/check.sh test` finishes in under 420 seconds and `Doment.EndToEnd.Tests`' share in under 120 seconds, both measured and recorded.
+A20. [demo, confirmed] On this host `bash build/check.sh test` finishes in under 420 seconds and `Doment.EndToEnd.Tests`' share in under 240 seconds, both measured and recorded (120 s until amendment A12, 2026-11-29).
 A21. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two `doment-linux` machines, re-run until both have run it, each with `skipped: 0`; the `acceptance` job ends `success`.
 A22. [demo, high] `docs/architecture.md` holds every change section 10 lists.
 A23. [test, neg, high] Over `SimulatedDatagramNetwork` with the simulated decoder's and presenter's fault options: `InvalidData` for frame 7 leaves frame 7 unshown in `decodeFailed` and the client exits 0; a decoder lost once is recreated, that frame counts in `decodeFailed`, and the client exits 0; a decoder lost on every call stops decoding after three, the session still ends with End, the delivery sums hold, and the client exits 6; a presenter lost once is recreated, the frames it held count in `replaced`, and the client exits 0; a presenter lost on every refresh stops presenting after three, the sums hold, and the client exits 6; a recreated decoder, or a recreated presenter, whose `Start` is not `Ok` makes the client exit 6 with the sums intact; a decoder or presenter whose `Start` returns `Unavailable` makes the client exit 6 naming it, with no datagram sent and a report written.

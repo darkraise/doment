@@ -369,3 +369,15 @@ Ruling (2026-11-29, both limits exceeded at 3f24a0e on a shared host that was no
 3. In Step 4, if `bash build/check.sh` fails only because its test step reached the 600 s limit, or only on a `BenchRun` teardown `Links()` assertion while another process changed the host's links, rerun it once and record both runs. Any other failure, or a second failure, stops the task and needs a ruling.
 4. The task's completion line lists "A20 not met (561 s / 144 s against 420 s / 120 s)" under remaining.
 ````
+
+## A12 — Spec A20
+Reason: Owner ruling 2026-11-29 on register row 4. `Doment.EndToEnd.Tests` runs its 89 tests in one serial collection, mostly real-time scenario runs that spec acceptance statements own, and module parallelism in `build/check.sh` does not shorten it: 207 s at load average 3 on 2026-11-29 with its 89 tests (the 144 s figure predates its 26 acceptance tests). `build/check.sh test` meets 420 s by running three test modules at a time (`docs/dforge/test-simplifier/2026-11-29.md`).
+Cost if wrong: The EndToEnd suite keeps costing up to 240 s per run; tightening it later means parallelizing its classes or shortening scenario runs.
+### Old
+````text
+A20. [demo, confirmed] On this host `bash build/check.sh test` finishes in under 420 seconds and `Doment.EndToEnd.Tests`' share in under 120 seconds, both measured and recorded.
+````
+### New
+````text
+A20. [demo, confirmed] On this host `bash build/check.sh test` finishes in under 420 seconds and `Doment.EndToEnd.Tests`' share in under 240 seconds, both measured and recorded.
+````
