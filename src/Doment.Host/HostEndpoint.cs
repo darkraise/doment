@@ -233,7 +233,8 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
     }
 
     // Throws the sender's failure once the session is closed; a failed sender closes the session as stopped, also
-    // when a Bye arrives before Poll has seen the failure.
+    // when a Bye arrives before Poll has seen the failure. The sender's failure is the cause, so it wins over one the
+    // close itself raises.
     private void Close(string end, bool stopping)
     {
         HostSession active = _session!;
@@ -245,6 +246,7 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         {
             active.Close(failure is null ? end : "stopped", stopping, _rejected, log, _control);
         }
+        catch when (active.Failure is not null) { }
         finally
         {
             active.Dispose();

@@ -10,7 +10,8 @@ namespace Doment.Host.Tests;
 internal sealed class FakeMediaLink(
     MediaStartStatus start = MediaStartStatus.Ok,
     uint publish = 5,
-    EndReason end = EndReason.Done
+    EndReason end = EndReason.Done,
+    bool stopThrows = false
 ) : IMediaLink
 {
     private MediaRing? _ring;
@@ -80,14 +81,23 @@ internal sealed class FakeMediaLink(
     public void Stop()
     {
         StopCalled = true;
-        _stopped = true;
-        _producer?.Join();
+        StopProducer();
+        if (stopThrows)
+        {
+            throw new InvalidOperationException("scripted Stop failure");
+        }
     }
 
     public void Dispose()
     {
-        Stop();
+        StopProducer();
         Disposed = true;
         _ring?.Dispose();
+    }
+
+    private void StopProducer()
+    {
+        _stopped = true;
+        _producer?.Join();
     }
 }

@@ -466,6 +466,24 @@ public sealed class HostEndpointTests
     }
 
     [Fact]
+    public void SendFailureOutlivesAFailingClose()
+    {
+        var network = new SimulatedDatagramNetwork();
+        var link = new FakeMediaLink(publish: 30, stopThrows: true);
+        using var host = new HostHarness(
+            () => link,
+            new FailingSocket(network.Open(HostHarness.HostAddress), MessageType.Fragment, 20),
+            network
+        );
+        using var a = host.Client(ClientA, 1, keepalive: true);
+        a.Hello(Short);
+
+        Assert.True(host.WaitEnded(Generous), "Run did not return");
+        Assert.IsType<System.Net.Sockets.SocketException>(host.TakeRunFailure());
+        Assert.True(link.Disposed);
+    }
+
+    [Fact]
     public void RecreatedCountOverInProcessLink()
     {
         using var host = new HostHarness(HostHarness.Simulated(new ScreenFaults(LoseDeviceOnceAt: 10)));
