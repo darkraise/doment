@@ -204,6 +204,7 @@ internal sealed class Nodes : IDisposable
     )
     {
         string directory = Path.Combine(output, "nodes", spec.Name);
+        string logPath = Path.Combine(output, "nodes", spec.Name + ".log");
         List<string> argv =
         [
             "unshare",
@@ -224,11 +225,7 @@ internal sealed class Nodes : IDisposable
         try
         {
             Directory.CreateDirectory(directory);
-            using var log = File.OpenHandle(
-                Path.Combine(output, "nodes", spec.Name + ".log"),
-                FileMode.CreateNew,
-                FileAccess.Write
-            );
+            using var log = File.OpenHandle(logPath, FileMode.CreateNew, FileAccess.Write);
             if (Native.pipe2(fds, Native.OCloexec) != 0)
             {
                 int errno = Marshal.GetLastPInvokeError();
@@ -262,7 +259,7 @@ internal sealed class Nodes : IDisposable
         _started.Add(node);
         node.StartReaper(clock);
 
-        var failure = HoldNamespace(node, ownNamespace);
+        var failure = HoldNamespace(node, ownNamespace, logPath);
         if (failure is not null)
         {
             return failure;
@@ -338,7 +335,7 @@ internal sealed class Nodes : IDisposable
         return null;
     }
 
-    private static SetupFailure? HoldNamespace(Node node, string ownNamespace)
+    private static SetupFailure? HoldNamespace(Node node, string ownNamespace, string logPath)
     {
         string path = $"/proc/{node.Pid.ToString(CultureInfo.InvariantCulture)}/ns/net";
         var waited = Stopwatch.StartNew();
@@ -346,11 +343,13 @@ internal sealed class Nodes : IDisposable
         {
             if (node.IsReaped)
             {
+                // The node's command waits on stdin until setup ends, so the log holds only unshare's own errors.
+                string stderr = ReadLog(logPath);
                 return new SetupFailure(
                     node.Spec.Name,
                     "namespace",
                     "unshare --net",
-                    "the node's process exited before it entered a network namespace of its own"
+                    stderr.Length > 0 ? stderr : "the node's process exited before it entered a network namespace of its own"
                 );
             }
             string? target = null;
@@ -386,6 +385,18 @@ internal sealed class Nodes : IDisposable
         node.NamespacePath =
             $"/proc/{Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}/fd/{node.Namespace.DangerousGetHandle().ToString(CultureInfo.InvariantCulture)}";
         return null;
+    }
+
+    private static string ReadLog(string path)
+    {
+        try
+        {
+            return File.ReadAllText(path).Trim();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
     }
 
     private static List<string> In(string ns) => ["nsenter", "--net=" + ns, "--"];
