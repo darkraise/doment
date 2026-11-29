@@ -23,6 +23,9 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
     [GeneratedRegex(@" frames (\d+) ringDrops")]
     private static partial Regex FramesField();
 
+    [GeneratedRegex(@" ringDrops (\d+) encodeFailed (\d+) ")]
+    private static partial Regex WorkerDropsField();
+
     [GeneratedRegex(@"^listening (\S+):(\d+)$")]
     private static partial Regex ListeningLine();
 
@@ -34,7 +37,7 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
             "sh",
             "-c",
             "i=0; until grep -q '^listening ' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; "
-                + $"sleep 0.05; done; exec doment connect {agentAddress}:9300 --frames {frames}",
+                + $"sleep 0.05; done; exec doment connect {agentAddress}:9300 --frames {frames} --report report.json",
         ];
 
     private BenchRun RunClean()
@@ -56,6 +59,28 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
         string line = Assert.Single(log.Split('\n'), l => l.StartsWith('{'));
         using JsonDocument document = JsonDocument.Parse(line);
         return document.RootElement.Clone();
+    }
+
+    private static JsonElement ReportOf(BenchRun run)
+    {
+        string path = Path.Combine(run.Out, "nodes", "client", "report.json");
+        Assert.True(File.Exists(path), $"no report at {path}");
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.Clone();
+    }
+
+    // A17: captured is what the agent sent plus what its worker dropped, and the drop classes sum to dropped.
+    private static void AssertDeliverySums(JsonElement delivery, string closeLine)
+    {
+        Match drops = WorkerDropsField().Match(closeLine);
+        Assert.True(drops.Success, closeLine);
+        long ringDrops = long.Parse(drops.Groups[1].Value, CultureInfo.InvariantCulture);
+        long encodeFailed = long.Parse(drops.Groups[2].Value, CultureInfo.InvariantCulture);
+        Assert.Equal(FramesOf(closeLine) + ringDrops + encodeFailed, delivery.GetProperty("captured").GetInt64());
+        long sum = new[] { "ringDrops", "encodeFailed", "lostInNetwork", "decodeFailed", "replaced" }.Sum(c =>
+            delivery.GetProperty(c).GetInt64()
+        );
+        Assert.Equal(delivery.GetProperty("dropped").GetInt64(), sum);
     }
 
     private static long FramesOf(string closeLine)
@@ -96,6 +121,11 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
             Assert.Equal(0, counters.GetProperty("rcvbufErrors").GetInt64());
             Assert.Equal(0, counters.GetProperty("tunTxDropped").GetInt64());
         }
+
+        JsonElement delivery = ReportOf(run).GetProperty("delivery");
+        AssertDeliverySums(delivery, close);
+        Assert.Equal(0, delivery.GetProperty("lostInNetwork").GetInt64());
+        Assert.Equal(0, delivery.GetProperty("decodeFailed").GetInt64());
     }
 
     [Fact]
@@ -169,6 +199,15 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
         string[] sessionLines = [.. agent.Where(l => l.StartsWith("session ", StringComparison.Ordinal))];
         Assert.NotEmpty(sessionLines);
         Assert.All(sessionLines, l => Assert.Contains(" peer 203.0.113.1:", l, StringComparison.Ordinal));
+
+        JsonElement report = ReportOf(run);
+        JsonElement delivery = report.GetProperty("delivery");
+        AssertDeliverySums(delivery, close);
+        Assert.True(delivery.GetProperty("lostInNetwork").GetInt64() > 0, $"lostInNetwork in {delivery}");
+        JsonElement clock = report.GetProperty("clock");
+        long offset = clock.GetProperty("offsetNs").GetInt64();
+        long bound = clock.GetProperty("boundNs").GetInt64();
+        Assert.True(Math.Abs(offset) <= bound, $"offsetNs {offset}, boundNs {bound}");
     }
 
     // ---------------------------------------------------------------------------------------------------------

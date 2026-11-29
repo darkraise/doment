@@ -1,0 +1,33 @@
+{
+  "seed": 1,
+  "networks": [
+    {
+      "name": "lan",
+      "subnet": "10.0.0.0/24"
+    }
+  ],
+  "nodes": [
+    {
+      "name": "agent",
+      "network": "lan",
+      "address": "10.0.0.1",
+      "command": [
+        "doment-agent",
+        "listen",
+        "--port",
+        "9300"
+      ]
+    },
+    {
+      "name": "client",
+      "network": "lan",
+      "address": "10.0.0.2",
+      "command": [
+        "sh",
+        "-c",
+        "i=0; until grep -q '^listening ' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; sleep 0.05; done; exec doment connect 10.0.0.1:9300 --duration 10 --fps 60 --size 64x64 --refresh 60 --report report.json --report-frames"
+      ],
+      "wait": true
+    }
+  ]
+}
