@@ -47,12 +47,18 @@ public sealed class ClientSession(
     private long _probesAnswered;
     private long _minRoundTripNs = long.MaxValue;
     private long _steadyAllocatedBytes = -1;
+    private long _mainSteadyAllocatedBytes = -1;
+    private long _framesCompleted;
     private uint _publishedProbe;
     private uint _highestReply;
     private ulong _seenReplies;
 
     // Read after Run returns.
     public FrameTimeline Timeline => _media.Timeline;
+
+    public long? MainSteadyAllocatedBytes => Volatile.Read(ref _mainSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
+
+    public long? PresentSteadyAllocatedBytes => _media.PresentSteadyAllocatedBytes;
 
     public long? ReceiveSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
@@ -90,6 +96,7 @@ public sealed class ClientSession(
         _media.StartPresenting();
 
         bool noAnswer = false;
+        long allocatedAtSteadyFrom = -1;
         while (true)
         {
             long now = clock.Now;
@@ -147,6 +154,21 @@ public sealed class ClientSession(
                 if (endedAt < 0 && now - Volatile.Read(ref _lastHeard) >= stall)
                 {
                     break;
+                }
+            }
+
+            // This thread sends a Probe every 200 ms, too few units of its own, so it reads its counter at its first
+            // iteration after the session's 100th and 1,100th complete frame.
+            if (Volatile.Read(ref _mainSteadyAllocatedBytes) < 0)
+            {
+                long completed = Volatile.Read(ref _framesCompleted);
+                if (allocatedAtSteadyFrom < 0 && completed >= SteadyFrom)
+                {
+                    allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+                }
+                else if (allocatedAtSteadyFrom >= 0 && completed >= SteadyTo)
+                {
+                    Volatile.Write(ref _mainSteadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom);
                 }
             }
 
@@ -304,6 +326,7 @@ public sealed class ClientSession(
                             receivedNs,
                             _estimator.TryEstimate(receivedNs, out OffsetEstimate estimate) ? estimate : null
                         );
+                        Volatile.Write(ref _framesCompleted, complete);
                     }
 
                     if (!steadyFromTaken && complete >= SteadyFrom)
@@ -434,6 +457,9 @@ public sealed class ClientSession(
         private string? _failure;
         private bool _presenting;
         private bool _submitted;
+        private long _refreshes;
+        private long _allocatedAtSteadyFrom;
+        private long _presentSteadyAllocatedBytes = -1;
         private long _lastSubmit;
         private volatile bool _draining;
         private Thread? _thread;
@@ -578,6 +604,7 @@ public sealed class ClientSession(
                         refreshed = true;
                         lastRefresh = refresh.Ticks;
                         _presenterLosses = 0;
+                        MeasureSteady();
                         break;
 
                     case PresentStatus.Timeout when !_draining:
@@ -590,6 +617,22 @@ public sealed class ClientSession(
                         // Stopped, lost for good, or no refresh within a slice while draining: nothing more will show.
                         return;
                 }
+            }
+        }
+
+        public long? PresentSteadyAllocatedBytes =>
+            Volatile.Read(ref _presentSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
+
+        private void MeasureSteady()
+        {
+            long refreshes = ++_refreshes;
+            if (refreshes == SteadyFrom)
+            {
+                _allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+            }
+            else if (refreshes == SteadyTo)
+            {
+                Volatile.Write(ref _presentSteadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - _allocatedAtSteadyFrom);
             }
         }
 

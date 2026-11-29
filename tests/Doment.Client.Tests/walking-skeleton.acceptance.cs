@@ -639,6 +639,14 @@ public sealed class WalkingSkeletonAcceptance
         Assert.Equal(0, endpoint.SenderSteadyAllocatedBytes);
         Assert.NotNull(session.ReceiveSteadyAllocatedBytes);
         Assert.Equal(0, session.ReceiveSteadyAllocatedBytes);
+        // This spec's A13 over the same span: the host's receive thread answering Probes, the client's main thread
+        // sending them, and the present thread over refreshes 100 to 1,100.
+        Assert.NotNull(endpoint.ReceiveSteadyAllocatedBytes);
+        Assert.Equal(0, endpoint.ReceiveSteadyAllocatedBytes);
+        Assert.NotNull(session.MainSteadyAllocatedBytes);
+        Assert.Equal(0, session.MainSteadyAllocatedBytes);
+        Assert.NotNull(session.PresentSteadyAllocatedBytes);
+        Assert.Equal(0, session.PresentSteadyAllocatedBytes);
     }
 
     // ---------------------------------------------------------------------------------------------------------

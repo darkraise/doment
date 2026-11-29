@@ -13,6 +13,8 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
 {
     // How often the receive loop wakes with no datagram, to apply the session's timed rules.
     private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(20);
+    private const int SteadyFrom = 100;
+    private const int SteadyTo = 1100;
 
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly byte[] _control = new byte[SkeletonLimits.MaxDatagram];
@@ -20,8 +22,14 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
     private HostSession? _lastSession;
     private uint _lastClosedId;
     private SocketAddress? _lastClosedPeer;
+    private HostSession? _measured;
+    private long _allocatedAtSteadyFrom = -1;
+    private long _receiveSteadyAllocatedBytes = -1;
 
     public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _lastSession)?.SenderSteadyAllocatedBytes;
+
+    public long? ReceiveSteadyAllocatedBytes =>
+        Volatile.Read(ref _receiveSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
     // Runs the receive loop on the calling thread; returns once the stop's End is sent and the socket is closed.
     public void Run(CancellationToken stop)
@@ -39,6 +47,7 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
                 }
 
                 Poll();
+                MeasureSteady();
             }
 
             if (_session is not null)
@@ -54,6 +63,32 @@ public sealed class HostEndpoint(IDatagramSocket socket, Func<IMediaLink> links,
         finally
         {
             socket.Dispose();
+        }
+    }
+
+    // This thread handles a Probe every 200 ms, too few datagrams to count its own, so it reads its counter at its
+    // first iteration after the session's 100th and 1,100th frame sent.
+    private void MeasureSteady()
+    {
+        if (_session is not { } active || Volatile.Read(ref _receiveSteadyAllocatedBytes) >= 0)
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(active, _measured))
+        {
+            _measured = active;
+            _allocatedAtSteadyFrom = -1;
+        }
+
+        int sent = active.FramesSent;
+        if (_allocatedAtSteadyFrom < 0 && sent >= SteadyFrom)
+        {
+            _allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+        }
+        else if (_allocatedAtSteadyFrom >= 0 && sent >= SteadyTo)
+        {
+            Volatile.Write(ref _receiveSteadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - _allocatedAtSteadyFrom);
         }
     }
 

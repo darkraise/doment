@@ -69,6 +69,9 @@ internal sealed class HostSession : IDisposable
     // thread to close the session and rethrow.
     public ExceptionDispatchInfo? Failure => Volatile.Read(ref _failure);
 
+    // Published by the sender thread after each frame's last fragment.
+    public int FramesSent => Volatile.Read(ref _framesSent);
+
     public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
     // The link has started; the caller has sent the Accept, so the client sees it before any fragment.
