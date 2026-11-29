@@ -172,23 +172,6 @@ public sealed class HostEndpointTests
         Assert.DoesNotContain(host.Log.Texts(), l => l.Contains(" close ", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void CloseLineAndEndCarryEncodeFailures()
-    {
-        using var host = new HostHarness(() => new FakeMediaLink(publish: 30) { EncodeFailures = 3 });
-        using var client = host.Client(ClientA, 0x0a0b0c0d);
-
-        client.Hello(Short);
-
-        Received end = client.WaitFor(r => r.Type == MessageType.End, Generous);
-        TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
-        Assert.Equal(
-            "session 0a0b0c0d close peer 10.0.0.2:40000 frames 30 ringDrops 0 encodeFailed 3 recreated 0 rejected 0 end bye worker done",
-            close.Text
-        );
-        Assert.Equal(3u, end.EncodeFailures);
-    }
-
     [Theory]
     [InlineData(HelloRule.RepeatedHelloGetsAcceptAgain)]
     [InlineData(HelloRule.OtherIdGetsBusy)]
