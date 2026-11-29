@@ -546,11 +546,15 @@ t_A17() {
   run "$REPO_ROOT" 1500 bash build/check.sh test
   rc_is 0
   has '^check: test ok$'
-  local summary re=$'^    total: ([0-9]+)\n    failed: 0\n    succeeded: ([0-9]+)\n    skipped: 0$'
+  # Under DOMENT_BENCH_SKIP_UNAVAILABLE=1 (build/ci.sh) the bench's tests may skip on a runner without its
+  # prerequisites (amendment A14 of the network test bench); anywhere else nothing may skip.
+  local summary re=$'^    total: ([0-9]+)\n    failed: 0\n    succeeded: ([0-9]+)\n    skipped: ([0-9]+)$'
   summary=$(grep -A4 -x 'check: test ok' <<<"$OUT" | tail -n +2)
   if [[ $summary =~ $re ]]; then
-    [[ ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] ||
-      note "succeeded ${BASH_REMATCH[2]} is not total ${BASH_REMATCH[1]}"
+    local total=${BASH_REMATCH[1]} succeeded=${BASH_REMATCH[2]} skipped=${BASH_REMATCH[3]}
+    [[ $skipped == 0 || ${DOMENT_BENCH_SKIP_UNAVAILABLE:-} == 1 ]] || note "$skipped tests skipped"
+    [[ $((succeeded + skipped)) == "$total" ]] ||
+      note "succeeded $succeeded plus skipped $skipped is not total $total"
   else
     note "the four test summary lines do not follow 'check: test ok': $summary"
   fi

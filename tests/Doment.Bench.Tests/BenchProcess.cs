@@ -9,6 +9,17 @@ internal static class BenchProcess
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
+    // Set by build/ci.sh only: a runner that refuses the bench's namespaces skips the bench's tests instead of
+    // failing them; anywhere else a missing prerequisite still fails loudly (amendment A14).
+    public const string SkipUnavailableVariable = "DOMENT_BENCH_SKIP_UNAVAILABLE";
+
+    private const string ProbeScenario = """
+        {"networks":[{"name":"lan","subnet":"10.0.0.0/24"}],
+         "nodes":[{"name":"a","network":"lan","address":"10.0.0.2","command":["true"],"wait":true}]}
+        """;
+
+    private static readonly Lazy<string?> Missing = new(ProbePrerequisites);
+
     public static string BenchDll { get; } = Path.Combine(AppContext.BaseDirectory, "doment-bench.dll");
 
     public static BenchResult Run(
@@ -32,6 +43,39 @@ internal static class BenchProcess
         TimeSpan? timeout = null,
         bool ignoreInterrupts = false,
         bool ignoreChildSignal = false
+    )
+    {
+        if (Environment.GetEnvironmentVariable(SkipUnavailableVariable) == "1" && Missing.Value is { } missing)
+        {
+            Assert.Skip("the network test bench's prerequisites are missing on this host: " + missing);
+        }
+        return Launch(arguments, environment, timeout, ignoreInterrupts, ignoreChildSignal);
+    }
+
+    // Exit 4 is the bench's missing-prerequisite exit; the message is its standard error.
+    private static string? ProbePrerequisites()
+    {
+        string dir = Directory.CreateTempSubdirectory("bench-probe-").FullName;
+        try
+        {
+            string scenario = Path.Combine(dir, "scenario.json");
+            File.WriteAllText(scenario, ProbeScenario);
+            using var bench = Launch(["run", scenario, "--out", Path.Combine(dir, "out")], null, null, false, false);
+            BenchResult result = bench.Wait();
+            return result.ExitCode == 4 ? result.StandardError.Trim() : null;
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static RunningBench Launch(
+        IEnumerable<string> arguments,
+        IReadOnlyDictionary<string, string?>? environment,
+        TimeSpan? timeout,
+        bool ignoreInterrupts,
+        bool ignoreChildSignal
     )
     {
         List<string> line = [DotnetHost(), BenchDll, .. arguments];

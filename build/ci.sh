@@ -104,9 +104,21 @@ verify() {
   echo "ci: verify ok"
 }
 
+# The CI runners refuse unprivileged user namespaces (AppArmor), so the tests that start the network test bench
+# skip there instead of failing; local runs leave this unset and keep failing on a missing prerequisite.
+export DOMENT_BENCH_SKIP_UNAVAILABLE=1
+
 check() {
-  local rc=0 pin=0
-  bash "$ROOT/build/check.sh" || rc=1
+  local rc=0 pin=0 line skipped=0
+  # Bash builtins only: the stand-in trees of tests/build/ci-pushed-branches.acceptance.sh have no tee or sed.
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [[ $line =~ ^\ {4}skipped:\ ([0-9]+)$ ]] && skipped=${BASH_REMATCH[1]}
+  done < <(bash "$ROOT/build/check.sh" 2>&1)
+  wait "$!" || rc=1
+  if [[ $skipped != 0 ]]; then
+    echo "::warning::$skipped tests were skipped: the network test bench's prerequisites are missing on this runner"
+  fi
   [[ ${DOMENT_CI_PIN_ON_MASTER:-} == 1 ]] && pin=1
   echo "ci: gate DOMENT_GATE_PIN_ON_MASTER=$pin"
   DOMENT_GATE_NO_FETCH=1 DOMENT_GATE_PIN_ON_MASTER=$pin bash "$ROOT/build/gate.sh" || rc=1
