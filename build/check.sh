@@ -217,8 +217,9 @@ test_cause() {
 }
 
 step_test() {
-  # One test module at a time, so the timing-bound bench tests do not share the host with another module.
-  call 1200 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" --max-parallel-test-modules 1
+  # The modules mostly wait on wall-clock time, so three at a time costs each little; with all eight at once the
+  # host load pushed a timing-bound test past its bound (2026-11-29).
+  call 1200 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" --max-parallel-test-modules 3
   if [[ $RC -ne 0 ]]; then
     test_cause
     [[ $TIMED_OUT -eq 0 && -s $CAUSE ]] || call_cause

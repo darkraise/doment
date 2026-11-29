@@ -487,10 +487,11 @@ It checks the tree that holds it, found without git, with `-c Release -p:Framewo
 -p:DomentFormatCheck=true -p:DomentAuditStrict=true` on every call. `build` builds `doment.slnx`; `portable` builds
 each portable project for linux-x64 and win-x64 (win-x64 with `PublishAot=false`); `aot` publishes each `PublishAot`
 project to `artifacts/publish/<name>/linux-x64/`, fails on any warning line, and runs the binary with `--version`;
-`test` runs `dotnet test --solution doment.slnx --max-parallel-test-modules 1`, one test module at a time so the
-bench's timing tests do not share the host with another module (kept after a 2026-11-27 run with the flag passed with
-the same totals as one without), and after `check: test ok` prints the summary's `total`, `failed`, `succeeded` and
-`skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output` when the four
+`test` runs `dotnet test --solution doment.slnx --max-parallel-test-modules 3`, three test modules at a time. The
+modules mostly wait on wall-clock time: on 2026-11-29 one at a time took 772 s and three at a time 296 s with the
+same results, while all eight at once failed a timing-bound test under the load they raised
+(`docs/dforge/test-simplifier/2026-11-29.md`). After `check: test ok` the step prints the summary's `total`,
+`failed`, `succeeded` and `skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output` when the four
 are not there. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH,
 runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish and for the test step, or
 `DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It
