@@ -76,7 +76,8 @@ line_is() { grep -Fxq -- "$1" <<<"$OUT" || note "no output line is '$1'; output:
 
 CI_STUBS=(build/check.sh build/gate.sh tests/build/repository-build.acceptance.sh
   tests/build/repository-build-nativeaot.acceptance.sh tests/build/ci-pushed-branches.acceptance.sh
-  tests/build/gates-declared.acceptance.sh tests/build/walking-skeleton.acceptance.sh)
+  tests/build/gates-declared.acceptance.sh tests/build/walking-skeleton.acceptance.sh
+  tests/build/measurement-harness.acceptance.sh)
 CI_TOOLS=(clang jq file ps pgrep flock ip unshare nsenter setpriv)
 
 # ci_setup <name>: a stand-in tree $TREE holding a copy of build/ci.sh and stubs of the scripts it runs, a clean
@@ -122,19 +123,20 @@ t_A4() {
     tests/build/repository-build-nativeaot.acceptance.sh 'tests/build/repository-build-nativeaot.acceptance.sh exit=0' \
     tests/build/ci-pushed-branches.acceptance.sh 'tests/build/ci-pushed-branches.acceptance.sh exit=0' \
     tests/build/gates-declared.acceptance.sh 'tests/build/gates-declared.acceptance.sh exit=0' \
-    tests/build/walking-skeleton.acceptance.sh 'tests/build/walking-skeleton.acceptance.sh exit=0')
+    tests/build/walking-skeleton.acceptance.sh 'tests/build/walking-skeleton.acceptance.sh exit=0' \
+    tests/build/measurement-harness.acceptance.sh 'tests/build/measurement-harness.acceptance.sh exit=0')
   case_ "first suite fails"
   stub_rc repository-build.acceptance.sh 1
   ci acceptance
   rc_is 1
-  count_is '^stub tests/build/' 5
+  count_is '^stub tests/build/' 6
   eq "$(grep '^ci: suite ' <<<"$OUT")" "$want" "suite lines in order"
   case_ "every suite passes"
   stub_rc repository-build.acceptance.sh 0
   ci acceptance
   rc_is 0
-  count_is '^stub tests/build/' 5
-  count_is ' exit=0$' 5
+  count_is '^stub tests/build/' 6
+  count_is ' exit=0$' 6
 }
 
 t_A6() {
