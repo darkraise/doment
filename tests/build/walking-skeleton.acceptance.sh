@@ -20,8 +20,8 @@ trap 'exit 143' TERM INT
 DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")")
 export DOTNET_ROOT
 
-AGENT_USAGE='usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>]'
-CLI_USAGE='usage: doment [--version | --help] | connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]'
+AGENT_USAGE='usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>]'
+CLI_USAGE='usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]]'
 
 OUT=
 ERR=

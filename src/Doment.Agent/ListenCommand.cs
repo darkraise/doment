@@ -14,12 +14,13 @@ namespace Doment.Agent;
 
 internal static class ListenCommand
 {
-    public const string Usage = "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>]\n";
+    public const string Usage =
+        "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>]\n";
 
     // arguments: everything after "listen".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stderr)
     {
-        if (!TryParse(arguments, out IPEndPoint? bind))
+        if (!TryParse(arguments, out IPEndPoint? bind, out int encodeMs))
         {
             stderr.Write(Usage);
             return 2;
@@ -42,7 +43,8 @@ internal static class ListenCommand
         using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Cancel);
         using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Cancel);
         stderr.Write(string.Create(CultureInfo.InvariantCulture, $"listening {bound.Address}:{bound.Port}\n"));
-        new HostEndpoint(socket, NewLink, SystemClock.Instance, stderr).Run(stop.Token);
+        TimeSpan encode = TimeSpan.FromMilliseconds(encodeMs);
+        new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr).Run(stop.Token);
         return 0;
 
         void Cancel(PosixSignalContext context)
@@ -52,20 +54,22 @@ internal static class ListenCommand
         }
     }
 
-    private static InProcessWorkerLink NewLink()
+    private static InProcessWorkerLink NewLink(TimeSpan encode)
     {
         var screen = new SimulatedScreen(SystemClock.Instance);
         return new InProcessWorkerLink(
             () => new SimulatedCapture(screen),
-            () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+            () => new SimulatedEncoder(screen.Clock, encode),
             screen.Clock
         );
     }
 
-    private static bool TryParse(ReadOnlySpan<string> arguments, [NotNullWhen(true)] out IPEndPoint? bind)
+    private static bool TryParse(ReadOnlySpan<string> arguments, [NotNullWhen(true)] out IPEndPoint? bind, out int encodeMs)
     {
         bind = null;
+        encodeMs = 0;
         int? port = null;
+        int? encode = null;
         IPAddress? address = null;
         for (int i = 0; i < arguments.Length; i += 2)
         {
@@ -84,6 +88,13 @@ internal static class ListenCommand
                     address = value;
                     break;
 
+                case "--encode-ms"
+                    when encode is null
+                        && int.TryParse(arguments[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int ms)
+                        && ms <= 100:
+                    encode = ms;
+                    break;
+
                 default:
                     return false;
             }
@@ -95,6 +106,7 @@ internal static class ListenCommand
         }
 
         bind = new IPEndPoint(address ?? IPAddress.Any, port.Value);
+        encodeMs = encode ?? 0;
         return true;
     }
 

@@ -13,8 +13,9 @@ namespace Doment.EndToEnd.Tests;
 public sealed partial class ClientProcessTests(SimulationBuild build)
 {
     private const string Usage =
-        "usage: doment [--version | --help] | connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]\n";
+        "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]]\n";
     private const string SinkAddress = "{sink}";
+    private const string MissingDirectory = "{missing}";
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
@@ -143,6 +144,152 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         StopAgent(agent);
     }
 
+    [Theory]
+    [InlineData("--frames", "30", "--duration", "5")]
+    [InlineData("--frames", "30", "--refresh", "9")]
+    [InlineData("--frames", "30", "--refresh", "361")]
+    [InlineData("--frames", "30", "--deadline-ms", "0")]
+    [InlineData("--frames", "30", "--deadline-ms", "1001")]
+    [InlineData("--frames", "30", "--decode-ms", "9")]
+    [InlineData("--frames", "30", "--report-frames")]
+    [InlineData("--duration", "1000", "--fps", "120")]
+    [InlineData("--frames", "30", "--report", MissingDirectory)]
+    public void OptionBounds(params string[] options)
+    {
+        using UdpDatagramSocket sink = OpenSink(out string address);
+        string missing = Path.Combine(Path.GetTempPath(), "doment-missing-" + Guid.NewGuid().ToString("N"), "r.json");
+
+        ProcessResult result = SimulationBuild.Run(
+            "doment",
+            ["connect", address, .. options.Select(o => o == MissingDirectory ? missing : o)],
+            Generous
+        );
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(string.Empty, result.Output);
+        if (options.Contains(MissingDirectory))
+        {
+            Assert.StartsWith("report " + missing + ".tmp: ", result.Error, StringComparison.Ordinal);
+            Assert.EndsWith(Usage, result.Error, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(Usage, result.Error);
+        }
+
+        Assert.Equal(0, Drain(sink, null));
+    }
+
+    [Fact]
+    public void DurationAndDefaults()
+    {
+        using (UdpDatagramSocket sink = OpenSink(out string sinkAddress))
+        using (RunningProcess client = RunningProcess.Start("doment", ["connect", sinkAddress, "--duration", "5", "--fps", "60"]))
+        {
+            var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
+            var from = new SocketAddress(AddressFamily.InterNetwork);
+            Assert.True(sink.TryReceive(buffer, from, Wait, out int length), "no Hello");
+            Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage hello));
+            Assert.Equal(MessageType.Hello, hello.Type);
+            Assert.Equal(300u, hello.Parameters.Frames);
+            client.Signal("KILL");
+            client.WaitForExit(Wait);
+        }
+
+        using RunningProcess agent = StartAgent(out string address);
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "r.json");
+        ProcessResult result = SimulationBuild.Run(
+            "doment",
+            ["connect", address, "--frames", "20", "--fps", "10", "--report", path],
+            Generous
+        );
+
+        Assert.True(result.ExitCode == 0, $"exited {result.ExitCode}: {result.Error}");
+        using (JsonDocument report = JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            Assert.Equal(10, report.RootElement.GetProperty("refreshHz").GetInt32());
+            Assert.Equal(10, report.RootElement.GetProperty("fps").GetInt32());
+        }
+
+        StopAgent(agent);
+    }
+
+    [Fact]
+    public void ReportFile()
+    {
+        using RunningProcess agent = StartAgent(out string address);
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "r.json");
+
+        ProcessResult result = SimulationBuild.Run("doment", ["connect", address, "--frames", "60", "--report", path], Generous);
+
+        Assert.True(result.ExitCode == 0, $"exited {result.ExitCode}: {result.Error}");
+        Assert.Equal(13, JsonLine(result.Output).EnumerateObject().Count());
+        Assert.False(File.Exists(path + ".tmp"), "the temporary file is left");
+        using (JsonDocument report = JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            Assert.Equal("doment-harness-report/1", report.RootElement.GetProperty("schema").GetString());
+            Assert.Equal(0, report.RootElement.GetProperty("exitCode").GetInt32());
+        }
+
+        // The client inherits this process's working directory.
+        string[] before = Directory.GetFileSystemEntries(Environment.CurrentDirectory);
+        ProcessResult plain = SimulationBuild.Run("doment", ["connect", address, "--frames", "30"], Generous);
+        Assert.True(plain.ExitCode == 0, $"exited {plain.ExitCode}: {plain.Error}");
+        Assert.Equal(before.Order(), Directory.GetFileSystemEntries(Environment.CurrentDirectory).Order());
+
+        string killed = Path.Combine(directory.Path, "killed.json");
+        int opens = Count(agent, " open peer ");
+        using (
+            RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--frames", "600", "--report", killed])
+        )
+        {
+            WaitForCount(agent, " open peer ", opens + 1);
+            Thread.Sleep(500);
+            client.Signal("KILL");
+            client.WaitForExit(Wait);
+        }
+
+        Assert.False(File.Exists(killed), "a killed client wrote its report");
+        WaitForCount(agent, " end client-lost ", 1);
+
+        string interrupted = Path.Combine(directory.Path, "interrupted.json");
+        opens = Count(agent, " open peer ");
+        using (
+            RunningProcess client = RunningProcess.Start(
+                "doment",
+                ["connect", address, "--frames", "600", "--report", interrupted]
+            )
+        )
+        {
+            WaitForCount(agent, " open peer ", opens + 1);
+            Thread.Sleep(500);
+            client.Signal("INT");
+            Assert.Equal(3, client.WaitForExit(Wait));
+        }
+
+        using (JsonDocument report = JsonDocument.Parse(File.ReadAllText(interrupted)))
+        {
+            Assert.Equal(3, report.RootElement.GetProperty("exitCode").GetInt32());
+        }
+
+        StopAgent(agent);
+    }
+
+    private static int Count(RunningProcess agent, string text) =>
+        agent.ErrorLines().Count(l => l.Contains(text, StringComparison.Ordinal));
+
+    private static void WaitForCount(RunningProcess agent, string text, int count)
+    {
+        var watch = Stopwatch.StartNew();
+        while (Count(agent, text) < count)
+        {
+            Assert.True(watch.Elapsed < Wait, $"fewer than {count} lines with '{text}'");
+            Thread.Sleep(10);
+        }
+    }
+
     [GeneratedRegex(@"^listening 127\.0\.0\.1:(\d+)$")]
     private static partial Regex ListeningLine();
 
@@ -199,6 +346,13 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         }
 
         return count;
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("doment-report-").FullName;
+
+        public void Dispose() => Directory.Delete(Path, recursive: true);
     }
 
     private RunningProcess StartAgent(out string address)

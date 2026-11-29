@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using Doment.Client;
 using Doment.Core;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
@@ -13,17 +14,59 @@ namespace Doment.Cli;
 internal static class ConnectCommand
 {
     public const string Usage =
-        "usage: doment [--version | --help] | connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]\n";
+        "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]]\n";
 
     // arguments: everything after "connect".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stdout, TextWriter stderr)
     {
-        if (!TryParse(arguments, out IPEndPoint? host, out StreamParameters parameters, out TimeSpan timeout))
+        if (!TryParse(arguments, out Options? options))
         {
             stderr.Write(Usage);
             return 2;
         }
 
+        // Created before the first Hello, so that a path that cannot be written is a usage error.
+        FileStream? report = null;
+        string? temporary = options.Report is { } path ? path + ".tmp" : null;
+        if (temporary is not null)
+        {
+            try
+            {
+                report = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                stderr.Write(string.Create(CultureInfo.InvariantCulture, $"report {temporary}: {e.Message}\n"));
+                stderr.Write(Usage);
+                return 2;
+            }
+        }
+
+        using (report)
+        {
+            ClientResult result = Connect(options);
+            stdout.Write(result.ToJson() + "\n");
+            if (result.Busy is { } reason)
+            {
+                stderr.Write(string.Create(CultureInfo.InvariantCulture, $"busy {(int)reason}\n"));
+            }
+
+            if (result.Failure is { } failure)
+            {
+                stderr.Write(failure + "\n");
+            }
+
+            if (report is not null && temporary is not null && options.Report is { } destination)
+            {
+                WriteReport(report, temporary, destination, result.Report, options.ReportFrames, stderr);
+            }
+
+            return result.ExitCode;
+        }
+    }
+
+    private static ClientResult Connect(Options options)
+    {
         using UdpDatagramSocket socket = UdpDatagramSocket.Open(null);
         using var interrupt = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, e) =>
@@ -34,27 +77,22 @@ internal static class ConnectCommand
         Console.CancelKeyPress += cancel;
         try
         {
+            StreamParameters parameters = options.Parameters;
             var family = new SimulatedVideoFamily();
             uint anchor = (uint)(parameters.FramesPerSecond / 2);
+            TimeSpan decode = TimeSpan.FromMilliseconds(options.DecodeMs);
             var session = new ClientSession(
                 socket,
-                host,
+                options.Host,
                 parameters,
                 new VerifyingSink(parameters),
-                () => new SimulatedDecoder(SystemClock.Instance, TimeSpan.Zero, family),
+                () => new SimulatedDecoder(SystemClock.Instance, decode, family),
                 () => new SimulatedPresenter(SystemClock.Instance, family, anchor),
-                new PresentOptions(parameters.FramesPerSecond, 33),
+                new PresentOptions(options.RefreshHz, options.DeadlineMs),
                 SystemClock.Instance,
-                timeout
+                options.Timeout
             );
-            ClientResult result = session.Run(interrupt.Token);
-            stdout.Write(result.ToJson() + "\n");
-            if (result.Busy is { } reason)
-            {
-                stderr.Write(string.Create(CultureInfo.InvariantCulture, $"busy {(int)reason}\n"));
-            }
-
-            return result.ExitCode;
+            return session.Run(interrupt.Token);
         }
         finally
         {
@@ -62,27 +100,56 @@ internal static class ConnectCommand
         }
     }
 
-    private static bool TryParse(
-        ReadOnlySpan<string> arguments,
-        [NotNullWhen(true)] out IPEndPoint? host,
-        out StreamParameters parameters,
-        out TimeSpan timeout
+    // A failure is reported and leaves the exit code as it was; the path is either absent or complete.
+    private static void WriteReport(
+        FileStream report,
+        string temporary,
+        string destination,
+        HarnessReportModel model,
+        bool frames,
+        TextWriter stderr
     )
     {
-        host = null;
-        parameters = default;
-        timeout = default;
+        try
+        {
+            HarnessReport.Write(report, model, frames);
+            report.Flush(flushToDisk: true);
+            report.Dispose();
+            File.Move(temporary, destination, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            stderr.Write(string.Create(CultureInfo.InvariantCulture, $"report {destination}: {e.Message}\n"));
+        }
+    }
+
+    private static bool TryParse(ReadOnlySpan<string> arguments, [NotNullWhen(true)] out Options? options)
+    {
+        options = null;
         if (arguments.IsEmpty || !TryParseHost(arguments[0], out IPEndPoint? target))
         {
             return false;
         }
 
         uint? frames = null;
+        uint? duration = null;
         ushort? fps = null;
         (ushort Width, ushort Height)? size = null;
         uint? seconds = null;
+        int? refresh = null;
+        int? deadline = null;
+        int? decode = null;
+        string? report = null;
+        bool reportFrames = false;
         for (int i = 1; i < arguments.Length; i += 2)
         {
+            if (arguments[i] == "--report-frames" && !reportFrames)
+            {
+                reportFrames = true;
+                i--;
+                continue;
+            }
+
             if (i + 1 >= arguments.Length)
             {
                 return false;
@@ -94,6 +161,10 @@ internal static class ConnectCommand
                 case "--frames"
                     when frames is null && uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out uint n):
                     frames = n;
+                    break;
+
+                case "--duration" when duration is null && TryParseInt(value, 1, 3600, out int s):
+                    duration = (uint)s;
                     break;
 
                 case "--fps"
@@ -112,29 +183,63 @@ internal static class ConnectCommand
                     seconds = n;
                     break;
 
+                case "--refresh" when refresh is null && TryParseInt(value, 10, 360, out int hz):
+                    refresh = hz;
+                    break;
+
+                case "--deadline-ms" when deadline is null && TryParseInt(value, 1, 1000, out int ms):
+                    deadline = ms;
+                    break;
+
+                case "--decode-ms" when decode is null && TryParseInt(value, 0, 8, out int ms):
+                    decode = ms;
+                    break;
+
+                case "--report" when report is null && value.Length > 0:
+                    report = value;
+                    break;
+
                 default:
                     return false;
             }
         }
 
-        if (frames is null)
+        if (frames is null == duration is null || (reportFrames && report is null))
         {
             return false;
         }
 
         (ushort width, ushort height) = size ?? (64, 64);
-        parameters = new StreamParameters(frames.Value, fps ?? 60, width, height);
+        ushort rate = fps ?? 60;
+        ulong count = frames ?? (ulong)duration!.Value * rate;
+        if (count > uint.MaxValue)
+        {
+            return false;
+        }
+
+        var parameters = new StreamParameters((uint)count, rate, width, height);
         if (!parameters.InBounds)
         {
             return false;
         }
 
-        timeout = seconds is { } s
-            ? TimeSpan.FromSeconds(s)
-            : TimeSpan.FromSeconds((double)parameters.Frames / parameters.FramesPerSecond + 10);
-        host = target;
+        options = new Options(
+            target,
+            parameters,
+            seconds is { } t
+                ? TimeSpan.FromSeconds(t)
+                : TimeSpan.FromSeconds((double)parameters.Frames / parameters.FramesPerSecond + 10),
+            refresh ?? parameters.FramesPerSecond,
+            deadline ?? 33,
+            decode ?? 0,
+            report,
+            reportFrames
+        );
         return true;
     }
+
+    private static bool TryParseInt(string text, int min, int max, out int value) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value >= min && value <= max;
 
     private static bool TryParseSize(string text, out (ushort Width, ushort Height) size)
     {
@@ -196,5 +301,16 @@ internal static class ConnectCommand
         address = new IPAddress(bytes);
         return true;
     }
+
+    private sealed record Options(
+        IPEndPoint Host,
+        StreamParameters Parameters,
+        TimeSpan Timeout,
+        int RefreshHz,
+        int DeadlineMs,
+        int DecodeMs,
+        string? Report,
+        bool ReportFrames
+    );
 }
 #endif

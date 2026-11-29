@@ -11,7 +11,8 @@ namespace Doment.EndToEnd.Tests;
 [Collection(EndToEndGroup.Name)]
 public sealed partial class AgentProcessTests(SimulationBuild build)
 {
-    private const string Usage = "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>]\n";
+    private const string Usage =
+        "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>]\n";
     private const string HeldPort = "{held}";
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
@@ -65,6 +66,15 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
             Assert.Contains(SocketError.AddressAlreadyInUse.ToString(), result.Error, StringComparison.Ordinal);
             Assert.DoesNotContain("listening", result.Error, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void EncodeMsBounds()
+    {
+        ProcessResult result = SimulationBuild.Run("doment-agent", ["listen", "--port", "0", "--encode-ms", "101"], Generous);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(Usage, result.Error);
     }
 
     [GeneratedRegex(@"^listening 127\.0\.0\.1:(\d+)$")]
