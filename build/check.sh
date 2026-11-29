@@ -20,8 +20,9 @@ PROPS=(-c Release -p:FrameworkPinStrict=true -p:DomentFormatCheck=true -p:Doment
 # (SDK 10.0.302 and 10.0.404), so the console logger is replaced by one that is told NoSummary itself.
 DN_FLAGS=(-nologo -tl:off -clp:NoSummary -noConsoleLogger "-logger:ConsoleLogger,Microsoft.Build;NoSummary;Verbosity=minimal")
 # The testing platform's handshake fails under -tl:off or -clp:NoSummary
-# (docs/dforge/research/2026-11-24-build-probes.md, P6).
-TEST_FLAGS=(-nologo)
+# (docs/dforge/research/2026-11-24-build-probes.md, P6). On CI the platform colours its output, which hides the
+# `failed` and summary lines from test_cause and the summary read; --no-ansi keeps them plain.
+TEST_FLAGS=(-nologo --no-ansi)
 
 ERROR_RE='(^|[: ])error [A-Z]+[0-9]+:'
 WARNING_RE='(^|[: ])warning [A-Z]+[0-9]+:'
