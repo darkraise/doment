@@ -562,8 +562,11 @@ Linux with unprivileged user, network, PID and mount namespaces; `unshare`, `nse
 `ip` (iproute2) on `PATH`; and `/dev/net/tun` that opens read-write inside the namespaces. `run` checks all of them,
 the whole launch line included, before any node starts, and exits 4 naming what failed. When any node has a non-zero
 `clockOffsetSeconds`, the check also runs `unshare --time --monotonic 1 true` inside the launch namespaces and names
-`time namespaces (unshare --time --monotonic)` when it fails. The tests never skip: a
-missing prerequisite fails them.
+`time namespaces (unshare --time --monotonic)` when it fails. A missing prerequisite fails the tests, except
+under `DOMENT_BENCH_SKIP_UNAVAILABLE=1`, which only `build/ci.sh` sets: there, a test that starts the bench is
+skipped with the exit-4 message, and the `check` job prints a warning with the skipped count. Both CI machines refuse
+unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns` 1), so on CI the bench's tests skip and
+only this host's gates run them (network test bench amendment A14).
 
 ### Limits
 

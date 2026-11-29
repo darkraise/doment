@@ -381,3 +381,15 @@ A20. [demo, confirmed] On this host `bash build/check.sh test` finishes in under
 ````text
 A20. [demo, confirmed] On this host `bash build/check.sh test` finishes in under 420 seconds and `Doment.EndToEnd.Tests`' share in under 240 seconds, both measured and recorded.
 ````
+
+## A13 — Spec A21
+Reason: network test bench amendment A14 skips the bench-starting tests on CI machines that refuse unprivileged user namespaces, so `skipped: 0` cannot hold there. Owner ruling 2026-11-30.
+Cost if wrong: A21 proves less on CI; the harness's bench runs are proven by gate 2 and gate 5 on this host.
+### Old
+````text
+A21. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two `doment-linux` machines, re-run until both have run it, each with `skipped: 0`; the `acceptance` job ends `success`.
+````
+### New
+````text
+A21. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two `doment-linux` machines, re-run until both have run it, each with `skipped: 0`, or, on a machine that refuses unprivileged user namespaces, with the bench-starting tests skipped and the skip warning in its log; the `acceptance` job ends `success`.
+````

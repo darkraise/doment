@@ -275,3 +275,24 @@ A24. [test, neg, high] With `lossPercent` 0 and no rate limit, no packet in any 
 ````text
 A24. [test, neg, high] With `lossPercent` 0 and no rate limit, no packet in any end-to-end test's trace has a fate other than `delivered`, `node-exited` or `run-ended`, an `unsupported` line without ports (ICMP or a later fragment), or a fate the test provokes on purpose (`no-route`, `hairpin`, `unsupported`, `filtered`).
 ````
+
+## A14 — Spec section 8 and A18
+Reason: both CI machines refuse unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns` 1, CI run 46281786086), and the owner keeps that setting rather than loosen it. Owner ruling 2026-11-30: skip the bench-starting tests on CI, under a variable only `build/ci.sh` sets, with a warning.
+Cost if wrong: CI no longer exercises the bench on those machines; a bench regression shows only in gate 2 and gate 5 on this host.
+### Old
+````text
+When a prerequisite is missing, an end-to-end test fails with the bench's exit-4 message; it is never skipped, so CI
+cannot pass while the bench is unexercised.
+
+A18. [demo, high] ... On each, its log's test summary lines show the expected total and `skipped: 0`. The `acceptance` job ends `success`.
+````
+### New
+````text
+When a prerequisite is missing, an end-to-end test fails with the bench's exit-4 message, except under
+`DOMENT_BENCH_SKIP_UNAVAILABLE=1`, which only `build/ci.sh` sets: there, one probe run per test process decides, and
+every test that starts the bench is skipped with the probe's exit-4 message, and the `check` job prints a
+`::warning::` with the skipped count. On this host nothing sets the variable, so gate 2 and gate 5 cannot pass while
+the bench is unexercised.
+
+A18. [demo, high] ... On each, its log's test summary lines show the expected total and `skipped: 0`, or, on a machine that refuses the bench's namespaces, the bench-starting tests as skipped with the skip warning in the log. The `acceptance` job ends `success`.
+````

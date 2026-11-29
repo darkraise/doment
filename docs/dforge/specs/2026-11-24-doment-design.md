@@ -134,7 +134,7 @@ Each requirement is a statement a test or a demonstration can check, and belongs
 
 **Network test bench**
 
-- **R10** A scripted test bench runs two or more doment processes on isolated networks with configurable delay, jitter, loss, rate limit and NAT behaviour, gives repeatable results, and runs in CI on this Linux machine.
+- **R10** A scripted test bench runs two or more doment processes on isolated networks with configurable delay, jitter, loss, rate limit and NAT behaviour, gives repeatable results, and runs in CI on this Linux machine. Amended 2026-11-30 (owner, network test bench amendment A14): a CI runner that refuses unprivileged user namespaces reports the bench's tests skipped with a warning; this host always runs them.
 
 **Walking skeleton**
 

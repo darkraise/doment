@@ -55,7 +55,7 @@ loss, rate limit and NAT behaviour, gives repeatable results, and runs in CI on 
 Per decision 5, this epic proves R10 with the bench's own probe processes. The walking skeleton (R11) is the first
 epic to run `doment-agent` and `doment` through it. "Runs in CI on this Linux machine" is read as this development
 container plus both machines of the `doment-linux` pool, `primary` and `secondary-25-10-2028`, where a `check` job can
-land (`docs/dforge/research/2026-11-25-ci-pool-probe.md`, "The pool has two machines").
+land (`docs/dforge/research/2026-11-25-ci-pool-probe.md`, "The pool has two machines"). Amended 2026-11-30 (owner, amendment A14): on those two machines the bench's tests are skipped with a CI warning while they refuse unprivileged user namespaces; this host runs them.
 
 The epic also carries the rule `docs/architecture.md` states in "Module map": the test bench is a build-only tool
 under `tools/`.
@@ -379,8 +379,13 @@ shows that flags can break it). Assertions on values the seed fixes (the assigne
 behaviour) are exact. Assertions on measured time have bounds meant for a loaded shared host. The tighter idle-host
 precision is a demonstration (A25).
 
-When a prerequisite is missing, an end-to-end test fails with the bench's exit-4 message; it is never skipped, so CI
-cannot pass while the bench is unexercised.
+When a prerequisite is missing, an end-to-end test fails with the bench's exit-4 message, except under
+`DOMENT_BENCH_SKIP_UNAVAILABLE=1`, which only `build/ci.sh` sets: there, one probe run per test process decides, and
+every test that starts the bench is skipped with the probe's exit-4 message, and the `check` job prints a
+`::warning::` with the skipped count. On this host nothing sets the variable, so gate 2 and gate 5 cannot pass while
+the bench is unexercised. Amended 2026-11-30 (owner, amendment A14 in
+`docs/dforge/reviews/2026-11-27-network-test-bench.md`): both CI machines refuse unprivileged user namespaces
+(`kernel.apparmor_restrict_unprivileged_userns` 1), and the owner keeps that setting.
 
 `build/check.sh test` prints the test run's summary (total, failed, succeeded, skipped) as indented lines after
 `check: test ok`, so a CI log shows whether the end-to-end tests ran.
@@ -467,7 +472,7 @@ A14. [test, high] `run` exits 1 when a waited node exits non-zero, and also when
 A15. [test, neg, high] An IPv4 TCP packet, an ICMP echo, and an IPv4 fragment are not forwarded; each is a `router` line with fate `unsupported` in the trace and is counted in the report.
 A16. [test, high] Gates 1 to 4 pass with `Doment.Bench` and `Doment.Bench.Tests` in `doment.slnx`, both `linux`; the portable step still builds nine projects, and `aot` publishes no bench.
 A17. [demo, confirmed] `Doment.Bench.Tests` finishes in under 120 seconds on this host.
-A18. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two machines, re-run until both have run it. On each, its log's test summary lines show the expected total and `skipped: 0`. The `acceptance` job ends `success`.
+A18. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two machines, re-run until both have run it. On each, its log's test summary lines show the expected total and `skipped: 0`. The `acceptance` job ends `success`. Amended 2026-11-30 (owner, amendment A14): on a machine that refuses the bench's namespaces, the summary shows the bench-starting tests as skipped and the log holds the skip warning, in place of `skipped: 0`.
 A19. [demo, high] `docs/architecture.md` holds every change section 8 lists: the "Network test bench" section; the `Doment.Bench` Module map row with Kind `Linux-bound`; the Solution paragraph naming both projects; `iproute2` in the Runners list; the `verify` bullet naming the new checks; the Linux-bound line and the `DomentPlatform` row naming the bench projects; and the Windows build and CI rule.
 A20. [test, neg, high] A packet from an inside node to its own NAT's outside address is not delivered and is counted as `hairpin`.
 A21. [test, high] When a node setup step fails (a stand-in `ip` first on `PATH` that fails on `addr add`), `run` exits 5; standard error and `report.json` name the node, the step, the command and its error output, and no process the run started is left alive.
