@@ -1187,7 +1187,7 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
 }
 
 /// <summary>One run of the bench on a generated scenario, with the checks every run must pass.</summary>
-internal sealed class AccRun : IDisposable
+internal sealed partial class AccRun : IDisposable
 {
     public const string MarkerName = "ACC_RUN_MARK";
 
@@ -1373,11 +1373,17 @@ internal sealed class AccRun : IDisposable
         using var ip = Process.Start(info)!;
         string text = ip.StandardOutput.ReadToEnd();
         Assert.True(ip.WaitForExit(10_000), "ip -o link did not exit within 10 s");
+        // Only the bench's own device names: other processes on the host add and remove links of their own (Docker's
+        // veth pairs and bridges) during a run.
         return
         [
             .. text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(l => l.Split(':')[1].Trim())
+                .Where(name => BenchDeviceName().IsMatch(name))
                 .Order(StringComparer.Ordinal),
         ];
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^tun[0-9]+$")]
+    private static partial System.Text.RegularExpressions.Regex BenchDeviceName();
 }

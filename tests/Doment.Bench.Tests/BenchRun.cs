@@ -11,7 +11,7 @@ namespace Doment.Bench.Tests;
 /// is alive, that the test's namespace has the same interfaces (A13), and that the trace holds no fate outside
 /// <c>delivered</c>, <c>node-exited</c>, <c>run-ended</c> and the fates the test provokes (A24).
 /// </summary>
-internal sealed class BenchRun : IDisposable
+internal sealed partial class BenchRun : IDisposable
 {
     public const string MarkerName = "DOMENT_BENCH_TEST_MARK";
     private static readonly string[] AlwaysAllowed = ["delivered", "node-exited", "run-ended"];
@@ -177,13 +177,19 @@ internal sealed class BenchRun : IDisposable
         using var ip = Process.Start(info) ?? throw new InvalidOperationException("ip did not start");
         string text = ip.StandardOutput.ReadToEnd();
         Assert.True(ip.WaitForExit(10_000), "ip -o link did not exit within 10 s");
+        // Only the bench's own device names: other processes on the host add and remove links of their own (Docker's
+        // veth pairs and bridges) during a run.
         return
         [
             .. text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(l => l.Split(':')[1].Trim())
+                .Where(name => BenchDeviceName().IsMatch(name))
                 .Order(StringComparer.Ordinal),
         ];
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^tun[0-9]+$")]
+    private static partial System.Text.RegularExpressions.Regex BenchDeviceName();
 }
 
 /// <summary>Builds scenario JSON for the end-to-end tests.</summary>
