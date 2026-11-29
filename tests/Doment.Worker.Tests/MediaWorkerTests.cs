@@ -291,6 +291,41 @@ public sealed class MediaWorkerTests
         }
     }
 
+    // An Ok encode resets the encoder's three-in-a-row DeviceLost count, which is kept apart from the capture's.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EncoderLossCountResets(bool captureLossBetween)
+    {
+        var clock = new ManualClock();
+        var screen = captureLossBetween
+            ? new SimulatedScreen(clock, new ScreenFaults(LoseDeviceOnceAt: 10))
+            : new SimulatedScreen(clock);
+        var losses = new HashSet<long>(captureLossBetween ? [9, 11] : [3, 6, 9]);
+        int lossCount = losses.Count;
+        using var ring = new MediaRing(32, Small.Width * Small.Height * 4);
+        using var worker = new MediaWorker(
+            () => new SimulatedCapture(screen),
+            () => new LosingEncoder(new SimulatedEncoder(clock, TimeSpan.Zero), losses),
+            clock,
+            ring,
+            Small,
+            30
+        );
+
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
+        List<uint> taken = Drain(ring, Small);
+
+        Assert.Equal(EndReason.Done, ring.Ended);
+        Assert.Equal(lossCount, worker.EncodeFailures);
+        Assert.Empty(losses);
+        if (!captureLossBetween)
+        {
+            Assert.Equal(3, worker.Recreations);
+            Assert.Equal(Enumerable.Range(0, 30).Where(n => n is not (3 or 6 or 9)).Select(n => (uint)n), taken);
+        }
+    }
+
     [Fact]
     public void LinkWrapsWorker()
     {
@@ -366,6 +401,29 @@ public sealed class MediaWorkerTests
 
         worker.Stop();
         Assert.Equal(0, worker.SteadyAllocatedBytes);
+    }
+
+    // Returns DeviceLost once for each listed capture sequence; the set is shared, so it outlives a recreated instance.
+    private sealed class LosingEncoder(IVideoEncoder inner, HashSet<long> losses) : IVideoEncoder
+    {
+        public EncoderCapabilities Capabilities => inner.Capabilities;
+
+        public CodecStatus Start(VideoFormat format) => inner.Start(format);
+
+        public CodecStatus Encode(in CapturedFrame frame, Span<byte> destination, out int written)
+        {
+            if (losses.Remove(frame.Sequence))
+            {
+                written = 0;
+                return CodecStatus.DeviceLost;
+            }
+
+            return inner.Encode(frame, destination, out written);
+        }
+
+        public void Stop() => inner.Stop();
+
+        public void Dispose() => inner.Dispose();
     }
 
     // Every encoder after the first is a recreation, so it starts with the faults' restart status.
