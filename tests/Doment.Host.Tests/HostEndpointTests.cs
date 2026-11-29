@@ -59,16 +59,20 @@ public sealed class HostEndpointTests
 
         Received end = client.WaitFor(r => r.Type == MessageType.End, Generous);
         TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
+        // WaitFrame skips frames a starved worker collects late (walking skeleton spec, section 8): the floor is
+        // A1's 90%, and every frame sent arrives.
+        uint sent = end.FramesSent;
+        Assert.InRange(sent, 27u, 30u);
         Assert.Equal(
-            "session 0a0b0c0d close peer 10.0.0.2:40000 frames 30 ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
+            $"session 0a0b0c0d close peer 10.0.0.2:40000 frames {sent} ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
             close.Text
         );
         Assert.Contains("session 0a0b0c0d open peer 10.0.0.2:40000 64x64 fps 60 frames 30", host.Log.Texts());
         Assert.Equal(1, client.Count(MessageType.Accept));
-        Assert.Equal(30u, end.FramesSent);
         Assert.Equal(EndReason.Done, end.End);
         Dictionary<uint, int> fragments = client.FragmentsPerFrame();
-        Assert.Equal(Enumerable.Range(0, 30).Select(n => (uint)n), fragments.Keys.Order());
+        Assert.Equal((int)sent, fragments.Count);
+        Assert.All(fragments.Keys, n => Assert.InRange(n, 0u, 29u));
         Assert.All(fragments.Values, count => Assert.Equal(14, count));
         Assert.InRange(client.MaxFragmentLength, 1, SkeletonLimits.MaxDatagram);
     }
@@ -109,8 +113,10 @@ public sealed class HostEndpointTests
         }
         else
         {
-            Assert.Contains(" encodeFailed 100 ", close.Text, StringComparison.Ordinal);
-            Assert.Equal(100u, end.EncodeFailures);
+            // A frame of 0 to 99 the capture skipped is never encoded, so fewer than 100 can fail (section 8).
+            long failed = Counter(close, "encodeFailed");
+            Assert.InRange(failed, 90, 100);
+            Assert.Equal((uint)failed, end.EncodeFailures);
             Assert.All(received.Keys, n => Assert.InRange(n, 100u, 199u));
         }
     }
@@ -360,7 +366,9 @@ public sealed class HostEndpointTests
                 Received end = a.WaitFor(r => r.Type == MessageType.End, TimeSpan.FromSeconds(20));
                 Assert.Equal(EndReason.Done, end.End);
                 TimedLine close = CloseLine(host);
-                Assert.Contains(" frames 600 ", close.Text, StringComparison.Ordinal);
+                // WaitFrame skips frames a starved worker collects late (walking skeleton spec, section 8), so
+                // the floor is A1's 90% rather than every requested frame.
+                Assert.InRange(Counter(close, "frames"), 540, 600);
                 Assert.EndsWith("end bye worker done", close.Text, StringComparison.Ordinal);
                 break;
             }
@@ -544,6 +552,15 @@ public sealed class HostEndpointTests
         SkeletonParser.Parse(datagram, out SkeletonMessage message) == Rejection.None && message.Type == type;
 
     private static double Seconds(long from, long to) => (double)(to - from) / Stopwatch.Frequency;
+
+    // The close line's "<name> <value>" counter, such as frames or encodeFailed.
+    private static long Counter(TimedLine close, string name)
+    {
+        string[] words = close.Text.Split(' ');
+        int at = Array.IndexOf(words, name);
+        Assert.True(at >= 0 && at + 1 < words.Length, $"no {name} in {close.Text}");
+        return long.Parse(words[at + 1], System.Globalization.CultureInfo.InvariantCulture);
+    }
 }
 
 internal readonly record struct TimedLine(string Text, long At);
