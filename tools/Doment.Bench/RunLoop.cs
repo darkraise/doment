@@ -317,13 +317,17 @@ internal sealed class RunLoop : IDisposable
     private static NodeCounters? Counters(Node node)
     {
         string ns = node.NamespacePath!;
-        string? link = Capture(["nsenter", "--net=" + ns, "--", "ip", "-s", "link", "show", node.Tun!.Name]);
-        string? snmp = Capture(["nsenter", "--net=" + ns, "--", "cat", "/proc/net/snmp"]);
+        string? link = Capture(
+            ["nsenter", "--net=" + ns, "--", "ip", "-s", "link", "show", node.Tun!.Name],
+            out string? linkCause
+        );
+        string? snmp = Capture(["nsenter", "--net=" + ns, "--", "cat", "/proc/net/snmp"], out string? snmpCause);
         long? dropped = link is null ? null : Column(link, "TX:", "dropped");
         long?[] udp = [.. UdpCounters.Select(c => snmp is null ? null : Column(snmp, "Udp:", c))];
         if (dropped is null || udp.Any(v => v is null))
         {
-            Console.Error.WriteLine($"doment-bench inner: could not read node {node.Spec.Name}'s counters");
+            string cause = linkCause ?? snmpCause ?? "a counter is missing from the command output";
+            Console.Error.WriteLine($"doment-bench inner: could not read node {node.Spec.Name}'s counters: {cause}");
             return null;
         }
         return new NodeCounters(dropped.Value, udp[0]!.Value, udp[1]!.Value, udp[2]!.Value, udp[3]!.Value);
@@ -360,15 +364,28 @@ internal sealed class RunLoop : IDisposable
         return null;
     }
 
-    private static string? Capture(List<string> argv)
+    private static string? Capture(List<string> argv, out string? cause)
     {
         try
         {
-            var (code, stdout, _) = Native.Capture(argv, TimeSpan.FromSeconds(30));
-            return code == 0 ? stdout : null;
+            var (code, stdout, stderr) = Native.Capture(argv, TimeSpan.FromSeconds(30));
+            if (code == 0)
+            {
+                cause = null;
+                return stdout;
+            }
+            string status = code is null
+                ? "ran out of 30 s and was killed"
+                : "exited " + code.Value.ToString(CultureInfo.InvariantCulture);
+            string? first = stderr
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault();
+            cause = $"{Launch.Quote(argv)} {status}{(first is null ? "" : ": " + first)}";
+            return null;
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (Win32Exception e)
         {
+            cause = $"{Launch.Quote(argv)}: {e.Message}";
             return null;
         }
     }
