@@ -96,89 +96,99 @@ public sealed class ClientSession(
         _media.StartPresenting();
 
         bool noAnswer = false;
-        long allocatedAtSteadyFrom = -1;
-        while (true)
+        try
         {
-            long now = clock.Now;
-            if (interrupt.IsCancellationRequested || Volatile.Read(ref _busy) != 0 || now >= deadline)
+            long allocatedAtSteadyFrom = -1;
+            while (true)
             {
-                break;
-            }
-
-            long endedAt = Volatile.Read(ref _firstEndAt);
-            if (endedAt >= 0 && now >= endedAt + byeWindow)
-            {
-                break;
-            }
-
-            if (!_started)
-            {
-                // An End whose Accept was lost still ends the session: no Hello after it.
-                if (endedAt < 0 && now >= nextHello)
-                {
-                    if (hellos == Hellos)
-                    {
-                        noAnswer = true;
-                        break;
-                    }
-
-                    Send(control, SkeletonWriter.WriteHello(control, _session, requested));
-                    hellos++;
-                    nextHello += helloInterval;
-                }
-            }
-            else
-            {
-                if (nextKeepalive == long.MaxValue)
-                {
-                    nextKeepalive = now;
-                    nextProbe = now;
-                }
-
-                if (now >= nextKeepalive)
-                {
-                    Send(control, SkeletonWriter.WriteKeepalive(control, _session));
-                    nextKeepalive += keepaliveInterval;
-                }
-
-                if (endedAt < 0 && now >= nextProbe)
-                {
-                    // Published before t1 is taken, so a reply that beats the send is still accepted.
-                    Volatile.Write(ref _publishedProbe, ++probes);
-                    _probesSent++;
-                    ulong t1 = (ulong)Nanoseconds.FromTicks(clock.Now, frequency);
-                    Send(control, SkeletonWriter.WriteProbe(control, _session, probes, t1));
-                    nextProbe += probeInterval;
-                }
-
-                if (endedAt < 0 && now - Volatile.Read(ref _lastHeard) >= stall)
+                long now = clock.Now;
+                if (interrupt.IsCancellationRequested || Volatile.Read(ref _busy) != 0 || now >= deadline)
                 {
                     break;
                 }
-            }
 
-            // This thread sends a Probe every 200 ms, too few units of its own, so it reads its counter at its first
-            // iteration after the session's 100th and 1,100th complete frame.
-            if (Volatile.Read(ref _mainSteadyAllocatedBytes) < 0)
-            {
-                long completed = Volatile.Read(ref _framesCompleted);
-                if (allocatedAtSteadyFrom < 0 && completed >= SteadyFrom)
+                long endedAt = Volatile.Read(ref _firstEndAt);
+                if (endedAt >= 0 && now >= endedAt + byeWindow)
                 {
-                    allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+                    break;
                 }
-                else if (allocatedAtSteadyFrom >= 0 && completed >= SteadyTo)
-                {
-                    Volatile.Write(ref _mainSteadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom);
-                }
-            }
 
-            clock.WaitUntil(Math.Min(now + frequency / 100, deadline), interrupt);
+                if (!_started)
+                {
+                    // An End whose Accept was lost still ends the session: no Hello after it.
+                    if (endedAt < 0 && now >= nextHello)
+                    {
+                        if (hellos == Hellos)
+                        {
+                            noAnswer = true;
+                            break;
+                        }
+
+                        Send(control, SkeletonWriter.WriteHello(control, _session, requested));
+                        hellos++;
+                        nextHello += helloInterval;
+                    }
+                }
+                else
+                {
+                    if (nextKeepalive == long.MaxValue)
+                    {
+                        nextKeepalive = now;
+                        nextProbe = now;
+                    }
+
+                    if (now >= nextKeepalive)
+                    {
+                        Send(control, SkeletonWriter.WriteKeepalive(control, _session));
+                        nextKeepalive += keepaliveInterval;
+                    }
+
+                    if (endedAt < 0 && now >= nextProbe)
+                    {
+                        // Published before t1 is taken, so a reply that beats the send is still accepted.
+                        Volatile.Write(ref _publishedProbe, ++probes);
+                        _probesSent++;
+                        ulong t1 = (ulong)Nanoseconds.FromTicks(clock.Now, frequency);
+                        Send(control, SkeletonWriter.WriteProbe(control, _session, probes, t1));
+                        nextProbe += probeInterval;
+                    }
+
+                    if (endedAt < 0 && now - Volatile.Read(ref _lastHeard) >= stall)
+                    {
+                        break;
+                    }
+                }
+
+                // This thread sends a Probe every 200 ms, too few units of its own, so it reads its counter at its first
+                // iteration after the session's 100th and 1,100th complete frame.
+                if (Volatile.Read(ref _mainSteadyAllocatedBytes) < 0)
+                {
+                    long completed = Volatile.Read(ref _framesCompleted);
+                    if (allocatedAtSteadyFrom < 0 && completed >= SteadyFrom)
+                    {
+                        allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+                    }
+                    else if (allocatedAtSteadyFrom >= 0 && completed >= SteadyTo)
+                    {
+                        Volatile.Write(
+                            ref _mainSteadyAllocatedBytes,
+                            GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom
+                        );
+                    }
+                }
+
+                clock.WaitUntil(Math.Min(now + frequency / 100, deadline), interrupt);
+            }
+        }
+        finally
+        {
+            // The receiver stops first, so that an End it handles is either in the result or never seen. On a
+            // throw, this still stops both threads and releases the decoder and presenter.
+            _stopReceiving = true;
+            receiver.Join();
+            _media.Finish();
         }
 
-        // The receiver stops first, so that an End it handles is either in the result or never seen.
-        _stopReceiving = true;
-        receiver.Join();
-        _media.Finish();
         bool ended = Volatile.Read(ref _firstEndAt) >= 0;
         if (_started && !ended && Volatile.Read(ref _busy) == 0)
         {
