@@ -95,9 +95,11 @@ link, defined in `Doment.Worker`. Host code never calls a capture, encode, input
   socket half is not met first in M4 and the shared-memory half first in M7.
 - **Built so far:** `IMediaLink` and the in-process media channel, `InProcessWorkerLink` over `MediaRing` and
   `MediaWorker` (M1 walking skeleton): leased ring slots with an explicit release, drops on a full ring, slots flagged
-  first and last, a dedicated worker thread. M2's "Local worker link" epic still owes the version exchange, the
-  control, input, cursor, topology, clipboard, prompt and terminal channels, the link states and heartbeat, in-band
-  discontinuities, the slot timestamps and the cross-process implementation.
+  first and last, a dedicated worker thread; the M1 Measurement harness stamps each slot with the frame's capture and
+  encoded ticks, and the worker encodes through `IVideoEncoder`. M2's "Local worker link" epic still owes the version
+  exchange, the control, input, cursor, topology, clipboard, prompt and terminal channels, the link states and
+  heartbeat, in-band discontinuities, the slot timestamps on the cross-process link and the cross-process
+  implementation.
 
 ## Module map
 
@@ -135,8 +137,9 @@ Rules:
   build (`DomentSimulation=true`, set by test, bench and harness builds, which build or publish in Debug); a publish
   in any other configuration fails with DOMENT030 when that property is set or `Doment.Simulation` is among the
   resolved references. The walking skeleton's synthetic stream (R11) runs in such a build of the agent.
-- Test projects sit beside the project they test, under `tests/`. The test bench and the measurement harness are
-  build-only tools under `tools/`.
+- Test projects sit beside the project they test, under `tests/`. The test bench and the measurement harness's
+  runner, `tools/harness.sh`, are build-only tools under `tools/`. The harness's frame timeline, clock offset estimator
+  and report live in `Doment.Core` (`Doment.Core.Timing`) and are joined in `Doment.Client`.
 - The "Repository, build and NativeAOT" epic created the nine M1 projects and `Doment.Core.Tests`, and merged none.
 
 ## Platform seams and build order
@@ -147,9 +150,9 @@ consumes the seam, not before, because a signature with no consumer is a guess.
 | Seam | Interface | Called by | Signature declared in | First real implementation |
 |---|---|---|---|---|
 | Capture | `IFrameCapture` | Session agent | M1 Walking skeleton (`Doment.Core.Seams`: `IFrameCapture`, `IPixelReadback`, `CapturedFrame`, `IFrameSurface`) | M7 Desktop Duplication |
-| Video encode | `IVideoEncoder` | Session agent | M1 Measurement harness, completed in M2 Encoder control logic | M7 NVENC, Quick Sync, Media Foundation |
-| Video decode | `IVideoDecoder` | Client | M1 Measurement harness, completed in M6 Video bitstream parsers | M7 Direct3D 11 video decode |
-| Presentation | `IFramePresenter` | Client | M1 Measurement harness, completed in M6 Frame pacing logic | M7 flip-model swap chain |
+| Video encode | `IVideoEncoder` | Session agent | M1 Measurement harness (`Doment.Core.Seams`: `IVideoEncoder`, `VideoFormat`, `CodecStatus`, `EncoderCapabilities`; the `Encode` call shape is provisional until M2), completed in M2 Encoder control logic | M7 NVENC, Quick Sync, Media Foundation |
+| Video decode | `IVideoDecoder` | Client | M1 Measurement harness (`IVideoDecoder`, `DecodedFrame`, `DecoderCapabilities`; the `Decode` call shape is provisional until M7), completed in M6 Video bitstream parsers | M7 Direct3D 11 video decode |
+| Presentation | `IFramePresenter` | Client | M1 Measurement harness (`IFramePresenter`, `PresentStatus`, `RefreshEvent`, `PresenterCapabilities`), completed in M6 Frame pacing logic | M7 flip-model swap chain |
 | Audio capture | `IAudioCapture` | Session agent | M3 Low-latency audio codec | M7 WASAPI loopback |
 | Audio playback | `IAudioPlayback` | Client | M3 Low-latency audio codec | M7 WASAPI render |
 | Input injection | `IInputInjector` | Session agent | M6 Input protocol and key mapping | M7 |
@@ -171,10 +174,9 @@ Seam rules:
    owned by the platform family that made it. Portable code never reads pixels on the production path. Capture and
    encode come from one family, decode and presentation from one family, chosen once in the composition root.
    Reading pixels back is a separate optional capability, used by the verifying sink and the sharpness measurement.
-   One exception, until the Measurement harness puts `IVideoEncoder` there: the walking skeleton's media worker reads
-   pixels back through `IPixelReadback` into the ring.
 2. **Injected clock.** Stages stamp the frame timeline through a clock passed in (`IMonotonicClock`), so pacing and latency logic run
-   against a simulated clock (R74).
+   against a simulated clock (R74). The timeline starts at the capture timestamp, `CapturedFrame.Timestamp`: the
+   frame's present time on the host screen, in that clock's ticks.
 3. **Hot-path discipline.** Seam calls come from dedicated threads owned by the caller, do not allocate at steady
    state, and use no `async` on the frame path.
 4. **Status, not exceptions.** Device loss, a mode change, a missing driver or denied access are returned as status
@@ -519,10 +521,14 @@ node's log `nodes/<name>.log` and working directory `nodes/<name>/`.
 A JSON file with `seed`, `timeoutSeconds` (default 60), `networks[]` (`name`, `subnet`), `nats[]` (`name`, `inside`,
 `outside`, `address`, `type` or `mapping` and `filtering`, `ports` `preserve` or `random`, `mappingTimeoutSeconds`
 (default 120, refreshed by outbound packets only), and a queue profile per side and direction) and `nodes[]` (`name`,
-`network`, `address`, `command`, `env`, `wait`, `up`, `down`). A queue profile holds `delayMs`, `jitterMs`,
+`network`, `address`, `command`, `env`, `wait`, `up`, `down`, `clockOffsetSeconds`). A queue profile holds `delayMs`, `jitterMs`,
 `lossPercent`, `rateKbps` and `queueBytes`. Node and NAT names share one namespace. A node command whose first word is
 `probe` runs the bench's own probe: `send` and `recv` write tab-separated files, `echo` returns each datagram, and
 `reflect` answers with the source address it saw.
+
+`clockOffsetSeconds`, an integer from 0 to 1,000,000 (default 0), runs a node's command under `unshare --net --time
+--monotonic <n>`, so its monotonic clock reads `n` seconds ahead of every other node's; any other value is a scenario
+error naming its JSON path (`$.nodes[<i>].clockOffsetSeconds`).
 
 ### How a run works
 
@@ -552,7 +558,9 @@ delivery not written to it; no report is written then), or was killed `timeoutSe
 
 Linux with unprivileged user, network, PID and mount namespaces; `unshare`, `nsenter` and `setpriv` (util-linux) and
 `ip` (iproute2) on `PATH`; and `/dev/net/tun` that opens read-write inside the namespaces. `run` checks all of them,
-the whole launch line included, before any node starts, and exits 4 naming what failed. The tests never skip: a
+the whole launch line included, before any node starts, and exits 4 naming what failed. When any node has a non-zero
+`clockOffsetSeconds`, the check also runs `unshare --time --monotonic 1 true` inside the launch namespaces and names
+`time namespaces (unshare --time --monotonic)` when it fails. The tests never skip: a
 missing prerequisite fails them.
 
 ### Limits
@@ -584,22 +592,26 @@ symbol `DOMENT_SIMULATION`); a release build of either executable keeps the usag
 exit 2.
 
 - **Wire format version 0, unstable** (`Doment.Protocol.Skeleton`; Media transport replaces it in M2). Big-endian; an
-  8-byte header (magic `DM`, version 0, type, a non-zero session id chosen by the client); seven types (Hello,
-  Accept, Busy, Fragment, End, Bye, Keepalive); frames of `width * height * 4` bytes split into fragments of at most
+  8-byte header (magic `DM`, version 0, type, a non-zero session id chosen by the client); ten types (Hello,
+  Accept, Busy, Fragment, End, Bye, Keepalive, and the Measurement harness's Timing, Probe and ProbeReply), End at 21
+  bytes with the worker's encode failures; frames of `width * height * 4` bytes split into fragments of at most
   1,180 payload bytes, so no datagram exceeds 1,200. The parser never throws: it returns one of fifteen rejection
   identifiers, which host and client count. Nothing is authenticated.
 - **Host session rules** (`Doment.Host.HostEndpoint`): one session at a time; a Hello while idle opens one, any other
   Hello while a session is active gets Busy 1, one out of bounds Busy 2, a capture that cannot start Busy 3; a
   dedicated sender thread sends each ring frame's fragments back to back; when the worker ends, End every 200 ms up
   to 10 times until a Bye (else `no-bye`); 3 s without a Keepalive before the worker ends closes the session as
-  `client-lost`; each session prints one open and one close line on standard error.
+  `client-lost`; each session prints one open and one close line on standard error, the close line reading `session
+  <id hex> close peer <addr:port> frames <sent> ringDrops <n> encodeFailed <n> recreated <n> rejected <n> end <...>
+  worker <reason>`.
 - **Client session rules** (`Doment.Client.ClientSession`): Hello every 200 ms, up to 25; a Keepalive every 500 ms
   once the session starts; reassembly in a 64-frame window; Bye on End, or on a stall of 3 s, `--timeout` or SIGINT
   after the start; one JSON summary line on standard output.
 - **Commands.** `doment-agent listen --port <n> [--bind <ipv4>]`: prints `listening <addr>:<port>`, stops on SIGINT or
   SIGTERM with End `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage. `doment connect
-  <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`: exit 2 usage, 4 no answer, 5 Busy, 3 no
-  End, 1 a corrupt frame, 0 otherwise, checked in that order.
+  <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`: exit 2 usage, 6 a decoder or presenter
+  that did not start or was lost for good (Measurement harness), 4 no answer, 5 Busy, 3 no End, 1 a corrupt frame, 0
+  otherwise, checked in that order. The Measurement harness section lists the options both commands gained.
 - **`tools/simulation.sh build`** builds both executables in Debug with `DomentSimulation=true` into
   `artifacts/simulation/bin` and prints that absolute path as its only standard output line (exit 0, 1 build
   failed, 2 usage).
@@ -608,8 +620,61 @@ exit 2.
   network test bench's clean and impaired (NAT, delay, jitter, 5 % loss) scenarios.
   `tests/build/walking-skeleton.acceptance.sh` checks the release usage lines and the simulation build from outside
   the checkout.
-- **Test time** (A18, measured 2026-11-28 on this host): `bash build/check.sh test` takes 337 s (limit 420), and
-  `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 55 s (limit 90).
+- **Test time.** With the Measurement harness's tests (its A20, limits 420 s and 120 s), `bash build/check.sh test`
+  took 561 s and `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 144 s on this host
+  (2026-11-29, a shared host that was not idle): A20 is not met. The walking skeleton's figures were 337 s and 55 s
+  (2026-11-28). `build/check.sh`'s test step stops at 600 s. The figures, and each test project's own time, are in the
+  `## Measurements` section of `docs/dforge/plans/2026-11-28-measurement-harness.md`.
+
+## Measurement harness
+
+The M1 "Measurement harness" epic (`docs/dforge/specs/2026-11-28-measurement-harness-design.md`) times every frame of
+the walking skeleton's stream from capture to presentation and writes the result as a report. Like the walking
+skeleton, it exists only in simulation builds.
+
+- **Seams.** The media worker encodes through `IVideoEncoder` and the client decodes through `IVideoDecoder` and
+  presents through `IFramePresenter` (Platform seams). Their simulated implementations in `Doment.Simulation` take a
+  configured processing time, report faults through `CodecFaults`, and the presenter shows frames on a refresh grid
+  anchored at frame `fps / 2`. A lost decoder or presenter is recreated from its factory; after three losses in a row,
+  or a recreated instance whose `Start` is not `Ok`, that seam stops for good and the client exits 6, as it does when
+  either fails to start (before any datagram is sent).
+- **Timeline** (`Doment.Core.Timing.FrameTimeline`). Six instants per frame: capture (`CapturedFrame.Timestamp`),
+  encoded (after `Encode` returns), sent (after the last fragment), received (the datagram that completes the frame),
+  decoded (after `Decode` returns) and presented (the first refresh that showed it). Five stages, each named by the
+  instant it ends at (`encode`, `send`, `receive`, `decode`, `present`), sum to `endToEnd`, capture to presented.
+  Instants are nanoseconds (`Nanoseconds.FromTicks`, exact in `Int128`). Percentiles are nearest-rank over the exact
+  values.
+- **Wire** (version 0, unstable). Timing (type 8, 36 bytes: frame number and the three host instants), sent by the
+  host right after each frame's last fragment; Probe (9, 20 bytes) every 200 ms from the client's main thread;
+  ProbeReply (10, 36 bytes) from the host for each Probe of the active session from its address. A Probe counts as
+  liveness for `client-lost`.
+- **Clock offset** (`ClockOffsetEstimator`, client receive thread). Each answered probe gives an offset sample and a
+  round trip; the estimate in force is the lowest-round-trip sample sent in the last 2 seconds, with half that round
+  trip as its bound, evaluated at each frame completion; with an empty window the last estimate stays. Host instants
+  move onto the client's clock with the estimate in force when the frame completed; frames completed before the first
+  estimate use the first one.
+- **Delivery** (spec section 8). Captured is End's frames sent plus ring drops plus encode failures; a shown frame is
+  on time when shown no later than the first refresh at or after capture plus the deadline (`--deadline-ms`, default
+  33), late after it, untimed with no Timing or no estimate. Dropped frames fall in exactly one of `ringDrops`,
+  `encodeFailed`, `lostInNetwork`, `decodeFailed` and `replaced`; duplicated refreshes are counted from the first
+  shown frame to the last.
+- **Report** (`HarnessReport.Write`, one `Utf8JsonWriter` object, schema `doment-harness-report/1`): the session
+  fields, `clock` (`offsetNs`, `boundNs`, `maxBoundNs`, probe counts, minimum round trip), `stages` (count, p50, p99,
+  min, max each), `delivery`, and with `--report-frames` one record per frame with its instants, applied offset and
+  class. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is absent or complete.
+- **Options.** `doment-agent listen` gains `--encode-ms <0-100>`. `doment connect` gains `--duration <1-3600>` (with
+  `--frames` a usage error), `--refresh <10-360>` (default the frames per second), `--deadline-ms <1-1000>`,
+  `--decode-ms <0-8>`, `--report <path>` and `--report-frames`; on exit 6 it prints the failure (`decoder <status>` or
+  `presenter <status>`) on standard error.
+- **Hot path.** The worker, sender, both receive threads, the client's main thread and its present thread allocate
+  nothing at steady state, each measured by the thread itself (`SteadyAllocatedBytes`).
+- **Bench and runner.** A bench node's `clockOffsetSeconds` gives the client a known clock offset (Network test
+  bench). `bash tools/harness.sh run <scenario> --out <dir>`, from any directory, builds the simulation executables,
+  runs `tools/harness/<scenario>.json` (or a scenario path) on the bench, and prints the absolute path of the client's
+  `report.json`; exit 0 when the bench exited 0 and the report holds the schema, 1 otherwise, 2 on bad usage or an
+  unknown scenario. The shipped scenarios are `clean` (10 s at 60 frames per second, 64x64, refresh 60) and `offset`
+  (`clean` with the client 1,000 s ahead, 5 s); `tests/Doment.EndToEnd.Tests` loads both files, and
+  `tests/build/measurement-harness.acceptance.sh` runs the runner.
 
 ## CI
 
@@ -673,8 +738,8 @@ with stand-ins (`tests/build/ci-pushed-branches.acceptance.sh`).
 - `check` runs `build/check.sh`, then always `build/gate.sh`, and fails when either failed.
 - `acceptance` runs `tests/build/repository-build.acceptance.sh`,
   `tests/build/repository-build-nativeaot.acceptance.sh`, `tests/build/ci-pushed-branches.acceptance.sh`,
-  `tests/build/gates-declared.acceptance.sh` and `tests/build/walking-skeleton.acceptance.sh`, each whatever the
-  previous result.
+  `tests/build/gates-declared.acceptance.sh`, `tests/build/walking-skeleton.acceptance.sh` and
+  `tests/build/measurement-harness.acceptance.sh`, each whatever the previous result.
 
 ### `DOMENT_GATE_PIN_ON_MASTER`
 
@@ -751,14 +816,31 @@ variable.
 
 - It replaces wire format version 0 and removes the simulation-only restriction on `listen` and `connect` once
   sessions are authenticated. Packet marking (R24) builds on `IDatagramSocket`.
+- It carries Timing and the probe exchange in the format that replaces version 0. Version 0's 100,000-frame bound
+  limits a timed run to about 14 minutes at 120 frames per second, short of SM1's 30.
 
 ### Local worker link (M2)
 
-- It builds the rest of the worker-link contract behind `IMediaLink` (Worker link, "Built so far").
+- It builds the rest of the worker-link contract behind `IMediaLink` (Worker link, "Built so far"), and carries the
+  slot's capture and encoded ticks across processes.
 
-### Measurement harness (M1)
+### Encoder control logic (M2), and a reshape of `Encode` or `Decode` (M2, M7)
 
-- It puts `IVideoEncoder` where the media worker reads pixels back, and stamps the stages through `IMonotonicClock`.
+- Encoder control logic completes `IVideoEncoder`: parameter sets, bitrate and partial-frame slots.
+- A reshape of `Encode` or `Decode` keeps the "output available" definitions of the `encoded` and `decoded` instants
+  (Measurement harness, "Timeline") and rewrites the seam contract classes to match.
+
+### Statistics and diagnostics (M2, R29)
+
+- It exposes `FrameTimeline` live, during the session, rather than only in the report written at the end.
+
+### Video bitstream parsers and Frame pacing logic (M6)
+
+- They complete `IVideoDecoder` and `IFramePresenter`; R74's pacing modes build on the presenter's refresh events.
+
+### Windows host and stream (M7)
+
+- It measures SM1 to SM3 with the harness report, from real captures and swap-chain statistics.
 
 ### Windows terminal host (M7) and Installers and update (M11)
 
