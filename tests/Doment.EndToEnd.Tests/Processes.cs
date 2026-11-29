@@ -20,12 +20,17 @@ public sealed class RunningProcess : IDisposable
 
     public static RunningProcess Start(string file, IEnumerable<string> arguments)
     {
-        var start = new ProcessStartInfo(file)
+        // A test host started with SIGINT ignored (seen on the CI runners) passes the ignore on, and .NET keeps
+        // it even for a PosixSignalRegistration, so the SIGINT tests would time out. env execs, keeping the PID.
+        var start = new ProcessStartInfo("env")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        start.ArgumentList.Add("--default-signal=INT");
+        start.ArgumentList.Add("--");
+        start.ArgumentList.Add(file);
         foreach (string argument in arguments)
         {
             start.ArgumentList.Add(argument);
