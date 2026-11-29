@@ -492,7 +492,7 @@ bench's timing tests do not share the host with another module (kept after a 202
 the same totals as one without), and after `check: test ok` prints the summary's `total`, `failed`, `succeeded` and
 `skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output` when the four
 are not there. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH,
-runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish, or
+runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish and for the test step, or
 `DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It
 prints `check: <step> ok` or `check: <step> failed` with indented cause lines, and last
 `check: <n> steps run, <f> failed`; it exits 0, 1 on a failure, 2 on an unknown step.
@@ -623,7 +623,7 @@ exit 2.
 - **Test time.** With the Measurement harness's tests (its A20, limits 420 s and 120 s), `bash build/check.sh test`
   took 561 s and `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 144 s on this host
   (2026-11-29, a shared host that was not idle): A20 is not met. The walking skeleton's figures were 337 s and 55 s
-  (2026-11-28). `build/check.sh`'s test step stops at 600 s. The figures, and each test project's own time, are in the
+  (2026-11-28). `build/check.sh`'s test step stops at 1200 s. The figures, and each test project's own time, are in the
   `## Measurements` section of `docs/dforge/plans/2026-11-28-measurement-harness.md`.
 
 ## Measurement harness

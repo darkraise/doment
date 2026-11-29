@@ -103,7 +103,7 @@ gate() {
 
 t_A21_gate1() { gate "A21: gate 1 build and portable" '^check: 2 steps run, 0 failed$' 1800 bash build/check.sh build portable; }
 
-t_A21_gate2() { gate "A21: gate 2 tests" '^check: 1 steps run, 0 failed$' 1200 bash build/check.sh test; }
+t_A21_gate2() { gate "A21: gate 2 tests" '^check: 1 steps run, 0 failed$' 1500 bash build/check.sh test; }
 
 t_A21_gate3() {
   local started dir name
