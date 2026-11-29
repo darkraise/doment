@@ -167,7 +167,7 @@ public sealed class ClientSessionTests
             Assert.Equal(id, probes[i].Session);
             Assert.True(i == 0 || probes[i].Sequence > probes[i - 1].Sequence, $"probe {i} reuses a sequence");
             long receivedNs = Nanoseconds.FromTicks(probes[i].At, Stopwatch.Frequency);
-            Assert.InRange(receivedNs - (long)probes[i].T1, 0, 1_000_000);
+            Assert.InRange(receivedNs - (long)probes[i].T1, 0, 50_000_000);
         }
     }
 

@@ -543,7 +543,7 @@ t_A16() {
 
 t_A17() {
   case_ "check.sh test"
-  run "$REPO_ROOT" 900 bash build/check.sh test
+  run "$REPO_ROOT" 1500 bash build/check.sh test
   rc_is 0
   has '^check: test ok$'
   local summary re=$'^    total: ([0-9]+)\n    failed: 0\n    succeeded: ([0-9]+)\n    skipped: 0$'

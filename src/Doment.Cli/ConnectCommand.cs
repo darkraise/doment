@@ -120,7 +120,12 @@ internal static class ConnectCommand
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             stderr.Write(string.Create(CultureInfo.InvariantCulture, $"report {destination}: {e.Message}\n"));
-            report.Dispose();
+            // A dispose that flushes onto a full disk throws again; the error is already printed and the exit code stays.
+            try
+            {
+                report.Dispose();
+            }
+            catch (IOException) { }
             try
             {
                 File.Delete(temporary);
