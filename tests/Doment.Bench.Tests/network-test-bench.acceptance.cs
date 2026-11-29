@@ -993,7 +993,6 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
     [Fact]
     public void a24_no_end_to_end_trace_holds_an_unprovoked_fate_when_nothing_is_impaired()
     {
-        string[] allowed = ["delivered", "node-exited", "run-ended"];
         var flat = Go(Scenario(Lan(), TwoNodes(count: 3_000)));
         var viaNat = Go(
             Scenario(
@@ -1024,9 +1023,8 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
         foreach (var run in new[] { flat, viaNat, exitedReceiver })
         {
             run.AssertExit(0);
-            var fates = run.Packets().Select(p => p.GetProperty("fate").GetString()!).Distinct().ToList();
-            Assert.NotEmpty(fates);
-            Assert.All(fates, f => Assert.Contains(f, allowed));
+            Assert.NotEmpty(run.Packets());
+            Assert.All(run.Packets(), p => Assert.True(BenchRun.Allowed(p, []), $"unprovoked fate: {p}"));
         }
     }
 
@@ -1298,8 +1296,7 @@ internal sealed partial class AccRun : IDisposable
             {
                 run.Trace.Add(JsonDocument.Parse(line).RootElement.Clone());
             }
-            var allowed = new HashSet<string>(["delivered", "node-exited", "run-ended", .. provoked], StringComparer.Ordinal);
-            var unexpected = run.Packets().Where(p => !allowed.Contains(p.GetProperty("fate").GetString()!)).ToList();
+            var unexpected = run.Packets().Where(p => !BenchRun.Allowed(p, provoked)).ToList();
             Assert.True(unexpected.Count == 0, "unexpected fates: " + string.Join('\n', unexpected.Take(5)));
         }
         string reportPath = Path.Combine(run.Out, "report.json");

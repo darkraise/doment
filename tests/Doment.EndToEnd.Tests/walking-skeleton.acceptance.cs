@@ -109,10 +109,15 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
             Assert.Equal(0, summary.GetProperty(counter).GetInt64());
         }
 
+        // A port-less unsupported line is an ICMP error a node's kernel sent (network test bench A24, amendment A13).
         string[] allowed = ["delivered", "node-exited", "run-ended"];
         foreach (JsonElement packet in run.Packets())
         {
-            Assert.Contains(packet.GetProperty("fate").GetString(), allowed);
+            string fate = packet.GetProperty("fate").GetString()!;
+            Assert.True(
+                allowed.Contains(fate) || (fate == "unsupported" && !packet.TryGetProperty("seq", out _)),
+                $"unprovoked fate: {packet}"
+            );
         }
 
         foreach (string node in new[] { "agent", "client" })

@@ -263,3 +263,15 @@ Expected: PASS, every case (the NativeAOT suite's A25 runs `tests/build/run.sh` 
 ```bash
 git add tests/build/repository-build.acceptance.sh tests/build/repository-build-nativeaot.acceptance.sh docs/architecture.md tests/build/run.sh tests/build/architecture-decisions.acceptance.sh
 ````
+
+## A13 — Acceptance A24
+Reason: a receiver's socket closes before the bench reaps its process, so packets released in that window count as `delivered` (spec section 5) and the node's kernel answers each with an ICMP port-unreachable, which the router traces as a port-less `unsupported` line that A24 forbade. Owner ruling 2026-11-29.
+Cost if wrong: an unprovoked ICMP or later fragment no longer fails an end-to-end test; a15 still asserts the provoked ones.
+### Old
+````text
+A24. [test, neg, high] With `lossPercent` 0 and no rate limit, no packet in any end-to-end test's trace has a fate other than `delivered`, `node-exited` or `run-ended`, or a fate the test provokes on purpose (`no-route`, `hairpin`, `unsupported`, `filtered`).
+````
+### New
+````text
+A24. [test, neg, high] With `lossPercent` 0 and no rate limit, no packet in any end-to-end test's trace has a fate other than `delivered`, `node-exited` or `run-ended`, an `unsupported` line without ports (ICMP or a later fragment), or a fate the test provokes on purpose (`no-route`, `hairpin`, `unsupported`, `filtered`).
+````

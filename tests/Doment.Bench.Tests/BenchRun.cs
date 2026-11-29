@@ -9,7 +9,8 @@ namespace Doment.Bench.Tests;
 /// <summary>
 /// Writes a scenario, runs the bench on it, and checks after every run that no process carrying the run's marker
 /// is alive, that the test's namespace has the same interfaces (A13), and that the trace holds no fate outside
-/// <c>delivered</c>, <c>node-exited</c>, <c>run-ended</c> and the fates the test provokes (A24).
+/// <c>delivered</c>, <c>node-exited</c>, <c>run-ended</c>, port-less <c>unsupported</c> and the fates the test
+/// provokes (A24).
 /// </summary>
 internal sealed partial class BenchRun : IDisposable
 {
@@ -81,8 +82,7 @@ internal sealed partial class BenchRun : IDisposable
             {
                 run.Trace.Add(JsonDocument.Parse(line).RootElement.Clone());
             }
-            var allowed = AlwaysAllowed.Concat(provoked).ToHashSet(StringComparer.Ordinal);
-            var unexpected = run.Packets().Where(p => !allowed.Contains(p.GetProperty("fate").GetString()!)).ToList();
+            var unexpected = run.Packets().Where(p => !Allowed(p, provoked)).ToList();
             Assert.True(unexpected.Count == 0, "unexpected fates: " + string.Join('\n', unexpected.Take(5)));
         }
         string reportPath = Path.Combine(run.Out, "report.json");
@@ -91,6 +91,17 @@ internal sealed partial class BenchRun : IDisposable
             run.Report = JsonDocument.Parse(File.ReadAllText(reportPath)).RootElement.Clone();
         }
         return run;
+    }
+
+    // A port-less unsupported line is ICMP or a later fragment: a node's kernel answers a datagram that reaches a
+    // closed port with an ICMP error, as for a receiver whose socket closed before the bench reaped it (A24,
+    // amendment A13).
+    public static bool Allowed(JsonElement packet, IEnumerable<string> provoked)
+    {
+        string fate = packet.GetProperty("fate").GetString()!;
+        return AlwaysAllowed.Contains(fate)
+            || provoked.Contains(fate)
+            || (fate == "unsupported" && !packet.TryGetProperty("seq", out _));
     }
 
     public IEnumerable<JsonElement> Packets() => Trace.Where(t => t.TryGetProperty("fate", out _));
