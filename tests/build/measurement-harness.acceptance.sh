@@ -68,6 +68,21 @@ EOF
   eq "$RC" 1 "exit code; standard error: $(tail -n 5 <<<"$ERR" | cut -c1-300)"
   eq "$OUT" "" "standard output"
 
+  local client name
+  for client in '["sh", "-c", "echo {} > report.json"]' '["false"]'; do
+    name=wrong-schema
+    [[ $client == '["false"]' ]] && name=bench-failure
+    case_ "a client that writes $name"
+    sed "s|\"command\": \[\"true\"\]|\"command\": $client|" "$scenario" > "$OUTSIDE/$name.json"
+    grep -Fq "$client" "$OUTSIDE/$name.json" || note "the scenario holds no client command $client"
+    harness 1200 run "$OUTSIDE/$name.json" --out "$OUTSIDE/$name"
+    eq "$RC" 1 "exit code; standard error: $(tail -n 5 <<<"$ERR" | cut -c1-300)"
+    eq "$OUT" "" "standard output"
+    local want='harness: no report with schema'
+    [[ $name == bench-failure ]] && want='harness: the bench exited 1'
+    grep -Fq "$want" <<<"$ERR" || note "standard error holds no '$want': $(tail -n 3 <<<"$ERR" | cut -c1-300)"
+  done
+
   case_ "an unknown scenario"
   harness 60 run nosuch --out "$OUTSIDE/nosuch"
   eq "$RC" 2 "exit code"
