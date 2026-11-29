@@ -11,7 +11,7 @@ public sealed class ClockOffsetEstimator(int capacity)
 {
     private const long WindowNs = 2_000_000_000;
 
-    private readonly long[] _sent = new long[capacity];
+    private readonly long[] _sent = new long[capacity > 0 ? capacity : throw new ArgumentOutOfRangeException(nameof(capacity))];
     private readonly long[] _offsets = new long[capacity];
     private readonly long[] _roundTrips = new long[capacity];
     private int _next;

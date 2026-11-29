@@ -26,7 +26,7 @@ public sealed record ClientResult(
     string? Failure
 )
 {
-    // One line, the thirteen fields in the spec's order; ExitCode and Busy are not written.
+    // One line, the thirteen fields in the spec's order; ExitCode, Busy, Report and Failure are not written.
     public string ToJson()
     {
         using var stream = new MemoryStream();

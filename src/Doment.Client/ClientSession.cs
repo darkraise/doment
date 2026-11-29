@@ -457,7 +457,8 @@ public sealed class ClientSession(
         private readonly int _refreshHz;
         private readonly IMonotonicClock _clock;
 
-        // Taken by Submit on the receive thread and by the present thread when it stops or replaces the presenter.
+        // Taken by Submit on the receive thread, by the present thread when it replaces the presenter or drains, and by
+        // Close on the thread that finishes the session.
         private readonly Lock _presentLock = new();
         private IVideoDecoder? _decoder;
         private IFramePresenter? _presenter;
