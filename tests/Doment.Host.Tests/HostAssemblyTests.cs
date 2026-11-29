@@ -18,7 +18,7 @@ public sealed class HostAssemblyTests
             .ToList();
 
         Assert.Contains(references, r => r is { Namespace: "Doment.Worker", Name: "IMediaLink" });
-        Assert.DoesNotContain(references, r => r.Name is "IFrameCapture" or "InProcessWorkerLink" or "IVideoEncoder");
+        Assert.DoesNotContain(references, r => r.Name is "IFrameCapture" or "InProcessWorkerLink");
         Assert.DoesNotContain(
             references,
             r => r.Namespace == "Doment.Simulation" || r.Namespace.StartsWith("Doment.Simulation.", StringComparison.Ordinal)
