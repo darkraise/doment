@@ -267,7 +267,8 @@ internal sealed class RunLoop : IDisposable
                 {
                     if (exitedBefore && !_loopEnded)
                     {
-                        // The main loop may not have noticed the exit yet; a reaped node's reads are never run-ended.
+                        // The main loop may not have noticed the exit yet. Marked exited, the read is not dropped as
+                        // run-ended; once the loop has ended, a reaped node's read can still be.
                         _router.NodeExited(node.Spec.Name);
                     }
                     _router.Read(node.Spec.Name, buffer[..n]);
