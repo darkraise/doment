@@ -72,7 +72,7 @@ internal static class BenchProcess
     }
 
     // The test executable runs on its apphost, so the host that runs doment-bench.dll is found from the SDK's variables.
-    private static string DotnetHost()
+    internal static string DotnetHost()
     {
         string? host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
         if (!string.IsNullOrEmpty(host) && File.Exists(host))

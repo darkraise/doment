@@ -409,7 +409,7 @@ public sealed class RunTests
             [Net("lan", "10.0.0.0/24")],
             [
                 Node("receiver", "lan", "10.0.0.3", Receiver(), down: receiverDown),
-                Node("sender", "lan", "10.0.0.2", sender, wait: true, up: senderUp),
+                Node("sender", "lan", "10.0.0.2", AfterBind("receiver", sender), wait: true, up: senderUp, env: Binaries()),
             ]
         );
 

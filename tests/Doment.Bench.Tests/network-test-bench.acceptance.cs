@@ -250,7 +250,27 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
     ) =>
         [
             Node("rx", "lan", "10.0.0.2", Recv(), down: down),
-            Node("tx", "lan", "10.0.0.3", Send(["10.0.0.2:4000"], count, intervalUs, size), wait: true, up: up),
+            Node(
+                "tx",
+                "lan",
+                "10.0.0.3",
+                AfterBind("rx", Send(["10.0.0.2:4000"], count, intervalUs, size)),
+                wait: true,
+                up: up,
+                env: Binaries()
+            ),
+        ];
+
+    // Runs a probe command once the receiver node's r.tsv exists: probe recv creates it right after binding its port,
+    // and a datagram that reaches the port before the bind comes back as an ICMP port unreachable, which the router
+    // traces as unsupported. The node needs H and D in its env.
+    private static string[] AfterBind(string receiver, string[] probe) =>
+        [
+            "sh",
+            "-c",
+            $"i=0; until [ -e ../{receiver}/r.tsv ]; do i=$((i + 1)); [ \"$i\" -ge 1000 ] && exit 9; sleep 0.01; done; exec \"$H\" \"$D\" \"$@\"",
+            "sh",
+            .. probe,
         ];
 
     private static Dictionary<string, string> Binaries() => new() { ["H"] = AccRun.Host(), ["D"] = BenchProcess.BenchDll };

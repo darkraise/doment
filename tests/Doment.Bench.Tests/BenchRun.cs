@@ -274,6 +274,20 @@ internal static class S
 
     public static string[] Receiver(int port = 4000) => ["probe", "recv", "--port", P(port), "--out", "r.tsv"];
 
+    // Runs a probe command once the receiver node's r.tsv exists: probe recv creates it right after binding its port,
+    // and a datagram that reaches the port before the bind comes back as an ICMP port unreachable, which the router
+    // traces as unsupported. The node needs H and D in its env.
+    public static string[] AfterBind(string receiver, string[] probe) =>
+        [
+            "sh",
+            "-c",
+            $"i=0; until [ -e ../{receiver}/r.tsv ]; do i=$((i + 1)); [ \"$i\" -ge 1000 ] && exit 9; sleep 0.01; done; exec \"$H\" \"$D\" \"$@\"",
+            "sh",
+            .. probe,
+        ];
+
+    public static JsonObject Binaries() => new() { ["H"] = BenchProcess.DotnetHost(), ["D"] = BenchProcess.BenchDll };
+
     public static string[] Sender(string to, int count, int intervalUs, params string[] extra) =>
         ["probe", "send", "--to", to, "--count", P(count), "--interval-us", P(intervalUs), "--out", "s.tsv", .. extra];
 
