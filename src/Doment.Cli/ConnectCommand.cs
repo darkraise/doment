@@ -120,6 +120,15 @@ internal static class ConnectCommand
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             stderr.Write(string.Create(CultureInfo.InvariantCulture, $"report {destination}: {e.Message}\n"));
+            report.Dispose();
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception d) when (d is IOException or UnauthorizedAccessException)
+            {
+                stderr.Write(string.Create(CultureInfo.InvariantCulture, $"report {temporary}: {d.Message}\n"));
+            }
         }
     }
 

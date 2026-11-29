@@ -215,6 +215,24 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         StopAgent(agent);
     }
 
+    // A rename that fails (the report path is a directory) prints the error, keeps the exit code and leaves no
+    // temporary file.
+    [Fact]
+    public void ReportRenameFails()
+    {
+        using RunningProcess agent = StartAgent(out string address);
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "r.json");
+        Directory.CreateDirectory(path);
+
+        ProcessResult result = SimulationBuild.Run("doment", ["connect", address, "--frames", "20", "--report", path], Generous);
+
+        Assert.True(result.ExitCode == 0, $"exited {result.ExitCode}: {result.Error}");
+        Assert.Contains("report " + path + ": ", result.Error, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(path), "the report path changed");
+        Assert.False(File.Exists(path + ".tmp"), "the temporary file is left");
+    }
+
     [Fact]
     public void ReportFile()
     {
