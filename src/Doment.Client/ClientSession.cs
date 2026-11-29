@@ -213,7 +213,7 @@ public sealed class ClientSession(
         string? failure = _media.Failure;
         int exitCode =
             failure is not null ? 6
-            : noAnswer ? 4
+            : noAnswer && !ended ? 4
             : busy is not null ? 5
             : !ended ? 3
             : _media.Reassembler.Corrupt > 0 ? 1
