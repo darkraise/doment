@@ -49,7 +49,8 @@ unfenced() {
   awk '/^```/ { fence = !fence; next } !fence' "$1"
 }
 
-GATE_HEADING='^## [0-9]+\. '
+# [.] rather than \.: awk -v processes escapes, and GNU awk warns on \. where mawk is silent.
+GATE_HEADING='^## [0-9]+[.] '
 
 # gate_count <file>
 gate_count() {
