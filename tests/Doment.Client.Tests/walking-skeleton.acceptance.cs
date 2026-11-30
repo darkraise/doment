@@ -24,6 +24,11 @@ public sealed class WalkingSkeletonAcceptance
     private static readonly IPEndPoint ClientAddress = new(IPAddress.Parse("10.0.0.2"), 40001);
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
 
+    // The zero-allocation windows count frames that got through, but a thread that wakes late (a CPU-throttled runner)
+    // makes the capture skip every frame it has passed, so a fixed run can end before a window closes. A17 stops once
+    // its windows close; the budget only bounds the run (50 s at 120 fps).
+    private const uint SteadyWindowFrameBudget = 6000;
+
     private const byte Hello = 1;
     private const byte Accept = 2;
     private const byte Busy = 3;
@@ -593,16 +598,18 @@ public sealed class WalkingSkeletonAcceptance
             screen.Clock,
             ring,
             new CaptureFormat(Width, Height, 120),
-            1400
+            SteadyWindowFrameBudget
         );
         Assert.Equal(MediaStartStatus.Ok, worker.Start());
-        RingTake take;
-        while ((take = ring.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while (
+            worker.SteadyAllocatedBytes is null
+            && ring.Take(Generous, CancellationToken.None, out RingLease lease) == RingTake.Lease
+        )
         {
             ring.Release(lease);
         }
 
-        Assert.Equal(RingTake.End, take);
+        worker.Stop();
         Assert.NotNull(worker.SteadyAllocatedBytes);
         Assert.Equal(0, worker.SteadyAllocatedBytes);
 
@@ -614,7 +621,7 @@ public sealed class WalkingSkeletonAcceptance
         var endpoint = new HostEndpoint(hostSocket, SimulatedLinks(), SystemClock.Instance, log);
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
-        var parameters = new StreamParameters(1500, 120, 64, 64);
+        var parameters = new StreamParameters(SteadyWindowFrameBudget, 120, 64, 64);
         using UdpDatagramSocket clientSocket = UdpDatagramSocket.Open(null);
         var media = new SimulatedMedia(parameters);
         var session = new ClientSession(
@@ -629,12 +636,37 @@ public sealed class WalkingSkeletonAcceptance
             TimeSpan.FromSeconds(60)
         );
 
-        ClientResult result = session.Run(CancellationToken.None);
+        using var windowsClosed = new CancellationTokenSource();
+        var watcher = new Thread(() =>
+        {
+            while (!windowsClosed.IsCancellationRequested)
+            {
+                if (
+                    endpoint.SenderSteadyAllocatedBytes is not null
+                    && session.ReceiveSteadyAllocatedBytes is not null
+                    && endpoint.ReceiveSteadyAllocatedBytes is not null
+                    && session.MainSteadyAllocatedBytes is not null
+                    && session.PresentSteadyAllocatedBytes is not null
+                )
+                {
+                    windowsClosed.Cancel();
+                }
+
+                Thread.Sleep(50);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        watcher.Start();
+        ClientResult result = session.Run(windowsClosed.Token);
+        windowsClosed.Cancel();
+        watcher.Join();
         log.WaitFor(IsClose, Generous);
         stop.Cancel();
         Assert.True(hostThread.Join(TimeSpan.FromSeconds(10)));
 
-        Assert.True(result.Ended);
+        Assert.True(result.Accepted);
         Assert.NotNull(endpoint.SenderSteadyAllocatedBytes);
         Assert.Equal(0, endpoint.SenderSteadyAllocatedBytes);
         Assert.NotNull(session.ReceiveSteadyAllocatedBytes);

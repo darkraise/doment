@@ -20,6 +20,11 @@ public sealed class MeasurementHarnessAcceptance
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
     private static readonly CaptureFormat Format = new(Width, Height, 120);
 
+    // The window counts published frames, but a worker that wakes late (a CPU-throttled runner) skips every frame the
+    // capture has passed, so a fixed run can end before the window closes. The test stops once the window closes; the
+    // budget only bounds the run (50 s at 120 fps).
+    private const uint SteadyWindowFrameBudget = 6000;
+
     private sealed class RecordingCapture(IFrameCapture inner, List<long> sequences) : IFrameCapture
     {
         public CaptureCapabilities Capabilities => inner.Capabilities;
@@ -326,13 +331,19 @@ public sealed class MeasurementHarnessAcceptance
             screen.Clock,
             ring,
             Format,
-            1400
+            SteadyWindowFrameBudget
         );
         Assert.Equal(MediaStartStatus.Ok, worker.Start());
 
-        Drain(ring, out RingTake final, out _);
+        while (
+            worker.SteadyAllocatedBytes is null
+            && ring.Take(Generous, CancellationToken.None, out RingLease lease) == RingTake.Lease
+        )
+        {
+            ring.Release(lease);
+        }
 
-        Assert.Equal(RingTake.End, final);
+        worker.Stop();
         Assert.NotNull(worker.SteadyAllocatedBytes);
         Assert.Equal(0, worker.SteadyAllocatedBytes);
     }
