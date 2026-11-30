@@ -5,7 +5,7 @@
 
 | # | Item | Assigned | Acceptance | State | Note |
 |---|---|---|---|---|---|
-| 1 | R11 A Linux agent and the command-line client connect over UDP through the test bench, exchange control messages, and carry a synthetic frame stream end to end. | docs/dforge/plans/2026-11-27-walking-skeleton.md | A1-A11, A17, A18, A20, A22-A26 | verify | A22 owed: CI check on both doment-linux machines and the acceptance job, after the owner pushes |
+| 1 | R11 A Linux agent and the command-line client connect over UDP through the test bench, exchange control messages, and carry a synthetic frame stream end to end. | docs/dforge/plans/2026-11-27-walking-skeleton.md | A1-A11, A17, A18, A20, A22-A26 | verify | A22 owed: CI check on both doment-linux machines and the acceptance job, after the owner pushes; blocked by bench row 36 and row 35 (a17) |
 | 2 | The capture seam IFrameCapture has its signature declared by the walking skeleton, with a simulated implementation in Doment.Simulation and one contract suite (docs/architecture.md, Platform seams). | docs/dforge/plans/2026-11-27-walking-skeleton.md | A12 | done | - |
 | 3 | The walking skeleton uses the in-process implementation of the worker link (docs/architecture.md, Worker link). | docs/dforge/plans/2026-11-27-walking-skeleton.md | A13-A15 | done | - |
 | 4 | The walking skeleton's synthetic stream runs in a simulation build of the agent; simulation never ships in a release binary (docs/architecture.md, Module map rules). | docs/dforge/plans/2026-11-27-walking-skeleton.md | A16, A19, A21 | done | - |
@@ -39,3 +39,4 @@
 | 32 | cv-9-3: a --timeout shorter than the 5 s Hello give-up exits 3, not 4 | - | - | deferred | parked at Task 9: spec section 5 lists both; whichever fires first decides |
 | 33 | Integration check outruns suite-run's 3600 s default timeout | - | - | deferred | discovered at Task 9: ruled to run with --timeout 7200 (gates.md notes about 58 minutes) |
 | 34 | dforge reviewer prompt's '(k more Minor left out)' line is rejected by task-step verdict | - | - | deferred | discovered at Tasks 6 and 8: a defect in the dforge plugin, not doment work |
+| 35 | Client a17 fails under load with Assert.NotNull: the media worker's steady-allocation window (frames 100 to 1,100) never closes (CI run 46392859691, check job, primary) | - | - | open | owner ruling 2026-11-30: fix next (dforge:systematic-debugging, then TDD); hypothesis, unverified: SimulatedCapture skips late frames and the worker stops at sequence 1499, so under CPU starvation fewer than 1,100 frames reach the counter; distinct from harness row 23 (bytes reported) |
