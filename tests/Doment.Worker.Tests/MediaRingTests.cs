@@ -146,6 +146,24 @@ public sealed class MediaRingTests
     }
 
     [Fact]
+    public void FirstWaitingTakeAllocatesNothing()
+    {
+        using var ring = new MediaRing(8, 8);
+        using var stop = new CancellationTokenSource();
+        Assert.True(ring.TryAcquire(out var slot));
+        ring.Publish(slot, 0, 8, true, true, 0, 0);
+        Assert.Equal(RingTake.Lease, ring.Take(Generous, stop.Token, out RingLease lease));
+        ring.Release(lease);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        RingTake take = ring.Take(TimeSpan.FromMilliseconds(20), stop.Token, out _);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(RingTake.Timeout, take);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void CancelWakesAWaitingTake()
     {
         using var ring = new MediaRing(8, 8);

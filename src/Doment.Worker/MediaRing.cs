@@ -104,6 +104,9 @@ public sealed class MediaRing : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(slots, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(slotBytes, 1);
+        // ManualResetEventSlim allocates its lock object on the first wait that blocks; take that here, so the
+        // consumer's first waiting Take does not allocate at steady state.
+        _signal.Wait(1);
         _buffers = new byte[slots][];
         _states = new SlotState[slots];
         _frameNumbers = new uint[slots];
