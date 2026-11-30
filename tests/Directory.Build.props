@@ -7,5 +7,12 @@
     <!-- CA1707: xUnit's Method_Scenario_Result names; CA1861: literal arrays in assertions; xUnit1051 asks every
          call to take TestContext.Current.CancellationToken, and these tests finish in milliseconds. -->
     <NoWarn>$(NoWarn);CA1707;CA1861;xUnit1051</NoWarn>
+    <!-- A background GC voids every thread's allocation context without lowering its alloc_bytes (.NET 10 gc.cpp,
+         void_allocation), so GC.GetAllocatedBytesForCurrentThread jumps by the unused part and the zero-allocation
+         tests fail under load. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- While Dynamic PGO's instrumented tier is active, a thread in a stalled socket call allocates 56 B (object
+         unidentified), so the zero-allocation windows fail under load; the shipped executables keep PGO. -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
 </Project>
