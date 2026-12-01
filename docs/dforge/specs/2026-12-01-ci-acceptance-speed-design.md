@@ -45,6 +45,12 @@ bench register row 36 (timing tests fail on CI) and CI register row 16 (the ~2 h
 12. **Pushes.** Asked whether the plan may push the probe branch, the work branch and the CI runs A11 and A12 need,
     dispatch workflow runs and delete the probe branches afterwards without asking each time. Answer: **"Yes, all of
     those (Recommended)"** — consented 2026-12-01. Master is pushed only at finishing.
+13. **Timing-bound tests off the gate** (2026-12-01, after §3.10 item 1's stop rule fired). Three probes failed the
+    same timing-bound tests with one test module at a time: three jobs sharing `primary` (run 46577589287), each job
+    alone on its machine (46589978326), and each alone with a 5-CPU quota (46606782489, throttling 1.4-2.4%). Asked:
+    measure the hosts' latency, take the timing-bound tests off the gating step, or rethink their bounds. Answer:
+    **"take them off the gate now, with a host measurement beside them; rethink the bounds later on that data"**
+    (§3.12). Bounds stay as they are (A13). Decision 1 stands: module parallelism stays at 1 on CI.
 
 Finish: merge
 
@@ -70,7 +76,8 @@ Worktree: in-place
 
 ## 2. Goal and scope
 
-- The test step fits a 3-CPU quota: timing-bound tests pass on the ghr runners without changing any test's bound.
+- The test step fits a 3-CPU quota: every test outside `build/timing-tests.txt` passes on the ghr runners without
+  changing any test's bound; the listed tests run in a reported step that does not gate (amended by decision 13).
 - A master push or same-repository pull request runs every acceptance case, with its longest job under 60 minutes.
 - A push to any other branch runs `check` and the quick suites, each job finishing within 40 minutes.
 - The whole-solution test step runs at most twice per full push: once in `check`, once in the shared record.
@@ -222,7 +229,9 @@ other hosts are busy, or the owner pausing them, puts one there.
 1. **Serial probe first.** Before the acceptance restructuring, a branch run with §3.1 and §3.2's workflow changes and
    a throwaway third matrix entry, so three 3-CPU jobs run at once, records each host's core count, each test step's
    duration and its `nr_throttled / nr_periods`. If any timing-bound test still fails: stop, record the failing tests
-   and the numbers in bench register row 36, and return to the owner; decision 1 is the owner's to reopen.
+   and the numbers in bench register row 36, and return to the owner; decision 1 is the owner's to reopen. (Amended
+   by decision 13: the stop rule fired; from then on it applies to tests not in `build/timing-tests.txt`, and the
+   three probe runs of decision 13 are its evidence: every test outside the list passed in all nine jobs.)
 2. **Fresh-workspace fixtures.** The first three-job run shows whether `run.sh` and
    `architecture-decisions.acceptance.sh` pass in a fresh workspace; until now they ran only after suite 2's builds
    (the repository-build spec notes the gate "needs a warm package cache"). A failure there is fixed in the scripts
@@ -246,6 +255,43 @@ other hosts are busy, or the owner pausing them, puts one there.
 
 Each amended statement gets a trailing `(amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md)`.
 
+### 3.12 Timing-bound tests in a reported step (decision 13)
+
+- **The list.** `build/timing-tests.txt` holds one fully qualified test method name per line; `#` lines and blank
+  lines are ignored. A Theory's name covers all its cases. It starts with the tests that failed in a one-module
+  `check.sh test` step on ghr in decision 13's probes, plus `RunTests.DelaysWithinBounds`, which asserts the same
+  delay and p99-lateness bounds as `a4` and `a5`:
+  `Doment.Bench.Tests.NetworkTestBenchAcceptance.a4_delay_and_jitter_bound_the_assigned_and_measured_delay`,
+  `Doment.Bench.Tests.NetworkTestBenchAcceptance.a5_p99_lateness_over_two_thousand_delayed_packets_is_at_most_five_milliseconds`,
+  `Doment.Bench.Tests.RunTests.DelaysWithinBounds`, `Doment.Bench.Tests.RunTests.RepliesRepeat`,
+  `Doment.EndToEnd.Tests.HarnessScenarioTests.Offset` and
+  `Doment.EndToEnd.Tests.MeasurementHarnessAcceptance.a3_the_offset_scenario_estimates_minus_1000_seconds_within_its_bound_and_receive_p50_is_near_zero`
+  (7 of 736 test cases, counted with `--list-tests` on 2026-12-01). A test joins the list only with a ghr job log
+  showing it failed on a time bound in a one-module test step, recorded in bench register row 36; it leaves the list
+  when its bound is rethought (decision 13's later step).
+- **`DOMENT_CHECK_TIMING_TESTS`** (read by `build/check.sh`): `run` (default; empty counts as unset) runs every test;
+  `skip` adds `--filter-not-method <name>` per list entry to the test step; `only` adds `--filter-method <name>` per
+  entry and `--ignore-exit-code 8`, since a module with no matching test exits 8. Any other value exits 2 before any
+  step with `check: DOMENT_CHECK_TIMING_TESTS must be run, skip or only, got '<value>'`; `skip` or `only` with a
+  missing list or one with no name exits 2 with `check: build/timing-tests.txt lists no test`.
+- **`build/ci.sh`** exports `DOMENT_CHECK_TIMING_TESTS=skip` for every mode, as it does `DOMENT_CHECK_TEST_MODULES=1`,
+  so the check job and every nested `check.sh` run (records included) leave the listed tests out. A new mode,
+  `timing`, prints a host block, runs `DOMENT_CHECK_TIMING_TESTS=only bash build/check.sh test`, prints an after block
+  and `ci: timing tests exit=<n>`, prints `::warning::timing-bound tests failed on <host>; not gating (bench register
+  row 36)` when `n` is not 0, and exits `n`.
+- **Host block.** Before: `ci: timing host=<hostname> nproc=<n> cpu.max=<runner cgroup cpu.max> clocksource=<current
+  clocksource> governor=<cpu0 scaling_governor, or unknown>` and a timer sample, `ci: timing timer 1000 waits of 1 ms,
+  overshoot p50 <us> us, p99 <us> us, max <us> us` (bash `read -t 0.001` on a pipe that never has data; no tool
+  beyond bash, sort and awk). After: `ci: timing steal=<delta of /proc/stat steal ticks> cpu.pressure some=<delta us>
+  full=<delta us>` from the runner cgroup's `cpu.pressure` totals; a value the host does not expose prints `unknown`.
+- **Workflow.** A step after the run step, `Timing-bound tests (reported, not gating)`, runs only for the `check`
+  entry: `if: ${{ !cancelled() && matrix.suite == 'check' }}`, `continue-on-error: true`, `timeout-minutes: 20`, run
+  `bash build/ci.sh timing`. Its failure shows on the step and as the warning, and the job stays green.
+- **Variable isolation.** `DOMENT_CHECK_TIMING_TESTS` joins §3.6's names: unset by the same suites, passed through by
+  the two repository-build suites.
+- **Local runs** keep `run`: `build/check.sh` alone still runs every test, so gate 1 and the development host see the
+  listed tests as before.
+
 ## Acceptance
 
 A1. [test, high] `build/check.sh test` passes `--max-parallel-test-modules 3` when `DOMENT_CHECK_TEST_MODULES` is unset or empty and `--max-parallel-test-modules 1` when it is `1`.
@@ -258,17 +304,21 @@ A7. [test, high] The workflow's matrix is `[check, acceptance-repo, acceptance-f
 A8. [test, high] With `ACCEPT_CHECK_LOG` naming an absent file, the two repository-build suites together make one `build/check.sh` run that reaches the test step, and the record helper prints `records: made <path>` once (shown on a stand-in tree with a stand-in `check.sh` that counts its calls).
 A9. [test, high] With `ACCEPT_CHECK_LOG` unset, each repository-build suite records its own full run and checks every case it checked before, except suite 2's A25 and suite 1's real-tree "build and test" step order, which runs on the new stand-in tree as `check.sh build aot`.
 A10. [test, neg, high] A record whose last line is not `exit=0` fails every case that reads it, naming the record and its first failed step; a record with no `<record>.left` fails A19's normal-run case naming the missing file; no record survives the `build/ci.sh` call that made it.
-A11. [test, high] After this change, three consecutive `full` runs of `CI` pass every entry on the three-job layout, with jobs on every host of the `doment-linux` pool among them and at least one run while a second run of the workflow is in progress, including the bench timing tests (`a4`, `a5`, `DelaysWithinBounds`) and `HarnessScenarioTests.Offset`; each run's `acceptance-repo` job takes under 60 minutes by `gh run view <id> --json jobs`; the run IDs, job durations and each test step's `nr_throttled / nr_periods` are recorded in bench register row 36.
+A11. [test, high] After this change, three consecutive `full` runs of `CI` pass every entry on the three-job layout, with jobs on every host of the `doment-linux` pool among them and at least one run while a second run of the workflow is in progress, with the tests of `build/timing-tests.txt` left out of every gating test step; each run's `acceptance-repo` job takes under 60 minutes by `gh run view <id> --json jobs`; the run IDs, job durations, each check job's timing step outcome with its failed tests, host block and after block are recorded in bench register row 36. (amended by decision 13)
 A12. [test, high] A push of a branch other than master after this change passes every entry, and each job takes under 40 minutes by `gh run view <id> --json jobs`.
 A13. [test, neg, high] No file under `tests/Doment.*` changes: no test's timing bound or assertion is loosened to fit the quota.
-A14. [demo, high] `docs/architecture.md`'s CI section and gate 5's Why in `docs/dforge/gates.md` describe the three jobs, the scope rule, serial test modules on CI and one measured duration with its run IDs, and each amended statement in the CI and repository-build specs carries its amendment note.
+A14. [demo, high] `docs/architecture.md`'s CI section and gate 5's Why in `docs/dforge/gates.md` describe the three jobs, the scope rule, serial test modules on CI, the reported timing step and one measured duration with its run IDs, and each amended statement in the CI and repository-build specs carries its amendment note.
+A15. [test, high] `build/check.sh test` passes no test filter when `DOMENT_CHECK_TIMING_TESTS` is unset, empty or `run`; one `--filter-not-method <name>` per list entry with `skip`; one `--filter-method <name>` per entry and `--ignore-exit-code 8` with `only`; `#` and blank lines of the list are not entries.
+A16. [test, neg, high] `build/check.sh` exits 2 before any step with `check: DOMENT_CHECK_TIMING_TESTS must be run, skip or only, got '<value>'` for `bogus`, and with `check: build/timing-tests.txt lists no test` for `skip` or `only` when the list is missing or holds only comments.
+A17. [test, high] Every mode of `build/ci.sh` exports `DOMENT_CHECK_TIMING_TESTS=skip`; `build/ci.sh timing` prints the host block, runs `check.sh test` with `only`, prints the after block and `ci: timing tests exit=<n>`, warns when `n` is not 0 and exits `n` (shown with stand-ins); the workflow's timing step runs only for `check`, with `continue-on-error: true` and `timeout-minutes: 20`.
 
 ## Riskiest assumption
 
 That running test modules one at a time keeps the timing-bound tests inside their bounds under ghr's 3-CPU quota on
 the CI runners, with three such jobs on a host at once. Evidence: on dev-linux under `CPUQuota=300%`, one module at a
 time passed all 736 tests and three at a time failed one (2026-12-01, one run each, §1); not yet seen on a ghr runner
-— the plan's first task verifies it (§3.10 item 1) and stops on a failure. A second assumption, that `run.sh` and
+— the plan's first task verifies it (§3.10 item 1) and stops on a failure. It failed for the tests now in
+`build/timing-tests.txt` and held for every other test (decision 13). A second assumption, that `run.sh` and
 `architecture-decisions.acceptance.sh` pass in a fresh workspace, is checked by the first three-job run (§3.10 item 2).
 
 ## Review rulings
