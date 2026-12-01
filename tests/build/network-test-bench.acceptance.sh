@@ -22,6 +22,10 @@ OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-bench-acc.XXXXXX")
 trap 'rm -rf "$OUTSIDE"' EXIT
 trap 'exit 143' TERM INT
 
+# shellcheck source=lib/records.sh
+source "$REPO_ROOT/tests/build/lib/records.sh"
+RECORDS_DIR=$OUTSIDE
+
 OUT=
 RC=0
 CASE=
@@ -61,10 +65,10 @@ t_A16() {
   [[ -n ${ACC_QUICK:-} ]] && return
   case_ "gates 1 to 3 through build/check.sh"
   rm -rf "$REPO_ROOT/artifacts/publish/doment-bench" "$REPO_ROOT/artifacts/publish/Doment.Bench"
-  ENVV=(DOMENT_ACC=1)
-  run "$REPO_ROOT" 3000 bash build/check.sh
-  CHECK_LOG=$OUTSIDE/check.log
-  { printf '%s\n' "$OUT"; echo "exit=$RC"; } > "$CHECK_LOG"
+  full_check_record "$REPO_ROOT"
+  CHECK_LOG=$(records_path)
+  OUT=$(sed '$d' "$CHECK_LOG")
+  RC=$(tail -n 1 "$CHECK_LOG" | sed -nE 's/^exit=([0-9]+)$/\1/p')
   has '^check: build ok$'
   has '^check: portable ok$'
   has '^check: aot ok$'

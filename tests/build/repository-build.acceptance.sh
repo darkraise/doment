@@ -26,6 +26,10 @@ T=$(mktemp -d "$REPO_ROOT/artifacts/acceptance/run.XXXXXX")
 trap 'rm -rf "$T"; rmdir "$REPO_ROOT/artifacts/acceptance" "$REPO_ROOT/artifacts" 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
 
+# shellcheck source=lib/records.sh
+source "$REPO_ROOT/tests/build/lib/records.sh"
+RECORDS_DIR=$T
+
 OUT=
 RC=0
 CASE=
@@ -206,8 +210,7 @@ EXECUTABLES=(
 t_A4() {
   case_ "check.sh aot"
   [[ -f $CHECK ]] || { note "no build/check.sh"; return 0; }
-  check_sh aot
-  rc_is 0
+  record_out
   has '^check: aot ok$'
   hasnt "$WARNING_RE"
 
@@ -362,8 +365,7 @@ t_portable_step() {
 t_A7() {
   case_ "check.sh portable"
   [[ -f $CHECK ]] || { note "no build/check.sh"; return 0; }
-  check_sh portable
-  rc_is 0
+  record_out
   has '^check: portable ok$'
   local p rid
   for p in Doment.Protocol Doment.Core Doment.Simulation Doment.Worker Doment.Host Doment.Client Doment.Server Doment.Cli Doment.Core.Tests Doment.Protocol.Tests Doment.Simulation.Tests Doment.Worker.Tests Doment.Host.Tests Doment.Client.Tests; do
@@ -442,17 +444,28 @@ check_sh() { # check_sh <args...>; ENVV holds NAME=value pairs for this call
   OUT=$(cd "$REPO_ROOT" && env "${ENVV[@]}" timeout 3000 bash "$CHECK" "$@" 2>&1) && RC=0 || RC=$?
 }
 
+# record_out: OUT and RC from the shared record of one full check.sh run (its output, then its exit), made on first
+# use; a record whose run failed is noted.
+record_out() {
+  local path why
+  full_check_record "$REPO_ROOT"
+  path=$(records_path)
+  why=$(record_ok "$path") || note "$why"
+  OUT=$(sed '$d' "$path")
+  RC=$(tail -n 1 "$path" | sed -nE 's/^exit=([0-9]+)$/\1/p')
+}
+
 t_A17() {
   case_ "check.sh test"
   [[ -f $CHECK ]] || { note "no build/check.sh"; return 0; }
-  check_sh test
+  record_out
   rc_is 0
   local first root
   first=$(head -n 1 <<<"$OUT")
   grep -Eq '^check: dotnet 10\.0\.4[0-9]{2} at /' <<<"$first" || note "first line is not 'check: dotnet 10.0.4nn at <dir>': $first"
   root=${first#* at }
   has '^check: test ok$'
-  eq "$(tail -n 1 <<<"$OUT")" "check: 1 steps run, 0 failed" "last line"
+  eq "$(tail -n 1 <<<"$OUT")" "check: 4 steps run, 0 failed" "last line"
 
   case_ "test host runtime"
   local probe=$T/probe
@@ -469,11 +482,14 @@ t_A17() {
 
 t_A18() {
   [[ -f $CHECK ]] || { note "no build/check.sh"; return 0; }
-  case_ "build and test"
-  check_sh build test
+  case_ "build and aot on a stand-in"
+  local d
+  d=$(standin aot-ok)
+  cp -r "$REPO_ROOT/tests/build/fixtures/aot-ok/." "$d/" || note "no tests/build/fixtures/aot-ok"
+  standin_check "$d" build aot
   rc_is 0
-  eq "$(grep -E '^check: (build|test) |^check: [0-9]+ steps' <<<"$OUT" | paste -sd '|')" \
-    "check: build ok|check: test ok|check: 2 steps run, 0 failed" "step lines"
+  eq "$(grep -E '^check: (build|aot) |^check: [0-9]+ steps' <<<"$OUT" | paste -sd '|')" \
+    "check: build ok|check: aot ok|check: 2 steps run, 0 failed" "step lines"
 
   case_ "failed build"
   # Not /nonexistent: some hosts create it as a home directory.
@@ -487,7 +503,7 @@ t_A18() {
   eq "$(tail -n 1 <<<"$OUT")" "check: 1 steps run, 1 failed" "last line"
 
   case_ "every step"
-  check_sh
+  record_out
   rc_is 0
   eq "$(grep -E '^check: [a-z]+ (ok|failed)$|^check: [0-9]+ steps' <<<"$OUT" | paste -sd '|')" \
     "check: build ok|check: portable ok|check: aot ok|check: test ok|check: 4 steps run, 0 failed" "step lines"
@@ -529,11 +545,14 @@ a19_none_left() { # a19_none_left <when>
 t_A19() {
   [[ -f $CHECK ]] || { note "no build/check.sh"; return 0; }
   A19_MARK=$$-$RANDOM
-  case_ "after build and test"
-  ENVV=("A19_MARK=$A19_MARK")
-  check_sh build test
-  rc_is 0
-  a19_none_left "build/check.sh build test"
+  case_ "after the full check"
+  record_out
+  local left
+  if left=$(record_left "$(records_path)"); then
+    [[ -z $left ]] || note "processes left after the full check: $(head -n 5 <<<"$left" | cut -c1-200)"
+  else
+    note "$left"
+  fi
 
   case_ "after a timeout"
   ENVV=("A19_MARK=$A19_MARK" DOMENT_CHECK_TIMEOUT=1)

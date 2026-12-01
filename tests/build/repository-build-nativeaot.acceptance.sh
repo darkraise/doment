@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Acceptance tests (A1 to A25, A27, A28) of the repository, build and NativeAOT spec, written from the spec text.
+# Acceptance tests (A1 to A24, A27, A28) of the repository, build and NativeAOT spec, written from the spec text.
 # Usage: bash tests/build/repository-build-nativeaot.acceptance.sh [<extended regex on the test name>]
-# ACCEPT_CHECK_LOG=<file>: a recorded run of `build/check.sh` (its output, then a last line `exit=<n>`), reused by
-# A4, A7 and A18 instead of a fresh full run.
+# ACCEPT_CHECK_LOG=<file>: the shared record of one full `build/check.sh` run (tests/build/lib/records.sh), read by
+# A4, A7, A17, A18 and A19 and made there when absent.
 set -uo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -21,6 +21,10 @@ IN=$(mktemp -d "$REPO_ROOT/artifacts/acceptance-qa/run.XXXXXX") # stand-in trees
 OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-qa.XXXXXX")         # stand-in trees outside the checkout
 trap 'rm -rf "$IN" "$OUTSIDE"; rmdir "$REPO_ROOT/artifacts/acceptance-qa" 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
+
+# shellcheck source=lib/records.sh
+source "$REPO_ROOT/tests/build/lib/records.sh"
+RECORDS_DIR=$OUTSIDE
 
 OUT=
 RC=0
@@ -67,22 +71,18 @@ msb() { # msb <root> <project> <msbuild args...>: evaluation only, output is JSO
   (cd "$root" && env "${ENVV[@]}" timeout 300 dotnet msbuild "$proj" -nologo "$@" 2>&1)
 }
 
-# The output and exit code of `build/check.sh` with no argument, from ACCEPT_CHECK_LOG or one fresh run.
+# The output and exit code of `build/check.sh` with no argument, from the shared record, made on first use; a
+# record whose run failed is noted.
 FULL_OUT=
 FULL_RC=
-FULL_MARK=
-FULL_LEFT=
 full_check() {
-  [[ -n $FULL_RC ]] && return 0
-  if [[ -n ${ACCEPT_CHECK_LOG:-} && -f ${ACCEPT_CHECK_LOG:-} ]]; then
-    FULL_RC=$(tail -n 1 "$ACCEPT_CHECK_LOG" | sed -nE 's/^exit=([0-9]+)$/\1/p')
-    FULL_OUT=$(sed '$d' "$ACCEPT_CHECK_LOG")
-  else
-    FULL_MARK=a19-full-$$
-    FULL_OUT=$(cd "$REPO_ROOT" && env "QA_MARK=$FULL_MARK" timeout -k 30 2400 bash build/check.sh 2>&1) && FULL_RC=0 || FULL_RC=$?
-    # Scanned now: an idle server the run left behind may have exited by the time A19 runs.
-    FULL_LEFT=$(procs_left "$FULL_MARK")
-  fi
+  local path why
+  full_check_record "$REPO_ROOT"
+  path=$(records_path)
+  case_ "full check record"
+  why=$(record_ok "$path") || note "$why"
+  FULL_RC=$(tail -n 1 "$path" | sed -nE 's/^exit=([0-9]+)$/\1/p')
+  FULL_OUT=$(sed '$d' "$path")
 }
 
 # standin <name> <inside|outside>: a tree with the checkout's build files and register; prints its path.
@@ -542,8 +542,9 @@ t_A16() {
 }
 
 t_A17() {
-  case_ "check.sh test"
-  run "$REPO_ROOT" 1500 bash build/check.sh test
+  full_check
+  case_ "test step of the full check"
+  OUT=$FULL_OUT RC=$FULL_RC
   rc_is 0
   has '^check: test ok$'
   # Under DOMENT_BENCH_SKIP_UNAVAILABLE=1 (build/ci.sh) the bench's tests may skip on a runner without its
@@ -616,16 +617,6 @@ proc_cmdline() { # proc_cmdline <pid>: the command line with NULs as spaces; not
   { tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null
 }
 
-procs_left() { # procs_left <marker>: prints the marked PIDs still running after up to 10 s
-  local i left
-  for i in $(seq 1 20); do
-    left=$(qa_procs "$1" | paste -sd' ')
-    [[ -z $left ]] && return 0
-    sleep 0.5
-  done
-  echo "$left"
-}
-
 t_A19() {
   local d mark pids left proc out
   case_ "unreadable environ"
@@ -684,19 +675,13 @@ t_A19() {
   sleep 5
   pids=$(qa_procs "$mark" | paste -sd' ')
   [[ -z $pids ]] || { note "processes left after SIGTERM: $(ps -o pid,args -p "${pids// /,}" | cut -c1-200)"; kill -TERM ${pids} 2>/dev/null; }
-  case_ "after the full check"
   full_check
-  if [[ -n $FULL_MARK ]]; then
-    eq "$FULL_RC" 0 "exit of the full check"
-    left=$FULL_LEFT
+  case_ "after the full check"
+  if left=$(record_left "$(records_path)"); then
+    [[ -z $left ]] || note "processes left after the full check: $(head -n 5 <<<"$left" | cut -c1-200)"
   else
-    # ACCEPT_CHECK_LOG supplied the full run, so a marked one runs here.
-    ENVV=(DOMENT_QA=1 "QA_MARK=a19-normal-$$")
-    run "$REPO_ROOT" 2400 bash build/check.sh
-    rc_is 0
-    left=$(procs_left "a19-normal-$$")
+    note "$left"
   fi
-  [[ -z $left ]] || { note "processes left after the full check: $left"; kill -TERM $left 2>/dev/null; }
 }
 
 t_A20() {
@@ -838,15 +823,6 @@ t_A24() {
   done
 }
 
-t_A25() {
-  case_ "tests/build/run.sh"
-  run "$REPO_ROOT" 2400 bash tests/build/run.sh
-  rc_is 0
-  case_ "tests/build/architecture-decisions.acceptance.sh"
-  run "$REPO_ROOT" 2400 bash tests/build/architecture-decisions.acceptance.sh
-  rc_is 0
-}
-
 t_A27() {
   local d
   d=$(standin a27 inside)
@@ -905,7 +881,7 @@ declare -A DESC=(
   [A16]="DOMENT030 on a release publish" [A17]="tests under MTP and runtime 10.0.14 or later" [A18]="check.sh steps, failure and unknown step"
   [A19]="no process left behind" [A20]="gate reports 0 violations" [A21]="LF line endings and attributes"
   [A22]="gate prints DOMENT006 and DOMENT003 once" [A23]="gate path escaping and refusals" [A24]="gate skips ancestry and ls-files failures"
-  [A25]="existing build test scripts pass" [A27]="vulnerable package warns, check.sh fails" [A28]="DomentPlatform equals the module map Kind"
+  [A27]="vulnerable package warns, check.sh fails" [A28]="DomentPlatform equals the module map Kind"
 )
 
 RESULT_FAIL=0

@@ -73,6 +73,8 @@ case ${DOMENT_CHECK_TIMING_TESTS:-run} in
     exit 2
     ;;
 esac
+# The root leads each line, so a stand-in tree's calls are told apart from the real tree's.
+[[ -z ${DOMENT_CHECK_CALL_LOG:-} ]] || echo "$ROOT check.sh${1+ $*}" >> "$DOMENT_CHECK_CALL_LOG"
 
 DOTNET=$(command -v dotnet) || {
   echo "check: no dotnet on PATH" >&2
