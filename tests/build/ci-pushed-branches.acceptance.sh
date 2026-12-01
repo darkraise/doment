@@ -11,7 +11,7 @@ export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPE
 # The CI job's own values must never reach a case: each case sets the inputs it relies on.
 unset DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
   GITHUB_ACTIONS DOMENT_CI_PIN_ON_MASTER DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB DOMENT_CI_FRAMEWORK RUNNER_TEMP \
-  DOMENT_CI_TUN
+  DOMENT_CI_TUN DOMENT_CHECK_TEST_MODULES
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_LFS_SKIP_SMUDGE=1
 export GIT_AUTHOR_NAME=acceptance GIT_AUTHOR_EMAIL=acceptance@doment.invalid
 export GIT_COMMITTER_NAME=acceptance GIT_COMMITTER_EMAIL=acceptance@doment.invalid
@@ -154,6 +154,23 @@ t_A6() {
   rc_is 0
   line_is 'ci: gate DOMENT_GATE_PIN_ON_MASTER=0'
   line_is 'stub build/gate.sh DOMENT_GATE_PIN_ON_MASTER=0 DOMENT_GATE_NO_FETCH=1'
+}
+
+t_A26() {
+  ci_setup a26
+  local s
+  # Dedicated stubs: the shared ones print only the gate variables, which t_A6 pins line by line.
+  for s in build/check.sh tests/build/repository-build.acceptance.sh; do
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "modules=${DOMENT_CHECK_TEST_MODULES-unset}"' > "$TREE/$s"
+  done
+  case_ "ci.sh check"
+  ci check
+  rc_is 0
+  line_is 'modules=1'
+  case_ "ci.sh acceptance"
+  ci acceptance
+  rc_is 0
+  line_is 'modules=1'
 }
 
 t_A9() {
@@ -418,7 +435,7 @@ declare -A DESC=(
   [A4]="acceptance runs every suite and fails on any" [A6]="check passes the pin switch to the gate only"
   [A9]="verify finds a leftover deploy key" [A11]="verify names a missing runner package"
   [A18]="verify checks framework cleanliness, free space and LFS" [A19]="check runs the gate after a failed check.sh"
-  [A25]="check.sh skips the build-server shutdown on CI" [usage]="ci.sh usage errors"
+  [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1" [usage]="ci.sh usage errors"
   [A6s]="pin-on-master expression" [A7]="triggers and fork guard" [A8]="self-hosted runner, actions pinned to SHAs"
   [A9s]="secret used once, read-only token" [A12]="concurrency cancels older branch runs" [A16]="every tests/build runner unsets the pin switch" [A23]="no tree file runs before the key"
 )

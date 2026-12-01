@@ -42,6 +42,10 @@ if [[ -n ${DOMENT_CHECK_TIMEOUT:-} && ! ${DOMENT_CHECK_TIMEOUT} =~ ^[1-9][0-9]*$
   echo "check: DOMENT_CHECK_TIMEOUT must be a whole number of seconds, got '$DOMENT_CHECK_TIMEOUT'" >&2
   exit 2
 fi
+if [[ -n ${DOMENT_CHECK_TEST_MODULES:-} && ! ${DOMENT_CHECK_TEST_MODULES} =~ ^[1-9][0-9]*$ ]]; then
+  echo "check: DOMENT_CHECK_TEST_MODULES must be a whole number of at least 1, got '$DOMENT_CHECK_TEST_MODULES'" >&2
+  exit 2
+fi
 
 DOTNET=$(command -v dotnet) || {
   echo "check: no dotnet on PATH" >&2
@@ -218,9 +222,11 @@ test_cause() {
 }
 
 step_test() {
-  # The modules mostly wait on wall-clock time, so three at a time costs each little; with all eight at once the
-  # host load pushed a timing-bound test past its bound (2026-11-29).
-  call 1200 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" --max-parallel-test-modules 3
+  # Local runs keep three modules at a time: the development host has no CPU quota, and with all eight at once its
+  # load pushed a timing-bound test past its bound (2026-11-29). CI sets 1 (build/ci.sh): ghr gives each runner a
+  # 3-CPU quota, and three modules at once push timing-bound tests past their bounds (bench register row 36).
+  call 1200 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" \
+    --max-parallel-test-modules "${DOMENT_CHECK_TEST_MODULES:-3}"
   if [[ $RC -ne 0 ]]; then
     test_cause
     [[ $TIMED_OUT -eq 0 && -s $CAUSE ]] || call_cause

@@ -613,6 +613,46 @@ t_A28() {
     "the linux projects"
 }
 
+t_A29() {
+  local d bin log v
+  d=$(standin a29)
+  bin=$T/a29-bin
+  log=$T/a29-dotnet.log
+  mkdir -p "$bin"
+  # A dotnet that logs its arguments and answers `test` with a passing summary, so only the test step's command
+  # line is under test.
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >> $(printf %q "$log")" \
+    'if [[ $1 == test ]]; then printf "Test run summary: Passed!\n  total: 1\n  failed: 0\n  succeeded: 1\n  skipped: 0\n"; fi' \
+    > "$bin/dotnet"
+  chmod +x "$bin/dotnet"
+  # a29_run <env args...>: runs the stand-in's check.sh test step with the stub first on PATH.
+  a29_run() {
+    : > "$log"
+    OUT=$(cd "$d" && env "$@" "PATH=$bin:$PATH" timeout 300 bash build/check.sh test 2>&1) && RC=0 || RC=$?
+  }
+  a29_modules() { grep -E '^test ' "$log" | grep -oE -- '--max-parallel-test-modules [^ ]+' || true; }
+
+  case_ "DOMENT_CHECK_TEST_MODULES unset"
+  a29_run -u DOMENT_CHECK_TEST_MODULES
+  rc_is 0
+  eq "$(a29_modules)" "--max-parallel-test-modules 3" "the test step's module parallelism"
+  case_ "DOMENT_CHECK_TEST_MODULES empty"
+  a29_run DOMENT_CHECK_TEST_MODULES=
+  rc_is 0
+  eq "$(a29_modules)" "--max-parallel-test-modules 3" "the test step's module parallelism"
+  case_ "DOMENT_CHECK_TEST_MODULES=1"
+  a29_run DOMENT_CHECK_TEST_MODULES=1
+  rc_is 0
+  eq "$(a29_modules)" "--max-parallel-test-modules 1" "the test step's module parallelism"
+  for v in 0 -1 two; do
+    case_ "DOMENT_CHECK_TEST_MODULES=$v"
+    a29_run "DOMENT_CHECK_TEST_MODULES=$v"
+    rc_is 2
+    has "^check: DOMENT_CHECK_TEST_MODULES must be a whole number of at least 1, got '$v'\$"
+    [[ ! -s $log ]] || note "check.sh called dotnet before refusing the value: $(head -n 3 "$log")"
+  done
+}
+
 # The framework's .editorconfig as doment adopts it: without the DRUI020 line and the comment block directly above
 # it, and with LF line endings.
 framework_editorconfig() {
@@ -695,6 +735,7 @@ TESTS=(
   "A21: every tracked text file is LF in the index and attributes force LF; binaries are not text|t_A21"
   "A27: a known-vulnerable package warns in a plain build and fails build/check.sh build|t_A27"
   "A28: each solution project's DomentPlatform matches its module map Kind and the linux projects are Doment.Agent, Doment.Bench, Doment.Bench.Tests and Doment.EndToEnd.Tests|t_A28"
+  "A29: build/check.sh test takes its module parallelism from DOMENT_CHECK_TEST_MODULES, default 3|t_A29"
 )
 
 passed=0

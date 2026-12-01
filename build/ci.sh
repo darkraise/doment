@@ -107,6 +107,9 @@ verify() {
 # The CI runners refuse unprivileged user namespaces (AppArmor), so the tests that start the network test bench
 # skip there instead of failing; local runs leave this unset and keep failing on a missing prerequisite.
 export DOMENT_BENCH_SKIP_UNAVAILABLE=1
+# Test modules run one at a time on CI: ghr gives each runner a 3-CPU quota, under which three modules at once
+# push timing-bound tests past their bounds (bench register row 36).
+export DOMENT_CHECK_TEST_MODULES=1
 
 check() {
   local rc=0 pin=0 line skipped=0
