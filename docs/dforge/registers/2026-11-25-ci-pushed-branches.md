@@ -1,7 +1,7 @@
 # CI for pushed branches — requirements
 
 **Source:** docs/dforge/specs/2026-11-24-doment-design.md, section 6, epic "CI for pushed branches"; docs/architecture.md, "Rules handed to later epics", "CI for pushed branches"
-**Covers:** docs/dforge/specs/2026-11-25-ci-pushed-branches-design.md
+**Covers:** docs/dforge/specs/2026-11-25-ci-pushed-branches-design.md, docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md
 
 | # | Item | Assigned | Acceptance | State | Note |
 |---|---|---|---|---|---|
@@ -20,4 +20,4 @@
 | 13 | Plan Task 6: gh run list right after gh pr create can return no run, so gh run watch null fails | - | - | deferred | Task 6 ruling: loud failure, the session re-polls |
 | 14 | tests/build/ci-pushed-branches.qa.acceptance.sh reads only the 100 latest runs for A10, A20 and A24 | - | - | deferred | final-residual R4: nothing runs the QA suite; the cases fail loudly |
 | 15 | tests/build/ci-pushed-branches.qa.acceptance.sh A13 copies /usr/local/share/dotnet by a fixed path | - | - | deferred | final-residual R5: nothing runs the QA suite; CI covers A13's second half |
-| 16 | Shorten the ~2 h acceptance job: 7 nested full check.sh runs, A25 run.sh 27 min, A4 NativeAOT 14 min; proposed: A18/A19 onto a stand-in solution, dedupe A17-A19/A2/A16 across the two repository-build suites, A25 only when build files change | - | - | deferred | owner ruling 2026-11-30: take on after bench row 36 (timing) is settled, as a spec amendment through dforge:brainstorming |
+| 16 | Shorten the ~2 h acceptance job: 7 nested full check.sh runs, A25 run.sh 27 min, A4 NativeAOT 14 min; proposed: A18/A19 onto a stand-in solution, dedupe A17-A19/A2/A16 across the two repository-build suites, A25 only when build files change | docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md | - | doing | owner ruling 2026-11-30: take on after bench row 36 (timing) is settled, as a spec amendment through dforge:brainstorming |
