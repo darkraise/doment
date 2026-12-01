@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# CI entry points: build/ci.sh verify|check|acceptance. The workflow runs every step after the framework checkout here.
+# CI entry points: build/ci.sh verify|check|timing|acceptance. The workflow runs every step after the framework
+# checkout here.
 set -uo pipefail
 
 # The tree that holds this script, found without git, as build/check.sh finds it.
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 usage() {
-  echo "usage: build/ci.sh verify|check|acceptance" >&2
+  echo "usage: build/ci.sh verify|check|timing|acceptance" >&2
   exit 2
 }
 [[ $# -eq 1 ]] || usage
@@ -110,6 +111,9 @@ export DOMENT_BENCH_SKIP_UNAVAILABLE=1
 # Test modules run one at a time on CI: ghr gives each runner a 3-CPU quota, under which three modules at once
 # push timing-bound tests past their bounds (bench register row 36).
 export DOMENT_CHECK_TEST_MODULES=1
+# The tests of build/timing-tests.txt miss their bounds on ghr whatever the quota or the load from other jobs (spec
+# decision 13), so every gating test step leaves them out and `timing` runs them in a step that does not gate.
+export DOMENT_CHECK_TIMING_TESTS=skip
 
 check() {
   local rc=0 pin=0 line skipped=0
@@ -125,6 +129,64 @@ check() {
   [[ ${DOMENT_CI_PIN_ON_MASTER:-} == 1 ]] && pin=1
   echo "ci: gate DOMENT_GATE_PIN_ON_MASTER=$pin"
   DOMENT_GATE_NO_FETCH=1 DOMENT_GATE_PIN_ON_MASTER=$pin bash "$ROOT/build/gate.sh" || rc=1
+  return "$rc"
+}
+
+# timing_read <file>: the file's first line, or `unknown` when the host does not expose it.
+timing_read() {
+  local v=unknown
+  [[ -r $1 ]] && IFS= read -r v < "$1"
+  printf '%s\n' "${v:-unknown}"
+}
+
+# timing_counters <cgroup dir>: `<steal ticks> <cpu.pressure some total> <full total>`, each `unknown` when absent.
+timing_counters() {
+  local steal=unknown some=unknown full=unknown kind rest
+  [[ -r /proc/stat ]] && read -r _ _ _ _ _ _ _ _ steal _ < /proc/stat
+  if [[ -r $1/cpu.pressure ]]; then
+    while read -r kind rest; do
+      [[ $rest =~ total=([0-9]+) ]] || continue
+      [[ $kind == some ]] && some=${BASH_REMATCH[1]}
+      [[ $kind == full ]] && full=${BASH_REMATCH[1]}
+    done < "$1/cpu.pressure"
+  fi
+  echo "${steal:-unknown} $some $full"
+}
+
+timing_delta() { [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] && echo $(($2 - $1)) || echo unknown; }
+
+# timing_timer: how late 1000 waits of 1 ms wake. The read end of a pipe opened read-write never sees data or end of
+# file, so `read -t` always times out, with no tool the stand-in trees lack.
+timing_timer() {
+  local fd i t0 t1
+  exec {fd}<> <(:)
+  for ((i = 0; i < 1000; i++)); do
+    t0=${EPOCHREALTIME/./}
+    read -r -t 0.001 -u "$fd" _
+    t1=${EPOCHREALTIME/./}
+    echo $((t1 - t0 - 1000))
+  done | sort -n | awk '{ v[NR] = $1 } END {
+    printf "ci: timing timer 1000 waits of 1 ms, overshoot p50 %d us, p99 %d us, max %d us\n", v[500], v[990], v[NR] }'
+  exec {fd}<&-
+}
+
+timing() {
+  local line cg=/sys/fs/cgroup host=${HOSTNAME:-unknown} nproc=unknown rc=0 before after
+  while IFS= read -r line; do
+    [[ $line == 0::* ]] && cg=/sys/fs/cgroup${line#0::}
+  done < /proc/self/cgroup
+  command -v nproc > /dev/null && nproc=$(nproc)
+  echo "ci: timing host=$host nproc=$nproc cpu.max=$(timing_read "$cg/cpu.max")" \
+    "clocksource=$(timing_read /sys/devices/system/clocksource/clocksource0/current_clocksource)" \
+    "governor=$(timing_read /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)"
+  timing_timer
+  read -r -a before < <(timing_counters "$cg")
+  DOMENT_CHECK_TIMING_TESTS=only bash "$ROOT/build/check.sh" test 2>&1 || rc=$?
+  read -r -a after < <(timing_counters "$cg")
+  echo "ci: timing steal=$(timing_delta "${before[0]}" "${after[0]}")" \
+    "cpu.pressure some=$(timing_delta "${before[1]}" "${after[1]}") full=$(timing_delta "${before[2]}" "${after[2]}")"
+  echo "ci: timing tests exit=$rc"
+  [[ $rc -eq 0 ]] || echo "::warning::timing-bound tests failed on $host; not gating (bench register row 36)"
   return "$rc"
 }
 
@@ -144,6 +206,7 @@ acceptance() {
 case $1 in
   verify) verify ;;
   check) check ;;
+  timing) timing ;;
   acceptance) acceptance ;;
   *) usage ;;
 esac

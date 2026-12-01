@@ -275,6 +275,39 @@ t_A19() {
   rc_is 0
 }
 
+t_A32() {
+  ci_setup a32
+  local s step
+  ln -s "$(command -v nproc)" "$TREE/sys/nproc"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "timing=${DOMENT_CHECK_TIMING_TESTS-unset} args=$*"' 'exit "${STUB_RC:-0}"' \
+    > "$TREE/build/check.sh"
+  case_ "ci.sh check"
+  ci check
+  line_is 'timing=skip args='
+  case_ "ci.sh timing"
+  ci timing
+  rc_is 0
+  eq "$(grep -E '^(ci: timing|timing=)' <<<"$OUT" | sed -E \
+    -e 's/^ci: timing host=[^ ]+ nproc=[0-9]+ cpu\.max=.+ clocksource=[^ ]+ governor=[^ ]+$/HOST/' \
+    -e 's/^ci: timing timer 1000 waits of 1 ms, overshoot p50 -?[0-9]+ us, p99 -?[0-9]+ us, max -?[0-9]+ us$/TIMER/' \
+    -e 's/^ci: timing steal=[^ ]+ cpu\.pressure some=[^ ]+ full=[^ ]+$/AFTER/' | paste -sd' ')" \
+    "HOST TIMER timing=only args=test AFTER ci: timing tests exit=0" "the timing mode's lines in order"
+  hasnt '^::warning::'
+  case_ "ci.sh timing with failing timing tests"
+  CI_ENV=(STUB_RC=1)
+  ci timing
+  CI_ENV=()
+  rc_is 1
+  line_is 'ci: timing tests exit=1'
+  has '^::warning::timing-bound tests failed on [^ ]+; not gating \(bench register row 36\)$'
+  case_ "the workflow's timing step"
+  step=$(step_with "$REPO_ROOT/.github/workflows/ci.yml" '^ *- name: Timing-bound tests \(reported, not gating\)$')
+  [[ -n $step ]] || { note "no step named 'Timing-bound tests (reported, not gating)'"; return; }
+  for s in "if: \${{ !cancelled() && matrix.suite == 'check' }}" 'continue-on-error: true' 'timeout-minutes: 20' \
+    'run: bash build/ci.sh timing'; do
+    grep -Fq -- "        $s" <<<"$step" || note "the timing step lacks '$s'"
+  done
+}
 t_usage() {
   ci_setup usage
   local args
@@ -284,7 +317,7 @@ t_usage() {
     # shellcheck disable=SC2086 # each row is a word list
     run "$TREE" 60 bash -c 'bash build/ci.sh "$@" 2>&1 > /dev/null' _ $args
     rc_is 2
-    line_is 'usage: build/ci.sh verify|check|acceptance'
+    line_is 'usage: build/ci.sh verify|check|timing|acceptance'
   done
 }
 
@@ -435,7 +468,8 @@ declare -A DESC=(
   [A4]="acceptance runs every suite and fails on any" [A6]="check passes the pin switch to the gate only"
   [A9]="verify finds a leftover deploy key" [A11]="verify names a missing runner package"
   [A18]="verify checks framework cleanliness, free space and LFS" [A19]="check runs the gate after a failed check.sh"
-  [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1" [usage]="ci.sh usage errors"
+  [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1"
+  [A32]="timing mode, the skip export and the timing step" [usage]="ci.sh usage errors"
   [A6s]="pin-on-master expression" [A7]="triggers and fork guard" [A8]="self-hosted runner, actions pinned to SHAs"
   [A9s]="secret used once, read-only token" [A12]="concurrency cancels older branch runs" [A16]="every tests/build runner unsets the pin switch" [A23]="no tree file runs before the key"
 )

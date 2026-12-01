@@ -1,0 +1,12 @@
+# Timing-bound tests that miss their bounds on the ghr runners whatever the CPU quota or the load from other jobs
+# (spec docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md, decision 13 and section 3.12; bench register
+# row 36). build/ci.sh leaves them out of every gating test step and runs them in the reported `timing` step.
+# One fully qualified test method name per line; a Theory's name covers all its cases.
+# A test joins only with a ghr job log showing it failed on a time bound in a one-module test step, recorded in row
+# 36; it leaves when its bound is rethought.
+Doment.Bench.Tests.NetworkTestBenchAcceptance.a4_delay_and_jitter_bound_the_assigned_and_measured_delay
+Doment.Bench.Tests.NetworkTestBenchAcceptance.a5_p99_lateness_over_two_thousand_delayed_packets_is_at_most_five_milliseconds
+Doment.Bench.Tests.RunTests.DelaysWithinBounds
+Doment.Bench.Tests.RunTests.RepliesRepeat
+Doment.EndToEnd.Tests.HarnessScenarioTests.Offset
+Doment.EndToEnd.Tests.MeasurementHarnessAcceptance.a3_the_offset_scenario_estimates_minus_1000_seconds_within_its_bound_and_receive_p50_is_near_zero

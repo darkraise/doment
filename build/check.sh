@@ -46,6 +46,33 @@ if [[ -n ${DOMENT_CHECK_TEST_MODULES:-} && ! ${DOMENT_CHECK_TEST_MODULES} =~ ^[1
   echo "check: DOMENT_CHECK_TEST_MODULES must be a whole number of at least 1, got '$DOMENT_CHECK_TEST_MODULES'" >&2
   exit 2
 fi
+# The tests of build/timing-tests.txt: every test runs (`run`), all but them (`skip`, as on CI) or only them (`only`).
+TIMING_FILTERS=()
+case ${DOMENT_CHECK_TIMING_TESTS:-run} in
+  run) ;;
+  skip | only)
+    if [[ -r $ROOT/build/timing-tests.txt ]]; then
+      while IFS= read -r entry || [[ -n $entry ]]; do
+        [[ -z $entry || $entry == \#* ]] && continue
+        if [[ $DOMENT_CHECK_TIMING_TESTS == skip ]]; then
+          TIMING_FILTERS+=(--filter-not-method "$entry")
+        else
+          TIMING_FILTERS+=(--filter-method "$entry")
+        fi
+      done < "$ROOT/build/timing-tests.txt"
+    fi
+    if [[ ${#TIMING_FILTERS[@]} -eq 0 ]]; then
+      echo "check: build/timing-tests.txt lists no test" >&2
+      exit 2
+    fi
+    # Every module that holds none of the listed tests exits 8, "zero tests ran".
+    [[ $DOMENT_CHECK_TIMING_TESTS == only ]] && TIMING_FILTERS+=(--ignore-exit-code 8)
+    ;;
+  *)
+    echo "check: DOMENT_CHECK_TIMING_TESTS must be run, skip or only, got '$DOMENT_CHECK_TIMING_TESTS'" >&2
+    exit 2
+    ;;
+esac
 
 DOTNET=$(command -v dotnet) || {
   echo "check: no dotnet on PATH" >&2
@@ -227,7 +254,7 @@ step_test() {
   # 3-CPU quota, and three modules at once push timing-bound tests past their bounds (bench register row 36).
   # 1500 s is 1.5 times the longest one-module test step on ghr, 961 s (run 46606782489), rounded up to a minute.
   call 1500 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" \
-    --max-parallel-test-modules "${DOMENT_CHECK_TEST_MODULES:-3}"
+    --max-parallel-test-modules "${DOMENT_CHECK_TEST_MODULES:-3}" "${TIMING_FILTERS[@]}"
   if [[ $RC -ne 0 ]]; then
     test_cause
     [[ $TIMED_OUT -eq 0 && -s $CAUSE ]] || call_cause

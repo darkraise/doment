@@ -102,3 +102,11 @@ jobs:
         env:
           DOMENT_CI_PIN_ON_MASTER: ${{ matrix.suite == 'check' && ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && '1' || '0' }}
         run: bash build/ci.sh ${{ matrix.suite }}
+
+      # The tests of build/timing-tests.txt miss their bounds on these runners whatever the quota or the load from
+      # other jobs (bench register row 36), so they run here, reported but not gating.
+      - name: Timing-bound tests (reported, not gating)
+        if: ${{ !cancelled() && matrix.suite == 'check' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: bash build/ci.sh timing

@@ -653,6 +653,69 @@ t_A29() {
   done
 }
 
+t_A30() {
+  local d bin log v entry asm method
+  d=$(standin a30)
+  bin=$T/a30-bin
+  log=$T/a30-dotnet.log
+  mkdir -p "$bin"
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >> $(printf %q "$log")" \
+    'if [[ $1 == test ]]; then printf "Test run summary: Passed!\n  total: 1\n  failed: 0\n  succeeded: 1\n  skipped: 0\n"; fi' \
+    > "$bin/dotnet"
+  chmod +x "$bin/dotnet"
+  printf '%s\n' '# timing-bound tests' '' 'A.B.c' 'D.E.f' > "$d/build/timing-tests.txt"
+  a30_run() {
+    : > "$log"
+    OUT=$(cd "$d" && env "$@" "PATH=$bin:$PATH" timeout 300 bash build/check.sh test 2>&1) && RC=0 || RC=$?
+  }
+  a30_filters() { grep -E '^test ' "$log" | grep -oE -- '--(filter-[a-z-]+|ignore-exit-code) [^ ]+' | paste -sd' ' || true; }
+
+  case_ "DOMENT_CHECK_TIMING_TESTS unset"
+  a30_run -u DOMENT_CHECK_TIMING_TESTS
+  rc_is 0
+  eq "$(a30_filters)" "" "the test step's filters"
+  for v in "" run; do
+    case_ "DOMENT_CHECK_TIMING_TESTS='$v'"
+    a30_run "DOMENT_CHECK_TIMING_TESTS=$v"
+    rc_is 0
+    eq "$(a30_filters)" "" "the test step's filters"
+  done
+  case_ "DOMENT_CHECK_TIMING_TESTS=skip"
+  a30_run DOMENT_CHECK_TIMING_TESTS=skip
+  rc_is 0
+  eq "$(a30_filters)" "--filter-not-method A.B.c --filter-not-method D.E.f" "the test step's filters"
+  case_ "DOMENT_CHECK_TIMING_TESTS=only"
+  a30_run DOMENT_CHECK_TIMING_TESTS=only
+  rc_is 0
+  eq "$(a30_filters)" "--filter-method A.B.c --filter-method D.E.f --ignore-exit-code 8" "the test step's filters"
+  case_ "DOMENT_CHECK_TIMING_TESTS=bogus"
+  a30_run DOMENT_CHECK_TIMING_TESTS=bogus
+  rc_is 2
+  has "^check: DOMENT_CHECK_TIMING_TESTS must be run, skip or only, got 'bogus'\$"
+  [[ ! -s $log ]] || note "check.sh called dotnet before refusing the value: $(head -n 3 "$log")"
+  case_ "skip with a list of only comments"
+  printf '%s\n' '# none yet' > "$d/build/timing-tests.txt"
+  a30_run DOMENT_CHECK_TIMING_TESTS=skip
+  rc_is 2
+  has '^check: build/timing-tests.txt lists no test$'
+  [[ ! -s $log ]] || note "check.sh called dotnet with an empty list: $(head -n 3 "$log")"
+  case_ "only with no list"
+  rm "$d/build/timing-tests.txt"
+  a30_run DOMENT_CHECK_TIMING_TESTS=only
+  rc_is 2
+  has '^check: build/timing-tests.txt lists no test$'
+  [[ ! -s $log ]] || note "check.sh called dotnet with no list: $(head -n 3 "$log")"
+
+  case_ "every entry of build/timing-tests.txt names a declared test method"
+  [[ -f $REPO_ROOT/build/timing-tests.txt ]] || { note "build/timing-tests.txt is missing"; return; }
+  while IFS= read -r entry; do
+    [[ -z $entry || $entry == \#* ]] && continue
+    asm=$(cut -d. -f1-3 <<<"$entry")
+    method=${entry##*.}
+    grep -rqF -- "void $method(" "$REPO_ROOT/tests/$asm" 2> /dev/null || note "no 'void $method(' under tests/$asm for $entry"
+  done < "$REPO_ROOT/build/timing-tests.txt"
+}
+
 # The framework's .editorconfig as doment adopts it: without the DRUI020 line and the comment block directly above
 # it, and with LF line endings.
 framework_editorconfig() {
@@ -736,6 +799,7 @@ TESTS=(
   "A27: a known-vulnerable package warns in a plain build and fails build/check.sh build|t_A27"
   "A28: each solution project's DomentPlatform matches its module map Kind and the linux projects are Doment.Agent, Doment.Bench, Doment.Bench.Tests and Doment.EndToEnd.Tests|t_A28"
   "A29: build/check.sh test takes its module parallelism from DOMENT_CHECK_TEST_MODULES, default 3|t_A29"
+  "A30: build/check.sh test leaves out, runs only or runs every test of build/timing-tests.txt per DOMENT_CHECK_TIMING_TESTS|t_A30"
 )
 
 passed=0
