@@ -9,7 +9,8 @@ FILTER=${1:-}
 export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 # The CI job's own values must never reach a case: each case sets the inputs it relies on.
-unset DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
+unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
+  DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
   GITHUB_ACTIONS DOMENT_CI_PIN_ON_MASTER DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB DOMENT_CI_FRAMEWORK RUNNER_TEMP \
   DOMENT_CI_TUN DOMENT_CHECK_TEST_MODULES
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_LFS_SKIP_SMUDGE=1
@@ -368,6 +369,66 @@ t_A19() {
   rc_is 0
 }
 
+records_tree() { # records_tree <name> <check.sh lines...>: $TREE with a stand-in build/check.sh that counts calls
+  TREE=$OUTSIDE/$1
+  mkdir -p "$TREE/build"
+  printf '%s\n' '#!/usr/bin/env bash' "echo call >> $(printf %q "$TREE/calls")" "${@:2}" > "$TREE/build/check.sh"
+}
+t_A28() {
+  records_tree a28 'sleep 300 > /dev/null 2>&1 &' 'echo "check: build ok"' 'echo "check: test ok"' \
+    'echo "check: 2 steps run, 0 failed"' 'exit 0'
+  local log=$OUTSIDE/a28-record/check.log out
+  mkdir -p "${log%/*}"
+  out=$(
+    export ACCEPT_CHECK_LOG=$log
+    # shellcheck source=lib/records.sh
+    (source "$REPO_ROOT/tests/build/lib/records.sh" && full_check_record "$TREE")
+    (source "$REPO_ROOT/tests/build/lib/records.sh" && full_check_record "$TREE")
+  )
+  OUT=$out
+  case_ "one run, one made line"
+  eq "$(wc -l < "$TREE/calls" 2> /dev/null)" 1 "check.sh calls"
+  count_is "^records: made $log\$" 1
+  case_ "the record"
+  eq "$(tail -n 1 "$log" 2> /dev/null)" "exit=0" "the record's last line"
+  OUT=$(source "$REPO_ROOT/tests/build/lib/records.sh" && record_ok "$log" && echo ok)
+  line_is ok
+  case_ "the left processes"
+  OUT=$(cat "$log.left" 2> /dev/null)
+  count_is 'sleep 300' 1
+  local pid
+  for pid in $(grep -oE '^[0-9]+' "$log.left" 2> /dev/null); do
+    ! kill -0 "$pid" 2> /dev/null || note "left process $pid still runs"
+  done
+}
+t_A29() {
+  records_tree a29 'echo "check: build ok"' 'echo "check: test failed"' 'echo "    failed X.Y (1s)"' \
+    'echo "check: 2 steps run, 1 failed"' 'exit 1'
+  local log=$OUTSIDE/a29-record/check.log
+  mkdir -p "${log%/*}"
+  OUT=$(export ACCEPT_CHECK_LOG=$log && source "$REPO_ROOT/tests/build/lib/records.sh" && full_check_record "$TREE")
+  case_ "the failed step is printed once"
+  count_is '^check: test failed$' 1
+  count_is '^    failed X\.Y \(1s\)$' 1
+  case_ "record_ok"
+  OUT=$(source "$REPO_ROOT/tests/build/lib/records.sh" && record_ok "$log" && echo ok)
+  line_is "record $log: check.sh exited 1, first failed step: test"
+  hasnt '^ok$'
+}
+t_A30() {
+  local log=$OUTSIDE/a30/check.log
+  mkdir -p "${log%/*}"
+  echo exit=0 > "$log"
+  case_ "record_left without .left"
+  OUT=$(source "$REPO_ROOT/tests/build/lib/records.sh" && record_left "$log" && echo ok)
+  line_is "record $log: no $log.left beside it"
+  hasnt '^ok$'
+}
+t_A31() {
+  case_ "records_path without ACCEPT_CHECK_LOG"
+  OUT=$(unset ACCEPT_CHECK_LOG && RECORDS_DIR=$OUTSIDE/a31 && source "$REPO_ROOT/tests/build/lib/records.sh" && records_path)
+  line_is "$OUTSIDE/a31/check.log"
+}
 t_A32() {
   ci_setup a32
   local s step
@@ -519,6 +580,11 @@ t_A16() {
     case_ "unset line of ${f##*/}"
     OUT=$(sed -n '/^unset /,/[^\\]$/p' "$f")
     has '(^|[[:space:]])DOMENT_GATE_PIN_ON_MASTER([[:space:]]|\\|$)'
+    case ${f##*/} in repository-build.acceptance.sh | repository-build-nativeaot.acceptance.sh) continue ;; esac
+    local n
+    for n in DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG; do
+      has "(^|[[:space:]])$n([[:space:]]|\\\\|\$)"
+    done
   done
 }
 
@@ -564,6 +630,8 @@ declare -A DESC=(
   [A18]="verify checks framework cleanliness, free space and LFS" [A19]="check runs the gate after a failed check.sh"
   [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1"
   [A27]="three-entry matrix, run step and scope per event"
+  [A28]="the record is made once and lists left processes" [A29]="a failed record fails its readers"
+  [A30]="a record without .left fails" [A31]="records_path without ACCEPT_CHECK_LOG"
   [A32]="timing mode, the skip export and the timing step" [usage]="ci.sh usage errors"
   [A6s]="pin-on-master expression" [A7]="triggers and fork guard" [A8]="self-hosted runner, actions pinned to SHAs"
   [A9s]="secret used once, read-only token" [A12]="concurrency cancels older branch runs" [A16]="every tests/build runner unsets the pin switch" [A23]="no tree file runs before the key"

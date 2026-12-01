@@ -7,7 +7,8 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 FILTER=${1:-}
 
 # The CI job's own values must never reach a case.
-unset DOMENT_GATE_PIN_ON_MASTER DOMENT_GATE_NO_FETCH GITHUB_ACTIONS
+unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
+  DOMENT_GATE_PIN_ON_MASTER DOMENT_GATE_NO_FETCH GITHUB_ACTIONS
 
 OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-harness-qa.XXXXXX") && [[ -n $OUTSIDE ]] || {
   echo "cannot create a temporary directory" >&2
