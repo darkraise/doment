@@ -274,13 +274,13 @@ t_A8() {
   local t=$S/a8 combo a b c d rc want i names
   mk_tree "$t"
   export QA_LOG=$S/a8.log
-  local order="repository-build.acceptance.sh,repository-build-nativeaot.acceptance.sh,ci-pushed-branches.acceptance.sh,gates-declared.acceptance.sh,walking-skeleton.acceptance.sh,measurement-harness.acceptance.sh"
+  local order="repository-build.acceptance.sh,repository-build-nativeaot.acceptance.sh,run.sh,architecture-decisions.acceptance.sh,ci-pushed-branches.acceptance.sh,gates-declared.acceptance.sh,walking-skeleton.acceptance.sh,measurement-harness.acceptance.sh"
   stand_in "$t/tests/build/run.sh" 0
   stand_in "$t/tests/build/architecture-decisions.acceptance.sh" 0
   stand_in "$t/tests/build/walking-skeleton.acceptance.sh" 0
   stand_in "$t/tests/build/measurement-harness.acceptance.sh" 0
   local suites=(tests/build/repository-build.acceptance.sh tests/build/repository-build-nativeaot.acceptance.sh
-    tests/build/ci-pushed-branches.acceptance.sh tests/build/gates-declared.acceptance.sh
+    tests/build/run.sh tests/build/architecture-decisions.acceptance.sh tests/build/ci-pushed-branches.acceptance.sh tests/build/gates-declared.acceptance.sh
     tests/build/walking-skeleton.acceptance.sh tests/build/measurement-harness.acceptance.sh)
   for combo in "0 0 0 0" "3 0 0 0" "0 4 0 0" "0 0 5 0" "0 0 0 6" "3 4 0 0" "0 0 5 6" "3 0 0 6" "3 4 5 6" "0 4 5 0" "3 0 5 0" "0 4 0 6" "3 4 5 0" "3 4 0 6" "3 0 5 6" "0 4 5 6"; do
     read -r a b c d <<<"$combo"
@@ -296,7 +296,7 @@ t_A8() {
     names=$(cut -d' ' -f1 "$QA_LOG" | paste -sd,)
     eq "$names" "$order" "suites run, in order, each once"
     i=0
-    for rc in "$a" "$b" "$c" "$d" 0 0; do
+    for rc in "$a" "$b" 0 0 "$c" "$d" 0 0; do
       has "^ci: suite ${suites[i]}\$"
       has "^ci: suite ${suites[i]} exit=$rc\$"
       i=$((i + 1))

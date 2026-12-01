@@ -16,7 +16,9 @@
 5. **clang and zlib on the runner.** Asked: ghr-managed apt packages, or the workflow installs them. Answer:
    **"ghr-managed apt (Recommended)"**.
 6. **Workflow shape.** Asked: one job with a two-entry matrix, two jobs with the setup duplicated (the do-less
-   layout), or two jobs with a composite action. Answer: **"One job, 2-entry matrix (Recommended)"**.
+   layout), or two jobs with a composite action. Answer: **"One job, 2-entry matrix (Recommended)"**. The job's
+   matrix now has three entries, `check`, `acceptance-repo` and `acceptance-fixtures`
+   (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 7. **GitHub-side changes and pushes (§3.6 items 2-4).** Asked at the spec review whether the session may create the
    deploy key and secret, change the two repository settings, and push doment branches (the first push publishing the
    54 unpushed master commits), the throwaway bad-pin branch, one same-repository pull request, and master at
@@ -90,13 +92,15 @@ before any step and failing closed on an unreadable payload (`ghr/hooks/job-star
 repository requires approval of every fork pull request run (§3.6 item 3). The `if:` remains so a well-behaved fork's run shows as skipped rather than refused.
 
 A same-repository branch with an open pull request gets two runs per push (the push and the pull request's merge
-commit), four jobs in all. That is accepted: the pull request run checks the merged tree, the push run the branch. It
-is why the pool needs at least two concurrent runners (§3.6); queue time is measured on the first runs.
+commit), six jobs in all. That is accepted: the pull request run checks the merged tree, the push run the branch. The
+three jobs of one run start together, which is why the pool needs at least three concurrent runners (§3.6); queue time
+is measured on the first runs (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 
 ### 3.2 The job
 
-One job, `build`, with `strategy.matrix.suite: [check, acceptance]`, `fail-fast: false` and `name: ${{ matrix.suite }}`,
-so the two entries run as parallel jobs shown as `check` and `acceptance`. `runs-on: [self-hosted, doment-linux]`.
+One job, `build`, with `strategy.matrix.suite: [check, acceptance-repo, acceptance-fixtures]`, `fail-fast: false` and
+`name: ${{ matrix.suite }}`, so the three entries run as parallel jobs shown by those names
+(amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md). `runs-on: [self-hosted, doment-linux]`.
 Job environment: `MSBUILDDISABLENODEREUSE=1`, `DOTNET_CLI_USE_MSBUILD_SERVER=0`, `UseSharedCompilation=false`,
 `DOTNET_CLI_TELEMETRY_OPTOUT=1`, `TESTINGPLATFORM_TELEMETRY_OPTOUT=1`, `DOTNET_NOLOGO=1`, so no step starts an MSBuild
 node or compiler server, and ghr stops each runner's systemd unit with `KillMode=control-group`, so nothing outlives
@@ -125,11 +129,15 @@ in a comment):
 6. `actions/setup-dotnet` with `global-json-file: global.json` and `DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet`, always:
    no SDK directory is shared between jobs.
 7. `dotnet tool restore`.
-8. `build/ci.sh check` or `build/ci.sh acceptance`, by the matrix entry. The `check` entry also gets
-   `DOMENT_CI_PIN_ON_MASTER`, `1` for a push to master or a pull request into master and `0` otherwise.
+8. `build/ci.sh ${{ matrix.suite }}`, with `DOMENT_CI_SCOPE` set to `full` for a push to master, a pull request and
+   `workflow_dispatch`, and `quick` for any other push. The `check` entry also gets `DOMENT_CI_PIN_ON_MASTER`, `1` for
+   a push to master or a pull request into master and `0` otherwise. After it, the `check` entry alone runs
+   `build/ci.sh timing` in a step that reports and does not gate
+   (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 
-`timeout-minutes` per entry: a starting budget of 60 for `check` and 180 for `acceptance`; once the first green runs
-are measured, each is set to about twice its measured duration.
+`timeout-minutes` per entry: a starting budget of 60 for `check` and `acceptance-fixtures` and 90 for
+`acceptance-repo`; once the first green full runs are measured, each is set to about twice its measured
+duration (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 
 ### 3.3 `build/ci.sh`
 
@@ -154,9 +162,14 @@ on bad usage. Inputs a test can replace: `PATH` (for the tools), `DOMENT_CI_ZLIB
 - `check`: runs `build/check.sh`, then `build/gate.sh` even when `build/check.sh` failed; prints
   `ci: gate DOMENT_GATE_PIN_ON_MASTER=<0|1>` and passes that value, with `DOMENT_GATE_NO_FETCH=1`, to the gate call
   only; fails when either failed.
-- `acceptance`: runs `tests/build/repository-build.acceptance.sh`, `tests/build/repository-build-nativeaot.acceptance.sh`
-  (its A25 runs `tests/build/run.sh` and `tests/build/architecture-decisions.acceptance.sh`) and
-  `tests/build/ci-pushed-branches.acceptance.sh`, each even when an earlier one failed; fails when any did.
+- `acceptance`: runs `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`,
+  `architecture-decisions.acceptance.sh`, `ci-pushed-branches.acceptance.sh`, `gates-declared.acceptance.sh`,
+  `walking-skeleton.acceptance.sh` and `measurement-harness.acceptance.sh` (all under `tests/build/`), each even when
+  an earlier one failed; fails when any did. `acceptance-repo` runs that list without `run.sh` and
+  `architecture-decisions.acceptance.sh` under `DOMENT_CI_SCOPE=full` and only its last four under `quick`;
+  `acceptance-fixtures` runs `run.sh` and `architecture-decisions.acceptance.sh` under `full` and nothing under
+  `quick`. `timing` runs the tests of `build/timing-tests.txt` with a host measurement, reported and not
+  gating (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 
 ### 3.4 Gate change
 
@@ -187,8 +200,8 @@ main only), so local runs on feature branches behave as today.
 
 Each is a one-time step done by the owner, or by the session with the owner's consent at the spec review:
 
-1. ghr: serve `darkraise/doment` with `allow_public` set, in a pool labelled `doment-linux` of at least two concurrent
-   runners, with `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `util-linux` and `openssh-client` in its managed apt packages.
+1. ghr: serve `darkraise/doment` with `allow_public` set, in a pool labelled `doment-linux` of at least three concurrent
+   runners (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md), with `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `util-linux` and `openssh-client` in its managed apt packages.
 2. Deploy key: an ed25519 key pair generated into a temporary directory; the public half added to
    `darkraise-framework` as a read-only deploy key, the private half piped into
    `gh secret set DARKRAISE_FRAMEWORK_DEPLOY_KEY -R darkraise/doment` and then deleted, so it is kept nowhere else.
@@ -232,10 +245,10 @@ Each is a one-time step done by the owner, or by the session with the owner's co
 
 ## Acceptance
 
-A1. [test, high] A push of any branch to `darkraise/doment` starts the `CI` workflow, and both of its jobs (`check`, `acceptance`) run on a runner labelled `self-hosted` and `doment-linux`.
+A1. [test, high] A push of any branch to `darkraise/doment` starts the `CI` workflow, and every one of its three jobs (`check`, `acceptance-repo`, `acceptance-fixtures`) runs on a runner labelled `self-hosted` and `doment-linux`; a push to master runs every acceptance script and a push to another branch the quick scope (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A2. [test, high] The `check` job runs with the SDK `global.json` names (`dotnet --version` prints 10.0.404), restores the local tools, runs all four steps of `build/check.sh` and then `build/gate.sh`, and fails when either exits non-zero.
 A3. [test, high] Both jobs check out the framework at the commit in `build/darkraise-framework.pin` into `external/darkraise-framework`, with no LFS object under its `.git/lfs/objects`, and the build runs with `FrameworkPinStrict=true`.
-A4. [test, high] `build/ci.sh acceptance` runs `tests/build/repository-build.acceptance.sh`, `tests/build/repository-build-nativeaot.acceptance.sh` and `tests/build/ci-pushed-branches.acceptance.sh`, runs each even when an earlier one failed (shown locally with failing stand-in suites), and fails when any failed.
+A4. [test, high] `build/ci.sh acceptance` runs the eight scripts `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`, `architecture-decisions.acceptance.sh`, `ci-pushed-branches.acceptance.sh`, `gates-declared.acceptance.sh`, `walking-skeleton.acceptance.sh` and `measurement-harness.acceptance.sh` under `tests/build/`, runs each even when an earlier one failed (shown locally with failing stand-in suites), and fails when any failed (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A5. [test, neg, high] With `DOMENT_GATE_PIN_ON_MASTER=1`, the gate fails with DOMENT005 on a pin that is not an ancestor of the framework's `origin/master`, on a feature branch and on a detached HEAD; without it, on a branch other than master or main, the same pin does not fail the gate.
 A6. [test, high] The workflow passes `DOMENT_CI_PIN_ON_MASTER=1` exactly for a push to master and a pull request into master, and the `check` log prints `ci: gate DOMENT_GATE_PIN_ON_MASTER=<value>`.
 A7. [test, neg, high] Every workflow's `on:` declares only `push`, `pull_request` and `workflow_dispatch`, and a pull request from a fork that leaves the workflow unchanged has its job skipped by the job condition.
@@ -244,14 +257,14 @@ A9. [test, neg, high] The secret `DARKRAISE_FRAMEWORK_DEPLOY_KEY` is referenced 
 A10. [test, high] A pushed branch whose pin is not in the framework's remote fails at the framework checkout, with an error annotation naming the pin and saying to push the framework commit, check the secret or check outbound SSH.
 A11. [test, high] `build/ci.sh verify` fails, before any build, with an error annotation naming the package, when `clang`, `zlib.h`, `jq`, `file`, `ps` or `pgrep` is missing (shown locally with stand-in `PATH` and include directory).
 A12. [test, high] A newer push to the same non-master branch cancels that branch's run in progress; no run on master is cancelled by another run.
-A13. [test, high] Cases A17 and A20 of `tests/build/repository-build-nativeaot.acceptance.sh` pass when that suite runs from master on this host, and its case A17 passes with an SDK that is not under `/usr/local/share/dotnet`.
-A14. [test, high] The `CI` run of the doment master push made at finishing passes both jobs.
+A13. [test, high] Cases A17 and A20 of `tests/build/repository-build-nativeaot.acceptance.sh` pass when that suite runs from master on this host, and its case A17, which reads the test step from the shared record of one full `build/check.sh` run, passes with an SDK that is not under `/usr/local/share/dotnet` (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
+A14. [test, high] The `CI` run of the doment master push made at finishing passes every job (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A15. [demo, high] `docs/architecture.md` records the workflow, its triggers and fork controls, the runner label and packages, the secret name, `build/ci.sh` and `DOMENT_GATE_PIN_ON_MASTER`, and the sentences §3.8 lists are corrected.
 A16. [test, neg, high] Only the gate call of `build/ci.sh check` sees `DOMENT_GATE_PIN_ON_MASTER`, and every `tests/build` runner unsets it, so the acceptance job passes on a master push.
-A17. [test, high] After the finishing master push, a `workflow_dispatch` run on a branch starts both entries.
+A17. [test, high] After the finishing master push, a `workflow_dispatch` run on a branch starts every entry (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A18. [test, high] `build/ci.sh verify` fails, before any build, with an error annotation naming the dirty path, the free space found, or the LFS objects found, on a stand-in framework that is not clean, a minimum free space above what the disk has, or a stand-in with LFS objects.
 A19. [test, high] `build/ci.sh check` runs the gate even when `build/check.sh` failed (shown locally with a failing stand-in), and fails when either failed.
-A20. [test, high] A same-repository pull request into master starts `CI`, both entries pass, and the `check` log shows `ci: gate DOMENT_GATE_PIN_ON_MASTER=1`.
+A20. [test, high] A same-repository pull request into master starts `CI`, every entry passes, and the `check` log shows `ci: gate DOMENT_GATE_PIN_ON_MASTER=1` (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A21. [test, high] The deploy key on `darkraise-framework` reports `read_only: true` (`gh api repos/darkraise/darkraise-framework/keys`).
 A22. [test, high] `gh api repos/darkraise/doment/actions/permissions/fork-pr-contributor-approval` reports `all_external_contributors`, and `gh api repos/darkraise/doment/actions/permissions` reports `sha_pinning_required: true`.
 A23. [test, neg, high] No step before the framework checkout runs a file from the checked-out tree.

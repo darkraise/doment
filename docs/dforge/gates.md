@@ -55,5 +55,9 @@ Applies: changes touching any file other than these two kinds: C# source (`*.cs`
   `docs/third-party-exceptions.md` and `docs/dforge/gates.md`
 Evidence: output
 Why: the build scripts, the build checks' own C# source under `build/`, the MSBuild targets, the framework pin, the CI
-  workflow and this manifest are tested only by these suites; the command is the one CI's acceptance job runs, so a
-  local run and CI agree. It takes about 58 minutes here; the last CI figure, 63 minutes, predates the bench tests.
+  workflow and this manifest are tested only by these suites. CI runs the same eight scripts split over two jobs,
+  `acceptance-repo` and `acceptance-fixtures`: all of them on master pushes, pull requests and `workflow_dispatch`,
+  and four quick suites on other branch pushes. CI's test steps run one test module at a time under the runners'
+  3-CPU quota and leave out the tests of `build/timing-tests.txt`, which miss their bounds there and run in a
+  reported, non-gating step; a local run of this command runs every script and every test. It takes about 58
+  minutes here; the last CI figure, 63 minutes, predates the bench tests.

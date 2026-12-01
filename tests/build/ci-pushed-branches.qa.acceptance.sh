@@ -35,6 +35,11 @@ rc_is() { [[ $RC -eq $1 ]] || note "expected exit $1, got $RC; output: $(tail_ou
 has() { grep -Eq -- "$1" <<<"$OUT" || note "no output line matches /$1/; output: $(tail_out)"; }
 hasnt() { ! grep -Eq -- "$1" <<<"$OUT" || note "an output line matches /$1/: $(grep -E -- "$1" <<<"$OUT" | head -n 2 | cut -c1-300)"; }
 eq() { [[ $1 == "$2" ]] || note "expected '$2', got '$1' ($3)"; }
+# Runs from before the acceptance split have two jobs; later runs have three.
+layout_is() { # layout_is <sorted comma-joined job names> <what>
+  [[ $1 == acceptance,check || $1 == acceptance-fixtures,acceptance-repo,check ]] ||
+    note "expected the jobs acceptance,check or acceptance-fixtures,acceptance-repo,check, got '$1' ($2)"
+}
 
 run() { # run <seconds> <command...>: sets OUT and RC
   local secs=$1
@@ -213,9 +218,10 @@ elif mode == 'pin-env':
                 for event, ref, base, want in exp:
                     got = val(suite, event, ref, base)
                     if got != want: fail('check entry, %s %s base %r: DOMENT_CI_PIN_ON_MASTER is %r, want %r' % (event, ref, base, got, want))
-            for event, ref, base in (('push', 'refs/heads/master', ''), ('pull_request', 'refs/pull/7/merge', 'master')):
-                got = val('acceptance', event, ref, base)
-                if got == '1': fail('acceptance entry gets DOMENT_CI_PIN_ON_MASTER=1 for %s' % event)
+            for suite in ('acceptance-repo', 'acceptance-fixtures'):
+                for event, ref, base in (('push', 'refs/heads/master', ''), ('pull_request', 'refs/pull/7/merge', 'master')):
+                    got = val(suite, event, ref, base)
+                    if got == '1': fail('%s entry gets DOMENT_CI_PIN_ON_MASTER=1 for %s' % (suite, event))
     for jn, j in ci['jobs'].items():
         if 'DOMENT_GATE_PIN_ON_MASTER' in json.dumps(j): fail('job %s names DOMENT_GATE_PIN_ON_MASTER' % jn)
     if 'DOMENT_GATE_PIN_ON_MASTER' in json.dumps({k: v for k, v in ci.items() if k != 'jobs'}): fail('workflow-level env names DOMENT_GATE_PIN_ON_MASTER')
@@ -261,12 +267,12 @@ elif mode == 'shape':
     j = ci['jobs']
     if len(j) != 1: fail('expected one job, found %r' % list(j))
     b = next(iter(j.values()), {})
-    if (b.get('strategy') or {}).get('matrix') != {'suite': ['check', 'acceptance']}: fail('matrix is %r' % ((b.get('strategy') or {}).get('matrix'),))
+    if (b.get('strategy') or {}).get('matrix') != {'suite': ['check', 'acceptance-repo', 'acceptance-fixtures']}: fail('matrix is %r' % ((b.get('strategy') or {}).get('matrix'),))
     if b.get('name') != '${{ matrix.suite }}': fail('job name is %r' % (b.get('name'),))
     if ci.get('name') != 'CI': fail('workflow name is %r' % (ci.get('name'),))
     steps = b.get('steps', [])
     for s in steps:
-        if 'matrix' in str(s.get('if', '')): fail('step %r runs for one matrix entry only' % s.get('name'))
+        if 'matrix' in str(s.get('if', '')) and s.get('name') != 'Timing-bound tests (reported, not gating)': fail('step %r runs for one matrix entry only' % s.get('name'))
     fw = [s for s in steps if (s.get('with') or {}).get('repository') == 'darkraise/darkraise-framework']
     if len(fw) != 1: fail('expected one framework checkout step')
     else:
@@ -286,8 +292,9 @@ elif mode == 'shape':
     if 'dotnet --version' not in joined: fail('no dotnet --version')
     if not any('actions/setup-dotnet@' in str(s.get('uses', '')) and (s.get('with') or {}).get('global-json-file') == 'global.json' for s in steps):
         fail('no setup-dotnet with global-json-file: global.json')
-    last = steps[-1] if steps else {}
-    if not re.search(r'build/ci\.sh\s+\$\{\{\s*matrix\.suite\s*\}\}', str(last.get('run'))): fail('the last step does not run build/ci.sh <suite>: %r' % last.get('run'))
+    gating = [s for s in steps if s.get('name') != 'Timing-bound tests (reported, not gating)']
+    last = gating[-1] if gating else {}
+    if not re.search(r'build/ci\.sh\s+\$\{\{\s*matrix\.suite\s*\}\}', str(last.get('run'))): fail('the last gating step does not run build/ci.sh <suite>: %r' % last.get('run'))
     pos = {k: [i for i, r in enumerate(names) if k in r] for k in ('dotnet tool restore', 'build/ci.sh verify')}
     fwi = steps.index(fw[0]) if fw else 99
     if not pos['build/ci.sh verify'] or pos['build/ci.sh verify'][0] <= fwi: fail('verify does not run after the framework checkout')
@@ -376,15 +383,17 @@ t_A1() {
   ids=$(jq -r '[.[] | select(.event == "push" and .branch != "master" and .repo == "'"$SLUG"'")] | .[].id' <<<"$RUNS_JSON")
   branches=$(jq -r '[.[] | select(.event == "push" and .branch != "master")] | map(.branch) | unique | length' <<<"$RUNS_JSON")
   [[ $branches -ge 2 ]] || note "pushes to $branches distinct non-master branches started CI, expected at least 2"
-  local checked=0 jobs
+  local checked=0 jobs n
   for id in $ids; do
     jobs=$(jobs_of "$id")
     [[ -n $jobs ]] || continue
-    [[ $(jq -r 'map(select(.name == "check" or .name == "acceptance")) | length' <<<"$jobs") -gt 0 ]] || continue
+    # Probe runs replaced the matrix with check jobs alone; only runs of the CI layout, with an acceptance job, count.
+    [[ $(jq -r 'map(select(.name | startswith("acceptance"))) | length' <<<"$jobs") -gt 0 ]] || continue
     checked=$((checked + 1))
-    eq "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "acceptance,check" "jobs of push run $id"
-    eq "$(jq -r 'map(select((.labels | index("self-hosted")) and (.labels | index("doment-linux")))) | length' <<<"$jobs")" 2 "jobs of run $id on self-hosted and doment-linux"
-    eq "$(jq -r 'map(select(.runner_name != null and .runner_name != "")) | length' <<<"$jobs")" 2 "jobs of run $id that a runner took"
+    n=$(jq -r 'length' <<<"$jobs")
+    layout_is "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "jobs of push run $id"
+    eq "$(jq -r 'map(select((.labels | index("self-hosted")) and (.labels | index("doment-linux")))) | length' <<<"$jobs")" "$n" "jobs of run $id on self-hosted and doment-linux"
+    eq "$(jq -r 'map(select(.runner_name != null and .runner_name != "")) | length' <<<"$jobs")" "$n" "jobs of run $id that a runner took"
   done
   [[ $checked -ge 2 ]] || note "only $checked push runs on non-master branches had readable jobs"
 }
@@ -454,7 +463,7 @@ t_A3() {
     has 'ci: verify ok$'
     hasnt 'LFS objects were downloaded'
   done
-  eq "$(jq -r 'length' <<<"$jobs")" 2 "jobs of run $id"
+  layout_is "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "jobs of run $id"
 }
 
 t_A4() {
@@ -477,7 +486,7 @@ t_A4() {
     RC=$(<"$S/a4.rc")
     OUT=$(<"$S/a4.out")
     if [[ $a == 0 && $b == 0 && $c == 0 ]]; then rc_is 0; else rc_is 1; fi
-    eq "$(cut -d' ' -f1 "$QA_LOG" | paste -sd,)" "repository-build.acceptance.sh,repository-build-nativeaot.acceptance.sh,ci-pushed-branches.acceptance.sh,gates-declared.acceptance.sh,walking-skeleton.acceptance.sh,measurement-harness.acceptance.sh" "suites run, in order"
+    eq "$(cut -d' ' -f1 "$QA_LOG" | paste -sd,)" "repository-build.acceptance.sh,repository-build-nativeaot.acceptance.sh,run.sh,architecture-decisions.acceptance.sh,ci-pushed-branches.acceptance.sh,gates-declared.acceptance.sh,walking-skeleton.acceptance.sh,measurement-harness.acceptance.sh" "suites run, in order"
   done
   case_ "usage"
   run 30 bash "$t/build/ci.sh"
@@ -719,7 +728,7 @@ t_A14() {
   [[ -n $id ]] || { skip_case "no CI run of a master push exists yet; the finishing push has not been made"; return 0; }
   eq "$(jq -r '[.[] | select(.id == '"$id"')][0].conclusion' <<<"$RUNS_JSON")" success "master push run $id"
   jobs=$(jobs_of "$id")
-  eq "$(jq -r 'map(select(.conclusion == "success")) | map(.name) | sort | join(",")' <<<"$jobs")" "acceptance,check" "successful jobs of run $id"
+  layout_is "$(jq -r 'map(select(.conclusion == "success")) | map(.name) | sort | join(",")' <<<"$jobs")" "successful jobs of run $id"
 }
 
 t_A16() {
@@ -739,11 +748,11 @@ t_A16() {
   case_ "acceptance suites run without it"
   mkdir -p "$t/tests/build"
   local f
-  for f in repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh; do stand_in "$t/tests/build/$f" 0; done
+  for f in repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh run.sh architecture-decisions.acceptance.sh ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh; do stand_in "$t/tests/build/$f" 0; done
   : > "$QA_LOG"
   OUT=$(env DOMENT_CI_PIN_ON_MASTER=1 timeout -k 10 60 bash "$t/build/ci.sh" acceptance 2>&1) && RC=0 || RC=$?
   rc_is 0
-  [[ $(grep -c 'gatevar=unset' "$QA_LOG") -eq 6 ]] || note "an acceptance suite saw DOMENT_GATE_PIN_ON_MASTER: $(cat "$QA_LOG")"
+  [[ $(grep -c 'gatevar=unset' "$QA_LOG") -eq 8 ]] || note "an acceptance suite saw DOMENT_GATE_PIN_ON_MASTER: $(cat "$QA_LOG")"
   case_ "every tests/build runner unsets it"
   for f in run.sh architecture-decisions.acceptance.sh repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh; do
     grep -Eq '^[[:space:]]*unset([[:space:]]+[A-Za-z_]+)*[[:space:]]+DOMENT_GATE_PIN_ON_MASTER([[:space:]]|$)' "$REPO_ROOT/tests/build/$f" ||
@@ -762,7 +771,7 @@ t_A17() {
   id=$(jq -r '[.[] | select(.event == "workflow_dispatch")][0].id // empty' <<<"$RUNS_JSON")
   [[ -n $id ]] || { note "no workflow_dispatch run exists after the master push"; return 0; }
   jobs=$(jobs_of "$id")
-  eq "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "acceptance,check" "jobs of workflow_dispatch run $id"
+  layout_is "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "jobs of workflow_dispatch run $id"
 }
 
 t_A18() {
@@ -840,7 +849,7 @@ t_A20() {
   id=$(jq -r '[.[] | select(.event == "pull_request" and .head_repo == .repo)][0].id // empty' <<<"$RUNS_JSON")
   [[ -n $id ]] || { note "no CI run of a same-repository pull request"; return 0; }
   jobs=$(jobs_of "$id")
-  eq "$(jq -r 'map(select(.conclusion == "success")) | map(.name) | sort | join(",")' <<<"$jobs")" "acceptance,check" "successful jobs of pull request run $id"
+  layout_is "$(jq -r 'map(select(.conclusion == "success")) | map(.name) | sort | join(",")' <<<"$jobs")" "successful jobs of pull request run $id"
   jid=$(jq -r '.[] | select(.name == "check") | .id' <<<"$jobs")
   OUT=$(job_log "$jid")
   has 'ci: gate DOMENT_GATE_PIN_ON_MASTER=1$'
@@ -924,16 +933,16 @@ EOF
 # ---------------------------------------------------------------------------
 
 declare -A DESC=(
-  [A1]="a push of any branch runs both jobs on self-hosted doment-linux" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
-  [A3]="framework checked out at the pin without LFS objects, strict pin" [A4]="ci.sh acceptance runs the four suites, each, and fails when any failed"
+  [A1]="a push of any branch runs every job on self-hosted doment-linux" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
+  [A3]="framework checked out at the pin without LFS objects, strict pin" [A4]="ci.sh acceptance runs the eight scripts, each, and fails when any failed"
   [A5]="DOMENT_GATE_PIN_ON_MASTER=1 makes the gate check ancestry on any branch or detached HEAD" [A6]="DOMENT_CI_PIN_ON_MASTER for master pushes and pull requests only"
   [A7]="on: allowlist and the fork pull request condition" [A8]="no GitHub-hosted runner, every action at a full SHA"
   [A9]="the secret in the framework checkout only, verify finds no key, contents: read" [A10]="a pin absent from the framework's remote fails at the checkout with an annotation"
   [A11]="verify names the missing package before any build" [A12]="concurrency cancels on a feature branch, never on master"
-  [A13]="A17 and A20 of the native AOT suite pass from master and with another SDK" [A14]="the master push run passes both jobs"
-  [A16]="only the gate sees DOMENT_GATE_PIN_ON_MASTER, every runner unsets it" [A17]="a workflow_dispatch run starts both entries"
+  [A13]="A17 and A20 of the native AOT suite pass from master and with another SDK" [A14]="the master push run passes every job"
+  [A16]="only the gate sees DOMENT_GATE_PIN_ON_MASTER, every runner unsets it" [A17]="a workflow_dispatch run starts every entry"
   [A18]="verify names the dirty path, the free space or the LFS objects" [A19]="check runs the gate after a failed check.sh and fails when either failed"
-  [A20]="a same-repository pull request passes both entries with the gate value 1" [A21]="the deploy key is read only"
+  [A20]="a same-repository pull request passes every entry with the gate value 1" [A21]="the deploy key is read only"
   [A22]="fork approval for all external contributors, SHA pinning required" [A23]="no step before the framework checkout runs tree code"
   [A24]="the probe job prints the hook path and fails unless it holds the fork refusal" [A25]="check.sh skips build-server shutdown only under GITHUB_ACTIONS=true"
 )

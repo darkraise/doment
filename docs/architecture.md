@@ -687,23 +687,28 @@ skeleton, it exists only in simulation builds.
 
 ### The workflow
 
-`.github/workflows/ci.yml`, workflow `CI`, has one job, `build`, with a matrix of two entries, `check` and
-`acceptance` (`fail-fast: false`).
+`.github/workflows/ci.yml`, workflow `CI`, has one job, `build`, with a matrix of three entries, `check`,
+`acceptance-repo` and `acceptance-fixtures` (`fail-fast: false`), which run as three jobs by those names.
 
 - **Triggers:** a push of any branch (no tags), a pull request into master, and `workflow_dispatch`; never
   `pull_request_target`, `workflow_run`, `issue_comment`, `merge_group` or `schedule`.
+- **Scope:** the run step sets `DOMENT_CI_SCOPE` to `full` for a push to master, a pull request and
+  `workflow_dispatch`, and to `quick` for any other push. A quick run leaves out the two repository-build suites and
+  the fixture scripts, printing a `::notice::` for each, so a branch push runs the check job and four suites.
 - **Token:** `permissions: contents: read`, nothing else.
 - **Concurrency:** a newer push to the same branch cancels that branch's run in progress; every master run has a group
   of its own, so no master run is cancelled.
-- **Timeouts:** 30 minutes for `check` and 130 for `acceptance`, twice the first green run's durations (11 and 63
-  minutes, 2026-11-26) rounded up; `docs/dforge/research/2026-11-25-ci-pool-probe.md` records them.
+- **Timeouts:** 60 minutes for `check` and `acceptance-fixtures` and 90 for `acceptance-repo`, starting values until
+  the first green full run of the three jobs sets each to about twice its measured duration.
 - **Steps:** check out doment (`fetch-depth: 0`, `lfs: false`, `persist-credentials: false`); read the pin with bash
   alone, check that it is one 40-character hash and that `ssh` is present; check out the framework at the pin into
   `external/darkraise-framework` with the deploy key (same flags, plus `GIT_LFS_SKIP_SMUDGE=1`), with an annotation
   naming the pin when that fails; `build/ci.sh verify`; `actions/setup-dotnet` from `global.json` into
   `$RUNNER_TEMP/dotnet`; `dotnet --version`; `dotnet tool restore`, under `flock` on
   `$HOME/.nuget/doment-tool-restore.lock`, because two jobs restoring the same tool into the shared package folder at
-  once fail; then `build/ci.sh <entry>`.
+  once fail; then `build/ci.sh <entry>`. The `check` entry alone has a last step, `Timing-bound tests (reported, not
+  gating)`: `build/ci.sh timing` with `continue-on-error: true` and a 20-minute limit, so its failure shows on the
+  step and as a warning while the job stays green.
 - **Invariants:** no step before the framework checkout runs a file from the checked-out tree, since such a file could
   write `GITHUB_ENV` and capture the key; every `uses:` is an `actions/*` action at a full commit SHA (the repository
   also requires SHA pinning); the job environment disables node reuse, the MSBuild server and the shared compiler, and
@@ -735,18 +740,37 @@ the checkout left no `core.sshCommand` and no private key under `RUNNER_TEMP`.
 
 ### `build/ci.sh`
 
-`build/ci.sh verify|check|acceptance` holds everything after the key's step, so each failure path is tested locally
-with stand-ins (`tests/build/ci-pushed-branches.acceptance.sh`).
+`build/ci.sh verify|check|timing|acceptance|acceptance-repo|acceptance-fixtures` holds everything after the key's
+step, so each failure path is tested locally with stand-ins (`tests/build/ci-pushed-branches.acceptance.sh`).
+
+Every mode exports `DOMENT_CHECK_TEST_MODULES=1` and `DOMENT_CHECK_TIMING_TESTS=skip`, so the check job and every
+`build/check.sh` run inside the suites run test modules one at a time and leave out the tests of
+`build/timing-tests.txt`. ghr gives each runner a 3-CPU quota, under which three modules at once push timing-bound
+tests past their bounds; the listed tests miss their bounds on these runners even alone, whatever the quota (bench
+register row 36), so they run only in the reported `timing` step. A local `build/check.sh` keeps three modules and
+every test.
 
 - `verify` checks that the deploy key is gone, that the framework checkout is clean and holds no LFS objects, that
   the runner has the packages above (`ip`, `unshare`, `nsenter` and `setpriv` among the tools it looks for), that it
   can open `/dev/net/tun` read-write (`DOMENT_CI_TUN` overrides the path for stand-ins), and that the workspace has at
   least 20 GB free; it prints every failure.
 - `check` runs `build/check.sh`, then always `build/gate.sh`, and fails when either failed.
-- `acceptance` runs `tests/build/repository-build.acceptance.sh`,
-  `tests/build/repository-build-nativeaot.acceptance.sh`, `tests/build/ci-pushed-branches.acceptance.sh`,
-  `tests/build/gates-declared.acceptance.sh`, `tests/build/walking-skeleton.acceptance.sh` and
-  `tests/build/measurement-harness.acceptance.sh`, each whatever the previous result.
+- `timing` prints the host's name, CPU count, runner `cpu.max`, clock source, governor and a timer sample, runs
+  `DOMENT_CHECK_TIMING_TESTS=only build/check.sh test`, prints the steal and CPU-pressure deltas and
+  `ci: timing tests exit=<n>`, and on a failure prints a `::warning::` naming the host. The bounds stay as written
+  until this data shows how to rethink them (decision 13 of
+  `docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md`).
+- `acceptance` runs eight scripts under `tests/build/`, each whatever the previous result:
+  `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`,
+  `architecture-decisions.acceptance.sh`, `ci-pushed-branches.acceptance.sh`, `gates-declared.acceptance.sh`,
+  `walking-skeleton.acceptance.sh` and `measurement-harness.acceptance.sh`.
+- `acceptance-repo` runs that list without `run.sh` and `architecture-decisions.acceptance.sh` under `full`, and only
+  its last four under `quick`; `acceptance-fixtures` runs `run.sh` then `architecture-decisions.acceptance.sh` under
+  `full`, each under `timeout -k 30 2400`, and nothing under `quick`. Every acceptance mode prints
+  `ci: scope=<full|quick>` first.
+- The two repository-build suites read one recorded full `build/check.sh` run (`tests/build/lib/records.sh`) instead
+  of calling `build/check.sh` on the tree themselves: `acceptance` and a full `acceptance-repo` export
+  `ACCEPT_CHECK_LOG` in a temporary directory, and the first suite that needs the record makes it.
 
 ### `DOMENT_GATE_PIN_ON_MASTER`
 
@@ -762,8 +786,8 @@ variable.
 `tests/build/gates-declared.acceptance.sh` checks the file.
 
 - Gates 1 to 4 always run: `build/check.sh build portable`, `test` and `aot`, each its own call, then `build/gate.sh`.
-- Gate 5, `build/ci.sh acceptance`, runs `tests/build/run.sh` (inside the NativeAOT suite) and the build acceptance
-  suites when a change touches build files: any file other than C# source under `src/` or `tests/` (outside
+- Gate 5, `build/ci.sh acceptance`, runs the eight acceptance scripts of `build/ci.sh` when a change touches build
+  files: any file other than C# source under `src/` or `tests/` (outside
   `tests/build/`) and Markdown under `docs/` other than the three files its `Applies` line names. It replaces the
   earlier rule that they are part of the tests gate, because they take about 34 minutes here (2026-11-27, with the
   bench tests) and took 63 on CI before the bench tests.
