@@ -225,7 +225,8 @@ step_test() {
   # Local runs keep three modules at a time: the development host has no CPU quota, and with all eight at once its
   # load pushed a timing-bound test past its bound (2026-11-29). CI sets 1 (build/ci.sh): ghr gives each runner a
   # 3-CPU quota, and three modules at once push timing-bound tests past their bounds (bench register row 36).
-  call 1200 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" \
+  # 1500 s is 1.5 times the longest one-module test step on ghr, 961 s (run 46606782489), rounded up to a minute.
+  call 1500 dotnet test --solution "$SOLUTION" "${PROPS[@]}" "${TEST_FLAGS[@]}" \
     --max-parallel-test-modules "${DOMENT_CHECK_TEST_MODULES:-3}"
   if [[ $RC -ne 0 ]]; then
     test_cause
