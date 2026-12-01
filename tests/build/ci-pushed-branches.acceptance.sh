@@ -77,7 +77,7 @@ line_is() { grep -Fxq -- "$1" <<<"$OUT" || note "no output line is '$1'; output:
 CI_STUBS=(build/check.sh build/gate.sh tests/build/repository-build.acceptance.sh
   tests/build/repository-build-nativeaot.acceptance.sh tests/build/ci-pushed-branches.acceptance.sh
   tests/build/gates-declared.acceptance.sh tests/build/walking-skeleton.acceptance.sh
-  tests/build/measurement-harness.acceptance.sh)
+  tests/build/measurement-harness.acceptance.sh tests/build/run.sh tests/build/architecture-decisions.acceptance.sh)
 CI_TOOLS=(clang jq file ps pgrep flock ip unshare nsenter setpriv)
 
 # ci_setup <name>: a stand-in tree $TREE holding a copy of build/ci.sh and stubs of the scripts it runs, a clean
@@ -116,27 +116,98 @@ ci() { # ci <args...>: runs the stand-in's build/ci.sh with only $TREE/sys and $
   run "$TREE" 120 bash build/ci.sh "$@"
 }
 
+REPO_LIST=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
+  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh)
+FIXTURE_LIST=(run.sh architecture-decisions.acceptance.sh)
+ALL_LIST=("${REPO_LIST[@]:0:2}" "${FIXTURE_LIST[@]}" "${REPO_LIST[@]:2}")
+suite_lines() { # suite_lines <name>...: the ci: suite lines for those scripts passing, in order
+  local n
+  for n in "$@"; do printf 'ci: suite tests/build/%s\nci: suite tests/build/%s exit=0\n' "$n" "$n"; done
+}
+a4_scope() { # a4_scope <scope or -> <mode>: runs the mode with DOMENT_CI_SCOPE unset (-) or set
+  if [[ $1 == - ]]; then CI_ENV=(); else CI_ENV=("DOMENT_CI_SCOPE=$1"); fi
+  ci "$2"
+  CI_ENV=()
+}
 t_A4() {
   ci_setup a4
-  local want
-  want=$(printf 'ci: suite %s\n' tests/build/repository-build.acceptance.sh 'tests/build/repository-build.acceptance.sh exit=1' \
-    tests/build/repository-build-nativeaot.acceptance.sh 'tests/build/repository-build-nativeaot.acceptance.sh exit=0' \
-    tests/build/ci-pushed-branches.acceptance.sh 'tests/build/ci-pushed-branches.acceptance.sh exit=0' \
-    tests/build/gates-declared.acceptance.sh 'tests/build/gates-declared.acceptance.sh exit=0' \
-    tests/build/walking-skeleton.acceptance.sh 'tests/build/walking-skeleton.acceptance.sh exit=0' \
-    tests/build/measurement-harness.acceptance.sh 'tests/build/measurement-harness.acceptance.sh exit=0')
-  case_ "first suite fails"
-  stub_rc repository-build.acceptance.sh 1
-  ci acceptance
-  rc_is 1
-  count_is '^stub tests/build/' 6
-  eq "$(grep '^ci: suite ' <<<"$OUT")" "$want" "suite lines in order"
-  case_ "every suite passes"
-  stub_rc repository-build.acceptance.sh 0
-  ci acceptance
+  local scope n want
+  for scope in - quick full; do
+    case_ "acceptance, scope $scope, second script fails"
+    stub_rc repository-build-nativeaot.acceptance.sh 3
+    a4_scope "$scope" acceptance
+    stub_rc repository-build-nativeaot.acceptance.sh 0
+    rc_is 1
+    eq "$(head -n 1 <<<"$OUT")" "ci: scope=${scope/-/full}" "the first line"
+    want=$(suite_lines "${ALL_LIST[@]}" | sed 's|\(nativeaot.acceptance.sh exit=\)0|\13|')
+    eq "$(grep '^ci: suite ' <<<"$OUT")" "$want" "suite lines in order"
+    count_is '^stub tests/build/' 8
+    hasnt '^::notice::'
+  done
+  case_ "acceptance, every script passes"
+  a4_scope - acceptance
   rc_is 0
-  count_is '^stub tests/build/' 6
-  count_is ' exit=0$' 6
+  count_is ' exit=0$' 8
+  for scope in - '' full; do
+    case_ "acceptance-repo, scope '$scope'"
+    a4_scope "$scope" acceptance-repo
+    rc_is 0
+    eq "$(head -n 1 <<<"$OUT")" "ci: scope=full" "the first line"
+    eq "$(grep '^ci: suite ' <<<"$OUT")" "$(suite_lines "${REPO_LIST[@]}")" "suite lines in order"
+    hasnt '^::notice::'
+  done
+  case_ "acceptance-repo, scope quick"
+  a4_scope quick acceptance-repo
+  rc_is 0
+  eq "$(head -n 1 <<<"$OUT")" "ci: scope=quick" "the first line"
+  eq "$(grep '^ci: suite ' <<<"$OUT")" "$(suite_lines "${REPO_LIST[@]:2}")" "suite lines in order"
+  for n in "${REPO_LIST[@]:0:2}"; do line_is "::notice::ci: tests/build/$n skipped: DOMENT_CI_SCOPE=quick"; done
+  count_is '^::notice::' 2
+  case_ "acceptance-fixtures, scope quick"
+  a4_scope quick acceptance-fixtures
+  rc_is 0
+  hasnt '^ci: suite '
+  for n in "${FIXTURE_LIST[@]}"; do line_is "::notice::ci: tests/build/$n skipped: DOMENT_CI_SCOPE=quick"; done
+  case_ "acceptance-fixtures, scope full, under timeout"
+  for n in "${FIXTURE_LIST[@]}"; do
+    printf '%s\n' '#!/usr/bin/env bash' "echo \"stub $n parent=\$(tr '\\0' ' ' < /proc/\$PPID/cmdline)\"" \
+      > "$TREE/tests/build/$n"
+  done
+  a4_scope full acceptance-fixtures
+  rc_is 0
+  eq "$(grep '^ci: suite ' <<<"$OUT")" "$(suite_lines "${FIXTURE_LIST[@]}")" "suite lines in order"
+  for n in "${FIXTURE_LIST[@]}"; do has "^stub $n parent=timeout -k 30 2400 bash .*/tests/build/$n \$"; done
+  case_ "acceptance is acceptance-repo and acceptance-fixtures together"
+  a4_scope full acceptance
+  want=$(grep '^ci: suite .*exit=' <<<"$OUT" | sort)
+  a4_scope full acceptance-repo
+  n=$(grep '^ci: suite .*exit=' <<<"$OUT")
+  a4_scope full acceptance-fixtures
+  eq "$(printf '%s\n%s\n' "$n" "$(grep '^ci: suite .*exit=' <<<"$OUT")" | sort)" "$want" "the two full lists together"
+  case_ "DOMENT_CI_SCOPE=bogus"
+  a4_scope bogus acceptance
+  rc_is 2
+  line_is "ci: DOMENT_CI_SCOPE must be full or quick, got 'bogus'"
+  hasnt '^(stub|ci: suite)'
+  case_ "ACCEPT_CHECK_LOG"
+  printf '%s\n' '#!/usr/bin/env bash' 'l=${ACCEPT_CHECK_LOG-unset}' \
+    'f=no d=no; [[ $l != unset && -e $l ]] && f=yes; [[ $l != unset && -d ${l%/*} ]] && d=yes' \
+    'if [[ $l == unset ]]; then echo "log=unset"; else echo "log=$l file=$f dir=$d"; fi' \
+    > "$TREE/tests/build/repository-build.acceptance.sh"
+  for scope in acceptance:full acceptance-repo:full acceptance-repo:quick; do
+    a4_scope "${scope#*:}" "${scope%%:*}"
+    n=$(grep -m1 '^log=' <<<"$OUT")
+    if [[ $scope == *quick ]]; then
+      [[ -z $n ]] || note "$scope: ACCEPT_CHECK_LOG reached a suite: $n"
+    else
+      [[ $n =~ ^log=(.+)/check\.log\ file=no\ dir=yes$ ]] || { note "$scope: first suite saw '$n'"; continue; }
+      [[ ! -d ${BASH_REMATCH[1]} ]] || note "$scope: ${BASH_REMATCH[1]} outlived ci.sh"
+    fi
+  done
+  CI_ENV=(DOMENT_CI_SCOPE=quick ACCEPT_CHECK_LOG=/x/check.log)
+  ci acceptance-repo
+  CI_ENV=()
+  hasnt '^log=/x'
 }
 
 t_A6() {
@@ -171,6 +242,28 @@ t_A26() {
   ci acceptance
   rc_is 0
   line_is 'modules=1'
+  for s in tests/build/run.sh tests/build/architecture-decisions.acceptance.sh; do
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "modules=${DOMENT_CHECK_TEST_MODULES-unset}"' > "$TREE/$s"
+  done
+  CI_ENV=(DOMENT_CI_SCOPE=full)
+  for s in acceptance-repo acceptance-fixtures; do
+    case_ "ci.sh $s"
+    ci "$s"
+    rc_is 0
+    line_is 'modules=1'
+  done
+  CI_ENV=()
+}
+t_A27() {
+  local f=$REPO_ROOT/.github/workflows/ci.yml step
+  case_ "matrix"
+  grep -Fxq '        suite: [check, acceptance-repo, acceptance-fixtures]' "$f" ||
+    note "no matrix line 'suite: [check, acceptance-repo, acceptance-fixtures]'"
+  case_ "run step and its scope"
+  step=$(step_with "$f" 'run: bash build/ci\.sh \$\{\{ matrix\.suite \}\}$')
+  [[ -n $step ]] || note "no step runs 'bash build/ci.sh \${{ matrix.suite }}'"
+  grep -Fq -- "          DOMENT_CI_SCOPE: \${{ ((github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'full' || 'quick' }}" <<<"$step" \
+    || note "the run step's env lacks the DOMENT_CI_SCOPE expression"
 }
 
 t_A9() {
@@ -317,7 +410,7 @@ t_usage() {
     # shellcheck disable=SC2086 # each row is a word list
     run "$TREE" 60 bash -c 'bash build/ci.sh "$@" 2>&1 > /dev/null' _ $args
     rc_is 2
-    line_is 'usage: build/ci.sh verify|check|timing|acceptance'
+    line_is 'usage: build/ci.sh verify|check|timing|acceptance|acceptance-repo|acceptance-fixtures'
   done
 }
 
@@ -465,10 +558,12 @@ t_A23() {
 # ---------------------------------------------------------------------------
 
 declare -A DESC=(
-  [A4]="acceptance runs every suite and fails on any" [A6]="check passes the pin switch to the gate only"
+  [A4]="acceptance modes run their scoped suite lists and fail on any"
+  [A6]="check passes the pin switch to the gate only"
   [A9]="verify finds a leftover deploy key" [A11]="verify names a missing runner package"
   [A18]="verify checks framework cleanliness, free space and LFS" [A19]="check runs the gate after a failed check.sh"
   [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1"
+  [A27]="three-entry matrix, run step and scope per event"
   [A32]="timing mode, the skip export and the timing step" [usage]="ci.sh usage errors"
   [A6s]="pin-on-master expression" [A7]="triggers and fork guard" [A8]="self-hosted runner, actions pinned to SHAs"
   [A9s]="secret used once, read-only token" [A12]="concurrency cancels older branch runs" [A16]="every tests/build runner unsets the pin switch" [A23]="no tree file runs before the key"

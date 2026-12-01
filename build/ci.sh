@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# CI entry points: build/ci.sh verify|check|timing|acceptance. The workflow runs every step after the framework
-# checkout here.
+# CI entry points: build/ci.sh verify|check|timing|acceptance|acceptance-repo|acceptance-fixtures. The workflow runs
+# every step after the framework checkout here; DOMENT_CI_SCOPE (full or quick) picks the acceptance suites.
 set -uo pipefail
 
 # The tree that holds this script, found without git, as build/check.sh finds it.
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 usage() {
-  echo "usage: build/ci.sh verify|check|timing|acceptance" >&2
+  echo "usage: build/ci.sh verify|check|timing|acceptance|acceptance-repo|acceptance-fixtures" >&2
   exit 2
 }
 [[ $# -eq 1 ]] || usage
@@ -190,23 +190,80 @@ timing() {
   return "$rc"
 }
 
-acceptance() {
-  local rc=0 suite suite_rc
-  for suite in tests/build/repository-build.acceptance.sh tests/build/repository-build-nativeaot.acceptance.sh \
-    tests/build/ci-pushed-branches.acceptance.sh tests/build/gates-declared.acceptance.sh \
-    tests/build/walking-skeleton.acceptance.sh tests/build/measurement-harness.acceptance.sh; do
-    echo "ci: suite $suite"
-    bash "$ROOT/$suite" && suite_rc=0 || suite_rc=$?
-    echo "ci: suite $suite exit=$suite_rc"
-    [[ $suite_rc == 0 ]] || rc=1
+# Acceptance scripts under tests/build/. `acceptance` runs all of them, whatever the scope: the first two repository
+# suites, the fixture scripts, then the rest.
+REPO_SUITES=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
+  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh)
+QUICK_SUITES=("${REPO_SUITES[@]:2}")
+FIXTURE_SCRIPTS=(run.sh architecture-decisions.acceptance.sh)
+ALL_SCRIPTS=("${REPO_SUITES[@]:0:2}" "${FIXTURE_SCRIPTS[@]}" "${REPO_SUITES[@]:2}")
+NO_SCRIPTS=()
+
+# run_scripts <list of the mode's full scope> <list to run>: each script runs even when an earlier one failed; the
+# mode fails when any failed.
+run_scripts() {
+  local -n scope_list=$1 run_list=$2
+  local rc=0 script script_rc
+  echo "ci: scope=$SCOPE"
+  for script in "${scope_list[@]}"; do
+    [[ " ${run_list[*]} " == *" $script "* ]] || echo "::notice::ci: tests/build/$script skipped: DOMENT_CI_SCOPE=quick"
+  done
+  for script in "${run_list[@]}"; do
+    echo "ci: suite tests/build/$script"
+    # The fixture scripts keep the limit suite 2's A25 gave them, so a hang still prints its exit line.
+    if [[ " ${FIXTURE_SCRIPTS[*]} " == *" $script "* ]]; then
+      timeout -k 30 2400 bash "$ROOT/tests/build/$script" && script_rc=0 || script_rc=$?
+    else
+      bash "$ROOT/tests/build/$script" && script_rc=0 || script_rc=$?
+    fi
+    echo "ci: suite tests/build/$script exit=$script_rc"
+    [[ $script_rc == 0 ]] || rc=1
   done
   return "$rc"
 }
+
+# The repository-build suites share one recorded full check.sh run at this path, which lives only as long as this call.
+record_dir() {
+  RECORD_DIR=$(mktemp -d)
+  trap 'rm -rf "$RECORD_DIR"' EXIT
+  export ACCEPT_CHECK_LOG=$RECORD_DIR/check.log
+}
+
+acceptance() {
+  record_dir
+  run_scripts ALL_SCRIPTS ALL_SCRIPTS
+}
+
+acceptance_repo() {
+  if [[ $SCOPE == full ]]; then
+    record_dir
+    run_scripts REPO_SUITES REPO_SUITES
+  else
+    unset ACCEPT_CHECK_LOG
+    run_scripts REPO_SUITES QUICK_SUITES
+  fi
+}
+
+acceptance_fixtures() {
+  if [[ $SCOPE == full ]]; then
+    run_scripts FIXTURE_SCRIPTS FIXTURE_SCRIPTS
+  else
+    run_scripts FIXTURE_SCRIPTS NO_SCRIPTS
+  fi
+}
+
+SCOPE=${DOMENT_CI_SCOPE:-full}
+if [[ $SCOPE != full && $SCOPE != quick ]]; then
+  echo "ci: DOMENT_CI_SCOPE must be full or quick, got '$DOMENT_CI_SCOPE'" >&2
+  exit 2
+fi
 
 case $1 in
   verify) verify ;;
   check) check ;;
   timing) timing ;;
   acceptance) acceptance ;;
+  acceptance-repo) acceptance_repo ;;
+  acceptance-fixtures) acceptance_fixtures ;;
   *) usage ;;
 esac
