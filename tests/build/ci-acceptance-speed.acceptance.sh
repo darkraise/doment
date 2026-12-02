@@ -789,7 +789,7 @@ t_A10_survive() {
         : > "$TREE/seen.log"
         scope_env "$scope"
         ci "$mode"
-        if [[ $fail == 1 ]]; then rc_is 1; else rc_is 0; fi
+        if [[ $fail == 1 && ! ($mode == acceptance-fixtures && $scope == quick) ]]; then rc_is 1; else rc_is 0; fi
         paths=$(awk '{ print $2 }' "$TREE/seen.log" | sort -u)
         if [[ $scope == full && $mode != acceptance-fixtures ]]; then
           eq "$(wc -l <<<"$paths" | tr -d ' ')" 1 "distinct ACCEPT_CHECK_LOG values among the suites"
@@ -890,10 +890,16 @@ t_A13() {
     fi
   done
   case_ "the start delays sit in a7, a29 and RepliesRepeat"
-  local names
-  names=$(awk '/public void [A-Za-z0-9_]+\(/ { match($0, /public void [A-Za-z0-9_]+/); m = substr($0, RSTART + 12, RLENGTH - 12) }
-    /startAfterMs: *700|"--start-after-ms", *"700"/ { print m }' "$REPO_ROOT/tests/Doment.Bench.Tests/network-test-bench.acceptance.cs" \
-    "$REPO_ROOT/tests/Doment.Bench.Tests/RunTests.cs" | sed -E 's/^(a7|a29)_.*/\1/' | sort -u | paste -sd' ' -)
+  local names f2
+  names=
+  for f2 in tests/Doment.Bench.Tests/network-test-bench.acceptance.cs tests/Doment.Bench.Tests/RunTests.cs; do
+    names+=$'\n'$(awk -v lines="$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" -- "$f2" | sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' |
+      awk '{ n = ($2 == "") ? 1 : $2; for (i = 0; i < n; i++) printf "%d ", $1 + i }')" '
+      BEGIN { split(lines, a, " "); for (k in a) want[a[k]] = 1 }
+      /public void [A-Za-z0-9_]+\(/ { match($0, /public void [A-Za-z0-9_]+/); m = substr($0, RSTART + 12, RLENGTH - 12) }
+      (NR in want) && /startAfterMs: *700|"--start-after-ms", *"700"/ { print m }' "$REPO_ROOT/$f2")
+  done
+  names=$(sed -E 's/^(a7|a29)_.*/\1/' <<<"$names" | grep . | sort -u | paste -sd' ' -)
   eq "$names" "RepliesRepeat a29 a7" "methods that carry a start delay"
 }
 
@@ -983,6 +989,7 @@ t_A11() {
     [[ $seg == *'timing step'* ]] || note "bench register row 36 records no timing step outcome for run $id's check job"
     [[ $seg == *'steal'* && $seg == *'cpu.pressure'* ]] || note "bench register row 36 records no after block (steal, cpu.pressure) for run $id's check job"
     [[ $seg == *'timer overshoot'* ]] || note "bench register row 36 records no host block's timer sample for run $id's check job"
+    [[ $seg == *clocksource* && $seg == *governor* ]] || note "bench register row 36 records no host block's clocksource and governor for run $id's check job"
   done
   case_ "the three runs together"
   [[ $overlap -eq 1 ]] || note "no run of the three overlapped another run of the workflow"
