@@ -169,6 +169,15 @@ t_A4() {
   rc_is 0
   hasnt '^ci: suite '
   for n in "${FIXTURE_LIST[@]}"; do line_is "::notice::ci: tests/build/$n skipped: DOMENT_CI_SCOPE=quick"; done
+  case_ "acceptance-fixtures, scope full, both scripts fail"
+  stub_rc run.sh 3
+  stub_rc architecture-decisions.acceptance.sh 4
+  a4_scope full acceptance-fixtures
+  stub_rc run.sh 0
+  stub_rc architecture-decisions.acceptance.sh 0
+  rc_is 1
+  eq "$(grep '^ci: suite ' <<<"$OUT")" "$(suite_lines "${FIXTURE_LIST[@]}" |
+    sed -e 's|\(run\.sh exit=\)0|\13|' -e 's|\(decisions\.acceptance\.sh exit=\)0|\14|')" "suite lines in order"
   case_ "acceptance-fixtures, scope full, under timeout"
   for n in "${FIXTURE_LIST[@]}"; do
     printf '%s\n' '#!/usr/bin/env bash' "echo \"stub $n parent=\$(tr '\\0' ' ' < /proc/\$PPID/cmdline)\"" \
@@ -232,26 +241,32 @@ t_A26() {
   ci_setup a26
   local s
   # Dedicated stubs: the shared ones print only the gate variables, which t_A6 pins line by line.
-  for s in build/check.sh tests/build/repository-build.acceptance.sh; do
-    printf '%s\n' '#!/usr/bin/env bash' 'echo "modules=${DOMENT_CHECK_TEST_MODULES-unset}"' > "$TREE/$s"
+  for s in build/check.sh tests/build/repository-build.acceptance.sh tests/build/run.sh \
+    tests/build/architecture-decisions.acceptance.sh; do
+    printf '%s\n' '#!/usr/bin/env bash' \
+      'echo "modules=${DOMENT_CHECK_TEST_MODULES-unset} timing=${DOMENT_CHECK_TIMING_TESTS-unset}"' > "$TREE/$s"
   done
+  ln -s "$(command -v nproc)" "$TREE/sys/nproc"
   case_ "ci.sh check"
   ci check
   rc_is 0
-  line_is 'modules=1'
+  line_is 'modules=1 timing=skip'
+  case_ "ci.sh timing"
+  ci timing
+  rc_is 0
+  line_is 'modules=1 timing=only'
   case_ "ci.sh acceptance"
   ci acceptance
   rc_is 0
-  line_is 'modules=1'
-  for s in tests/build/run.sh tests/build/architecture-decisions.acceptance.sh; do
-    printf '%s\n' '#!/usr/bin/env bash' 'echo "modules=${DOMENT_CHECK_TEST_MODULES-unset}"' > "$TREE/$s"
-  done
+  count_is '^modules=' 3
+  count_is '^modules=1 timing=skip$' 3
   CI_ENV=(DOMENT_CI_SCOPE=full)
-  for s in acceptance-repo acceptance-fixtures; do
-    case_ "ci.sh $s"
-    ci "$s"
+  for s in acceptance-repo:1 acceptance-fixtures:2; do
+    case_ "ci.sh ${s%:*}"
+    ci "${s%:*}"
     rc_is 0
-    line_is 'modules=1'
+    count_is '^modules=' "${s#*:}"
+    count_is '^modules=1 timing=skip$' "${s#*:}"
   done
   CI_ENV=()
 }
@@ -628,7 +643,7 @@ declare -A DESC=(
   [A6]="check passes the pin switch to the gate only"
   [A9]="verify finds a leftover deploy key" [A11]="verify names a missing runner package"
   [A18]="verify checks framework cleanliness, free space and LFS" [A19]="check runs the gate after a failed check.sh"
-  [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1"
+  [A25]="check.sh skips the build-server shutdown on CI" [A26]="ci.sh exports DOMENT_CHECK_TEST_MODULES=1 and the skip in every mode"
   [A27]="three-entry matrix, run step and scope per event"
   [A28]="the record is made once and lists left processes" [A29]="a failed record fails its readers"
   [A30]="a record without .left fails" [A31]="records_path without ACCEPT_CHECK_LOG"
