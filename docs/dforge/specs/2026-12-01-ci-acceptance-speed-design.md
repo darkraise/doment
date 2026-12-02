@@ -51,6 +51,11 @@ bench register row 36 (timing tests fail on CI) and CI register row 16 (the ~2 h
     measure the hosts' latency, take the timing-bound tests off the gating step, or rethink their bounds. Answer:
     **"take them off the gate now, with a host measurement beside them; rethink the bounds later on that data"**
     (§3.12). Bounds stay as they are (A13). Decision 1 stands: module parallelism stays at 1 on CI.
+14. **Race fixes in the bench tests** (2026-12-02, after the stop rule fired on tests outside the list). The analysis in
+    bench register row 36 found two defects that only show when jobs share a host: scenarios whose sender starts
+    before its peers have bound (a7, a29, `RunTests.RepliesRepeat`; row 37) and fixed loopback ports in `ProbeTests`
+    (row 38). Asked whether those test files may change in this plan. Answer: **"yes"**: A13 narrows to what it
+    protects, no bound or assertion loosened. The job cap per host stays ghr's setting on the hosts (§3.9).
 
 Finish: merge
 
@@ -306,7 +311,7 @@ A9. [test, high] With `ACCEPT_CHECK_LOG` unset, each repository-build suite reco
 A10. [test, neg, high] A record whose last line is not `exit=0` fails every case that reads it, naming the record and its first failed step; a record with no `<record>.left` fails A19's normal-run case naming the missing file; no record survives the `build/ci.sh` call that made it.
 A11. [test, high] After this change, three consecutive `full` runs of `CI` pass every entry on the three-job layout, with jobs on every host of the `doment-linux` pool among them and at least one run while a second run of the workflow is in progress, with the tests of `build/timing-tests.txt` left out of every gating test step; each run's `acceptance-repo` job takes under 60 minutes by `gh run view <id> --json jobs`; the run IDs, job durations, each check job's timing step outcome with its failed tests, host block and after block are recorded in bench register row 36. (amended by decision 13)
 A12. [test, high] A push of a branch other than master after this change passes every entry, and each job takes under 40 minutes by `gh run view <id> --json jobs`.
-A13. [test, neg, high] No file under `tests/Doment.*` changes: no test's timing bound or assertion is loosened to fit the quota.
+A13. [test, neg, high] No test's timing bound or assertion under `tests/Doment.*` is loosened to fit the quota; the only changes there are the race fixes of decision 14 (a start delay on three senders and free ports in `ProbeTests`). (amended by decision 14)
 A14. [demo, high] `docs/architecture.md`'s CI section and gate 5's Why in `docs/dforge/gates.md` describe the three jobs, the scope rule, serial test modules on CI, the reported timing step and one measured duration with its run IDs, and each amended statement in the CI and repository-build specs carries its amendment note.
 A15. [test, high] `build/check.sh test` passes no test filter when `DOMENT_CHECK_TIMING_TESTS` is unset, empty or `run`; one `--filter-not-method <name>` per list entry with `skip`; one `--filter-method <name>` per entry and `--ignore-exit-code 8` with `only`; `#` and blank lines of the list are not entries.
 A16. [test, neg, high] `build/check.sh` exits 2 before any step with `check: DOMENT_CHECK_TIMING_TESTS must be run, skip or only, got '<value>'` for `bogus`, and with `check: build/timing-tests.txt lists no test` for `skip` or `only` when the list is missing or holds only comments.
