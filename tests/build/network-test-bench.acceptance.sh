@@ -77,7 +77,7 @@ t_A16() {
   local names count
   names=$(grep -E '^check: portable ' <<<"$OUT" | grep -E ' (linux|win)-x64$' | awk '{print $3}' | sort -u)
   count=$(grep -c . <<<"$names")
-  eq "$count" 9 "projects the portable step builds: $(paste -sd' ' <<<"$names")"
+  eq "$count" 14 "projects the portable step builds: $(paste -sd' ' <<<"$names")"
   hasnt '^check: portable Doment\.Bench'
   [[ -e $REPO_ROOT/artifacts/publish/doment-bench || -e $REPO_ROOT/artifacts/publish/Doment.Bench ]] && note "aot published the bench"
   case_ "gate 4"

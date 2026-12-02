@@ -755,7 +755,9 @@ t_A16() {
   [[ $(grep -c 'gatevar=unset' "$QA_LOG") -eq 8 ]] || note "an acceptance suite saw DOMENT_GATE_PIN_ON_MASTER: $(cat "$QA_LOG")"
   case_ "every tests/build runner unsets it"
   for f in run.sh architecture-decisions.acceptance.sh repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh; do
-    grep -Eq '^[[:space:]]*unset([[:space:]]+[A-Za-z_]+)*[[:space:]]+DOMENT_GATE_PIN_ON_MASTER([[:space:]]|$)' "$REPO_ROOT/tests/build/$f" ||
+    # Whole unset statements, continuation lines included.
+    sed -n '/^[[:space:]]*unset /,/[^\\]$/p' "$REPO_ROOT/tests/build/$f" | tr '\\\n' '  ' |
+      grep -Eq '(^|[[:space:]])DOMENT_GATE_PIN_ON_MASTER([[:space:]]|$)' ||
       note "tests/build/$f does not unset DOMENT_GATE_PIN_ON_MASTER"
   done
   case_ "run.sh gate_main_pin with the variable set in the caller's environment"
