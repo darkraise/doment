@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Doment.Bench.Tests;
@@ -16,13 +19,12 @@ public sealed class ProbeTests : IDisposable
         string received = Path.Combine(_dir, "r.tsv");
         string sent = Path.Combine(_dir, "s.tsv");
         var env = new Dictionary<string, string?> { ["DOMENT_BENCH_NODE"] = "n1" };
-        using var recv = BenchProcess.Start(["probe", "recv", "--port", "4100", "--out", received], env);
-        WaitForBound(4100);
+        int port = FreePorts(1)[0];
+        string to = "127.0.0.1:" + P(port);
+        using var recv = BenchProcess.Start(["probe", "recv", "--port", P(port), "--out", received], env);
+        WaitForBound(port);
 
-        var send = BenchProcess.Run(
-            ["probe", "send", "--to", "127.0.0.1:4100", "--count", "500", "--interval-us", "200", "--out", sent],
-            env
-        );
+        var send = BenchProcess.Run(["probe", "send", "--to", to, "--count", "500", "--interval-us", "200", "--out", sent], env);
         Assert.True(send.ExitCode == 0, send.StandardError);
         recv.Signal("TERM");
         var recvResult = recv.Wait();
@@ -36,7 +38,7 @@ public sealed class ProbeTests : IDisposable
             Assert.Equal("sent", sentLines[i][0]);
             Assert.Equal(i, long.Parse(sentLines[i][1], CultureInfo.InvariantCulture));
             Assert.True(long.Parse(sentLines[i][2], CultureInfo.InvariantCulture) > 0);
-            Assert.Equal("127.0.0.1:4100", sentLines[i][3]);
+            Assert.Equal(to, sentLines[i][3]);
         }
 
         string[][] receivedLines = Rows(received);
@@ -82,19 +84,21 @@ public sealed class ProbeTests : IDisposable
     public void ReflectReportsSource()
     {
         string sent = Path.Combine(_dir, "s.tsv");
-        using var reflect = BenchProcess.Start(["probe", "reflect", "--port", "4101", "--port", "4102"]);
-        WaitForBound(4101);
-        WaitForBound(4102);
+        int[] ports = FreePorts(3);
+        string[] to = ["127.0.0.1:" + P(ports[0]), "127.0.0.1:" + P(ports[1])];
+        using var reflect = BenchProcess.Start(["probe", "reflect", "--port", P(ports[0]), "--port", P(ports[1])]);
+        WaitForBound(ports[0]);
+        WaitForBound(ports[1]);
 
         var send = BenchProcess.Run([
             "probe",
             "send",
             "--bind",
-            "20000",
+            P(ports[2]),
             "--to",
-            "127.0.0.1:4101",
+            to[0],
             "--to",
-            "127.0.0.1:4102",
+            to[1],
             "--count",
             "2",
             "--listen-ms",
@@ -109,8 +113,8 @@ public sealed class ProbeTests : IDisposable
         string[][] replies = [.. Rows(sent).Where(r => r[0] == "recv")];
         Assert.Equal(2, replies.Length);
         Assert.All(replies, r => Assert.Equal(6, r.Length));
-        Assert.All(replies, r => Assert.Equal("127.0.0.1:20000", r[5]));
-        Assert.Equal(["127.0.0.1:4101", "127.0.0.1:4102"], replies.Select(r => r[4]).Order(StringComparer.Ordinal));
+        Assert.All(replies, r => Assert.Equal("127.0.0.1:" + P(ports[2]), r[5]));
+        Assert.Equal(to.Order(StringComparer.Ordinal), replies.Select(r => r[4]).Order(StringComparer.Ordinal));
         Assert.Equal(["0", "1"], replies.Select(r => r[1]).Order(StringComparer.Ordinal));
     }
 
@@ -118,21 +122,12 @@ public sealed class ProbeTests : IDisposable
     public void EchoReturnsPayload()
     {
         string sent = Path.Combine(_dir, "s.tsv");
-        using var echo = BenchProcess.Start(["probe", "echo", "--port", "4103"]);
-        WaitForBound(4103);
+        int port = FreePorts(1)[0];
+        string to = "127.0.0.1:" + P(port);
+        using var echo = BenchProcess.Start(["probe", "echo", "--port", P(port)]);
+        WaitForBound(port);
 
-        var send = BenchProcess.Run([
-            "probe",
-            "send",
-            "--to",
-            "127.0.0.1:4103",
-            "--count",
-            "10",
-            "--listen-ms",
-            "300",
-            "--out",
-            sent,
-        ]);
+        var send = BenchProcess.Run(["probe", "send", "--to", to, "--count", "10", "--listen-ms", "300", "--out", sent]);
         Assert.True(send.ExitCode == 0, send.StandardError);
         echo.Signal("TERM");
         Assert.Equal(0, echo.Wait().ExitCode);
@@ -146,7 +141,7 @@ public sealed class ProbeTests : IDisposable
         );
         var sentTimes = rows.Where(r => r[0] == "sent").ToDictionary(r => r[1], r => r[2]);
         Assert.All(replies, r => Assert.Equal(sentTimes[r[1]], r[2]));
-        Assert.All(replies, r => Assert.Equal("127.0.0.1:4103", r[4]));
+        Assert.All(replies, r => Assert.Equal(to, r[4]));
         Assert.All(replies, r => Assert.Equal("-", r[5]));
     }
 
@@ -171,6 +166,45 @@ public sealed class ProbeTests : IDisposable
 
     private static string[][] Rows(string path) =>
         [.. File.ReadAllText(path).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split('\t'))];
+
+    private static string P(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    // Every CI runner on a host shares its loopback, so a fixed port collides when two jobs run this class at once.
+    // The probe refuses ports inside the ephemeral range, so the kernel cannot pick them.
+    private static int[] FreePorts(int count)
+    {
+        PortRange ephemeral = Probe.EphemeralRange();
+        var ports = new List<int>();
+        var held = new List<Socket>();
+        try
+        {
+            for (int attempt = 0; ports.Count < count && attempt < 1_000; attempt++)
+            {
+                int port = RandomNumberGenerator.GetInt32(10_000, 30_000);
+                if (ephemeral.Contains(port) || ports.Contains(port))
+                {
+                    continue;
+                }
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                held.Add(socket);
+                try
+                {
+                    socket.Bind(new IPEndPoint(IPAddress.Any, port));
+                }
+                catch (SocketException)
+                {
+                    continue;
+                }
+                ports.Add(port);
+            }
+            Assert.True(ports.Count == count, $"no {count} free UDP ports outside the ephemeral range {ephemeral}");
+            return [.. ports];
+        }
+        finally
+        {
+            held.ForEach(s => s.Dispose());
+        }
+    }
 
     private static void WaitForBound(int port)
     {
