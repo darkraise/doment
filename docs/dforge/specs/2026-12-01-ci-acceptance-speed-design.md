@@ -273,7 +273,10 @@ Each amended statement gets a trailing `(amended by docs/dforge/specs/2026-12-01
   `Doment.EndToEnd.Tests.MeasurementHarnessAcceptance.a3_the_offset_scenario_estimates_minus_1000_seconds_within_its_bound_and_receive_p50_is_near_zero`
   (7 of 736 test cases, counted with `--list-tests` on 2026-12-01). A test joins the list only with a ghr job log
   showing it failed on a time bound in a one-module test step, recorded in bench register row 36; it leaves the list
-  when its bound is rethought (decision 13's later step).
+  when its bound is rethought (decision 13's later step). Added 2026-12-02 under that rule, on the four job logs of row 36:
+  `Doment.Client.Tests.WalkingSkeletonAcceptance.a26_a_mid_stream_failure_ends_with_that_reason_and_the_client_ends`,
+  whose capture-stalled case asserts 1.0 to 2.0 s from accept to end; the list works by method, so the Theory's four
+  cases leave the gate together (11 of 736).
 - **`DOMENT_CHECK_TIMING_TESTS`** (read by `build/check.sh`): `run` (default; empty counts as unset) runs every test;
   `skip` adds `--filter-not-method <name>` per list entry to the test step; `only` adds `--filter-method <name>` per
   entry and `--ignore-exit-code 8`, since a module with no matching test exits 8. Any other value exits 2 before any
