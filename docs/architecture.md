@@ -487,17 +487,20 @@ It checks the tree that holds it, found without git, with `-c Release -p:Framewo
 -p:DomentFormatCheck=true -p:DomentAuditStrict=true` on every call. `build` builds `doment.slnx`; `portable` builds
 each portable project for linux-x64 and win-x64 (win-x64 with `PublishAot=false`); `aot` publishes each `PublishAot`
 project to `artifacts/publish/<name>/linux-x64/`, fails on any warning line, and runs the binary with `--version`;
-`test` runs `dotnet test --solution doment.slnx --no-ansi --max-parallel-test-modules 3`, three test modules at a time,
-with plain output because CI's is coloured otherwise and hides the `failed` and summary lines. The
+`test` runs `dotnet test --solution doment.slnx --no-ansi --max-parallel-test-modules 3`, three test modules at a time
+unless `DOMENT_CHECK_TEST_MODULES` names another whole number (CI sets 1), with `DOMENT_CHECK_TIMING_TESTS` choosing
+whether the tests of `build/timing-tests.txt` run with the rest (`run`, the default), are left out (`skip`) or run alone
+(`only`, which fails when none of them ran), and with plain output because CI's is coloured otherwise and hides the `failed` and summary lines. The
 modules mostly wait on wall-clock time: on 2026-11-29 one at a time took 772 s and three at a time 296 s with the
 same results, while all eight at once failed a timing-bound test under the load they raised
 (`docs/dforge/test-simplifier/2026-11-29.md`). After `check: test ok` the step prints the summary's `total`,
 `failed`, `succeeded` and `skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output` when the four
 are not there. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH,
-runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish and for the test step, or
-`DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It
+runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish, 1500 s for the test step,
+or `DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It
 prints `check: <step> ok` or `check: <step> failed` with indented cause lines, and last
-`check: <n> steps run, <f> failed`; it exits 0, 1 on a failure, 2 on an unknown step.
+`check: <n> steps run, <f> failed`; it exits 0, 1 on a failure, 2 on an unknown step or a bad value of
+`DOMENT_CHECK_TEST_MODULES`, `DOMENT_CHECK_TIMING_TESTS` or `DOMENT_CHECK_TIMEOUT`, before any step runs.
 
 ## Network test bench
 
@@ -629,7 +632,8 @@ exit 2.
   `bash build/check.sh test` took 296 s and 277 s with three test modules at a time, and
   `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 207 s (2026-11-29, load average 3 to 10 on a
   shared host): A20 is met. One module at a time had taken 561 s and 772 s. The walking skeleton's figures were 337 s
-  and 55 s (2026-11-28). `build/check.sh`'s test step stops at 1200 s. The runs are in
+  and 55 s (2026-11-28). `build/check.sh`'s test step stops at 1500 s, 1.5 times the longest one-module test step
+on CI, 961 s (run 46606782489). The runs are in
   `docs/dforge/test-simplifier/2026-11-29.md` and the plan's `## Measurements` section in
   `docs/dforge/plans/2026-11-28-measurement-harness.md`.
 
@@ -793,8 +797,9 @@ variable.
 - Gate 5, `build/ci.sh acceptance`, runs the eight acceptance scripts of `build/ci.sh` when a change touches build
   files: any file other than C# source under `src/` or `tests/` (outside
   `tests/build/`) and Markdown under `docs/` other than the three files its `Applies` line names. It replaces the
-  earlier rule that they are part of the tests gate, because they take about 34 minutes here (2026-11-27, with the
-  bench tests) and took 63 on CI before the bench tests.
+  earlier rule that they are part of the tests gate, because they take about 58 minutes here (2026-11-28, with the
+  walking skeleton's tests); on CI they are split over `acceptance-repo`, about 51 minutes, and `acceptance-fixtures`,
+  about 29 (full runs 46857360177, 46868814080 and 46878259096, 2026-12-02).
 - The latency and sharpness measures SM1 to SM4 are named in the file as applying from M7; they are not gates.
 
 ## Rules handed to later epics
