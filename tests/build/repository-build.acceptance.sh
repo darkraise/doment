@@ -679,10 +679,10 @@ t_A30() {
   log=$T/a30-dotnet.log
   mkdir -p "$bin"
   printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >> $(printf %q "$log")" \
-    'if [[ $1 == test ]]; then printf "Test run summary: Passed!\n  total: 1\n  failed: 0\n  succeeded: 1\n  skipped: 0\n"; fi' \
+    'if [[ $1 == test ]]; then printf "Test run summary: Passed!\n  total: ${STUB_TOTAL:-1}\n  failed: 0\n  succeeded: ${STUB_TOTAL:-1}\n  skipped: 0\n"; fi' \
     > "$bin/dotnet"
   chmod +x "$bin/dotnet"
-  printf '%s\n' '# timing-bound tests' '' 'A.B.c' 'D.E.f' > "$d/build/timing-tests.txt"
+  printf '%s\n' '# timing-bound tests' '' 'A.B.c' '   ' 'D.E.f' > "$d/build/timing-tests.txt"
   a30_run() {
     : > "$log"
     OUT=$(cd "$d" && env "$@" "PATH=$bin:$PATH" timeout 300 bash build/check.sh test 2>&1) && RC=0 || RC=$?
@@ -707,6 +707,11 @@ t_A30() {
   a30_run DOMENT_CHECK_TIMING_TESTS=only
   rc_is 0
   eq "$(a30_filters)" "--filter-method A.B.c --filter-method D.E.f --ignore-exit-code 8" "the test step's filters"
+  case_ "DOMENT_CHECK_TIMING_TESTS=only, and no listed test ran"
+  a30_run DOMENT_CHECK_TIMING_TESTS=only STUB_TOTAL=0
+  rc_is 1
+  has '^check: test failed$'
+  has '^    no test of build/timing-tests\.txt ran$'
   case_ "DOMENT_CHECK_TIMING_TESTS=bogus"
   a30_run DOMENT_CHECK_TIMING_TESTS=bogus
   rc_is 2

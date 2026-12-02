@@ -52,7 +52,8 @@ case ${DOMENT_CHECK_TIMING_TESTS:-run} in
   run) ;;
   skip | only)
     if [[ -r $ROOT/build/timing-tests.txt ]]; then
-      while IFS= read -r entry || [[ -n $entry ]]; do
+      # Spaces, tabs and a carriage return around an entry are dropped, so a line of them is blank.
+      while IFS=$' \t\r' read -r entry || [[ -n $entry ]]; do
         [[ -z $entry || $entry == \#* ]] && continue
         if [[ $DOMENT_CHECK_TIMING_TESTS == skip ]]; then
           TIMING_FILTERS+=(--filter-not-method "$entry")
@@ -273,6 +274,11 @@ step_test() {
       return 1
     fi
   done
+  # With every module allowed to exit 8, a list that matches no test would otherwise pass with nothing run.
+  if [[ ${DOMENT_CHECK_TIMING_TESTS:-run} == only ]] && grep -q '^    total: 0$' "$AFTER"; then
+    echo "no test of build/timing-tests.txt ran" > "$CAUSE"
+    return 1
+  fi
 }
 
 version=$(cd "$ROOT" && timeout 60 dotnet --version 2>/dev/null) || version=unknown
