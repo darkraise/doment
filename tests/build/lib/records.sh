@@ -3,7 +3,8 @@
 # Readers find the record by its file, never by a shell variable: suite 1 runs each case in a subshell.
 
 # 2880 s is 1.5 times the slowest probe job's build, portable, aot and test steps, 1895 s (run 46577589287, job
-# check-3, bench register row 36), rounded up to a minute.
+# check-3, bench register row 36), rounded up to a minute. The record itself took at most 1603 s in the three green
+# full runs of 2026-12-02 (run 46857360177), so the limit is 1.8 times the measured record.
 RECORDS_LIMIT=${RECORDS_LIMIT:-2880}
 
 records_path() {

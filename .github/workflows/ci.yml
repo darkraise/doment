@@ -24,7 +24,7 @@ jobs:
       matrix:
         suite: [check, acceptance-repo, acceptance-fixtures]
     runs-on: [self-hosted, doment-linux]
-    timeout-minutes: ${{ matrix.suite == 'acceptance-repo' && 90 || 60 }}
+    timeout-minutes: ${{ matrix.suite == 'acceptance-repo' && 105 || matrix.suite == 'check' && 65 || 60 }}
     env:
       MSBUILDDISABLENODEREUSE: 1
       DOTNET_CLI_USE_MSBUILD_SERVER: 0

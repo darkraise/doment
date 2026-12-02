@@ -698,8 +698,12 @@ skeleton, it exists only in simulation builds.
 - **Token:** `permissions: contents: read`, nothing else.
 - **Concurrency:** a newer push to the same branch cancels that branch's run in progress; every master run has a group
   of its own, so no master run is cancelled.
-- **Timeouts:** 60 minutes for `check` and `acceptance-fixtures` and 90 for `acceptance-repo`, starting values until
-  the first green full run of the three jobs sets each to about twice its measured duration.
+- **Timeouts:** 65 minutes for `check`, 105 for `acceptance-repo` and 60 for `acceptance-fixtures`, each about twice
+  its longest duration in three consecutive green full runs (32 min 42 s, 51 min 26 s and 28 min 49 s; runs
+  46857360177, 46868814080 and 46878259096, 2026-12-02). A job waiting for a runner does not use its timeout.
+- **Host load:** each host of the pool runs at most two doment jobs at once (ghr's `max` for the repository, set on
+  the host). `primary` has 8 CPUs and the secondary 6, and with four 3-CPU jobs at once on `primary` a different
+  test with a real-time bound failed in each run (bench register row 36).
 - **Steps:** check out doment (`fetch-depth: 0`, `lfs: false`, `persist-credentials: false`); read the pin with bash
   alone, check that it is one 40-character hash and that `ssh` is present; check out the framework at the pin into
   `external/darkraise-framework` with the deploy key (same flags, plus `GIT_LFS_SKIP_SMUDGE=1`), with an annotation

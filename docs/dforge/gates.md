@@ -5,8 +5,8 @@ at finishing and at a milestone close.
 
 Before the gates, a checkout (a new clone or a plan's worktree) is synced with `bash tools/framework.sh sync` and has
 `dotnet tool restore` run; gate 1 fails with DOMENT001, DOMENT003 or DOMENT032 when either is missing, each naming its
-remedy. Gate 5 takes about 58 minutes on this host (2026-11-28, with the walking skeleton's tests) and took about 63
-minutes on CI before the bench tests, so a session runs it in the background.
+remedy. Gate 5 takes about 58 minutes on this host (2026-11-28, with the walking skeleton's tests), and its longest
+CI job, `acceptance-repo`, about 51 (2026-12-02, run 46857360177), so a session runs it in the background.
 
 **Applies from M7, not yet gates.** The latency measures SM1 (wired LAN), SM2 (Wi-Fi 6 LAN) and SM3 (internet, direct
 path) and the sharpness measure SM4, as section 3 of `docs/dforge/specs/2026-11-24-doment-design.md` states them, run
@@ -60,4 +60,5 @@ Why: the build scripts, the build checks' own C# source under `build/`, the MSBu
   and four quick suites on other branch pushes. CI's test steps run one test module at a time under the runners'
   3-CPU quota and leave out the tests of `build/timing-tests.txt`, which miss their bounds there and run in a
   reported, non-gating step; a local run of this command runs every script and every test. It takes about 58
-  minutes here; the last CI figure, 63 minutes, predates the bench tests.
+  minutes here; on CI `check` takes about 33 minutes, `acceptance-repo` about 51 and `acceptance-fixtures` about 29,
+  with at most two jobs on a host (full runs 46857360177, 46868814080 and 46878259096, 2026-12-02).
