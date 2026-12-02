@@ -95,7 +95,7 @@ public sealed class RunTests
                 "sender",
                 behindNat ? "home" : "wan",
                 behindNat ? "192.168.1.2" : "203.0.113.2",
-                Sender("203.0.113.20:4000", 1_000, 200, "--listen-ms", "500"),
+                Sender("203.0.113.20:4000", 1_000, 200, "--listen-ms", "500", "--start-after-ms", "700"),
                 wait: true,
                 down: Profile(lossPercent: 5)
             );

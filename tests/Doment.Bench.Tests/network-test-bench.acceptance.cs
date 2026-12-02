@@ -475,7 +475,8 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
                                     4,
                                     1_000,
                                     bind: 5000,
-                                    listenMs: 800
+                                    listenMs: 800,
+                                    startAfterMs: 700
                                 ),
                                 wait: true
                             ),
@@ -1163,7 +1164,7 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
                                 "c",
                                 "home",
                                 "192.168.1.2",
-                                Send(["203.0.113.20:4000"], 1_000, 300, listenMs: 600),
+                                Send(["203.0.113.20:4000"], 1_000, 300, listenMs: 600, startAfterMs: 700),
                                 wait: true,
                                 down: Profile(lossPercent: 5)
                             ),
@@ -1178,7 +1179,7 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
                                 "c",
                                 "lan",
                                 "10.0.0.3",
-                                Send(["10.0.0.2:4000"], 1_000, 300, listenMs: 600),
+                                Send(["10.0.0.2:4000"], 1_000, 300, listenMs: 600, startAfterMs: 700),
                                 wait: true,
                                 down: Profile(lossPercent: 5)
                             ),
