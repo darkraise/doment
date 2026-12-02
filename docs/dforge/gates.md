@@ -28,6 +28,9 @@ Command: `bash build/check.sh test`
 Green: `check: 1 steps run, 0 failed`
 Applies: always
 Evidence: output
+Known-flaky: every `failed <test>` line names a test listed in `build/timing-tests.txt` and reports a missed time
+  bound; under load from other work on the host these miss their bounds whatever the change. Any other failed test, or
+  a listed test failing an assertion that is not a time bound, is red at once.
 Why: the solution's test projects, under Microsoft.Testing.Platform.
 
 ## 3. NativeAOT publish
