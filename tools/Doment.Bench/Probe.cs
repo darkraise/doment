@@ -165,7 +165,6 @@ internal static class Probe
 
         using var stop = new StopSignal();
         using var socket = Udp(port);
-        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer, ReceiveBufferBytes);
         using var writer = new LineWriter(output);
         byte[] buffer = new byte[MaxPayloadBytes + 1];
         while (!stop.IsStopped)
@@ -252,6 +251,9 @@ internal static class Probe
     private static Socket Udp(int? port)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        // The default buffer holds a few hundred probe packets, which a process kept off the CPU for some tens of
+        // milliseconds loses.
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer, ReceiveBufferBytes);
         if (port is not null)
         {
             socket.Bind(new IPEndPoint(IPAddress.Any, port.Value));
