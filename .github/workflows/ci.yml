@@ -79,6 +79,7 @@ jobs:
           echo "::error::cannot check out darkraise-framework at $PIN: push that framework commit to its origin, check the DARKRAISE_FRAMEWORK_DEPLOY_KEY secret, or check that outbound SSH to github.com is open"
 
       - name: Verify the runner and the checkouts
+        id: verify
         run: bash build/ci.sh verify
 
       - name: Set up the .NET SDK
@@ -105,9 +106,10 @@ jobs:
         run: bash build/ci.sh ${{ matrix.suite }}
 
       # The tests of build/timing-tests.txt miss their bounds on these runners whatever the quota or the load from
-      # other jobs (bench register row 36), so they run here, reported but not gating.
+      # other jobs (bench register row 36), so they run here, reported but not gating. Never after a failed verify:
+      # the deploy key may still be on disk, and no tree code runs then.
       - name: Timing-bound tests (reported, not gating)
-        if: ${{ !cancelled() && matrix.suite == 'check' }}
+        if: ${{ !cancelled() && matrix.suite == 'check' && steps.verify.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 20
         run: bash build/ci.sh timing

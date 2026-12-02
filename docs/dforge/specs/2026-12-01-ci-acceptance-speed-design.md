@@ -293,8 +293,12 @@ Each amended statement gets a trailing `(amended by docs/dforge/specs/2026-12-01
   beyond bash, sort and awk). After: `ci: timing steal=<delta of /proc/stat steal ticks> cpu.pressure some=<delta us>
   full=<delta us>` from the runner cgroup's `cpu.pressure` totals; a value the host does not expose prints `unknown`.
 - **Workflow.** A step after the run step, `Timing-bound tests (reported, not gating)`, runs only for the `check`
-  entry: `if: ${{ !cancelled() && matrix.suite == 'check' }}`, `continue-on-error: true`, `timeout-minutes: 20`, run
-  `bash build/ci.sh timing`. Its failure shows on the step and as the warning, and the job stays green.
+  entry and only once the verify step (`id: verify`) has passed:
+  `if: ${{ !cancelled() && matrix.suite == 'check' && steps.verify.outcome == 'success' }}`, `continue-on-error: true`,
+  `timeout-minutes: 20`, run `bash build/ci.sh timing`. After a failed verify the deploy key may still be on disk, and
+  no tree code runs then (amended at the final review). The mode gives `check.sh` a 1020 s limit
+  (`DOMENT_CHECK_TIMEOUT`), under the step's 20 minutes, so a hung test still leaves time for the after block. Its
+  failure shows on the step and as the warning, and the job stays green.
 - **Variable isolation.** `DOMENT_CHECK_TIMING_TESTS` joins §3.6's names: unset by the same suites, passed through by
   the two repository-build suites.
 - **Local runs** keep `run`: `build/check.sh` alone still runs every test, so gate 1 and the development host see the
@@ -318,7 +322,7 @@ A13. [test, neg, high] No test's timing bound or assertion under `tests/Doment.*
 A14. [demo, high] `docs/architecture.md`'s CI section and gate 5's Why in `docs/dforge/gates.md` describe the three jobs, the scope rule, serial test modules on CI, the reported timing step and one measured duration with its run IDs, and each amended statement in the CI and repository-build specs carries its amendment note.
 A15. [test, high] `build/check.sh test` passes no test filter when `DOMENT_CHECK_TIMING_TESTS` is unset, empty or `run`; one `--filter-not-method <name>` per list entry with `skip`; one `--filter-method <name>` per entry and `--ignore-exit-code 8` with `only`; `#` and blank lines of the list are not entries.
 A16. [test, neg, high] `build/check.sh` exits 2 before any step with `check: DOMENT_CHECK_TIMING_TESTS must be run, skip or only, got '<value>'` for `bogus`, and with `check: build/timing-tests.txt lists no test` for `skip` or `only` when the list is missing or holds only comments.
-A17. [test, high] Every mode of `build/ci.sh` exports `DOMENT_CHECK_TIMING_TESTS=skip`; `build/ci.sh timing` prints the host block, runs `check.sh test` with `only`, prints the after block and `ci: timing tests exit=<n>`, warns when `n` is not 0 and exits `n` (shown with stand-ins); the workflow's timing step runs only for `check`, with `continue-on-error: true` and `timeout-minutes: 20`.
+A17. [test, high] Every mode of `build/ci.sh` exports `DOMENT_CHECK_TIMING_TESTS=skip`; `build/ci.sh timing` prints the host block, runs `check.sh test` with `only`, prints the after block and `ci: timing tests exit=<n>`, warns when `n` is not 0 and exits `n` (shown with stand-ins); the workflow's timing step runs only for `check` and only after the verify step passed, with `continue-on-error: true` and `timeout-minutes: 20`. (amended at the final review)
 
 ## Riskiest assumption
 
@@ -340,6 +344,7 @@ time passed all 736 tests and three at a time failed one (2026-12-01, one run ea
 - If the serial probe fails, the work stops and returns to the owner (§3.10 item 1).
 - The test-step and record limits come from the probe's measurements with 1.5 times margin, not from the local run (§3.1).
 - A18's step-order case moves to a new stand-in tree that passes the aot step.
+- Final review: the timing step also requires the verify step to have passed, since `!cancelled()` alone ran tree code after a failed key check, and the timing mode caps `check.sh` at 1020 s so a hang ends inside the step's 20 minutes (§3.12, A17).
 - §3.11 adds CI spec §3.1, §3.6 item 1 and A13, and repository-build spec A18 and A19; repository-build A20 stays as it is, since the gate record was dropped.
 
 ## Critic findings

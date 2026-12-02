@@ -448,11 +448,12 @@ t_A32() {
   ci_setup a32
   local s step
   ln -s "$(command -v nproc)" "$TREE/sys/nproc"
-  printf '%s\n' '#!/usr/bin/env bash' 'echo "timing=${DOMENT_CHECK_TIMING_TESTS-unset} args=$*"' 'exit "${STUB_RC:-0}"' \
-    > "$TREE/build/check.sh"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'echo "timing=${DOMENT_CHECK_TIMING_TESTS-unset} timeout=${DOMENT_CHECK_TIMEOUT-unset} args=$*"' \
+    'exit "${STUB_RC:-0}"' > "$TREE/build/check.sh"
   case_ "ci.sh check"
   ci check
-  line_is 'timing=skip args='
+  line_is 'timing=skip timeout=unset args='
   case_ "ci.sh timing"
   ci timing
   rc_is 0
@@ -460,7 +461,7 @@ t_A32() {
     -e 's/^ci: timing host=[^ ]+ nproc=[0-9]+ cpu\.max=.+ clocksource=[^ ]+ governor=[^ ]+$/HOST/' \
     -e 's/^ci: timing timer 1000 waits of 1 ms, overshoot p50 -?[0-9]+ us, p99 -?[0-9]+ us, max -?[0-9]+ us$/TIMER/' \
     -e 's/^ci: timing steal=[^ ]+ cpu\.pressure some=[^ ]+ full=[^ ]+$/AFTER/' | paste -sd' ')" \
-    "HOST TIMER timing=only args=test AFTER ci: timing tests exit=0" "the timing mode's lines in order"
+    "HOST TIMER timing=only timeout=1020 args=test AFTER ci: timing tests exit=0" "the timing mode's lines in order"
   hasnt '^::warning::'
   case_ "ci.sh timing with failing timing tests"
   CI_ENV=(STUB_RC=1)
@@ -472,7 +473,7 @@ t_A32() {
   case_ "the workflow's timing step"
   step=$(step_with "$REPO_ROOT/.github/workflows/ci.yml" '^ *- name: Timing-bound tests \(reported, not gating\)$')
   [[ -n $step ]] || { note "no step named 'Timing-bound tests (reported, not gating)'"; return; }
-  for s in "if: \${{ !cancelled() && matrix.suite == 'check' }}" 'continue-on-error: true' 'timeout-minutes: 20' \
+  for s in "if: \${{ !cancelled() && matrix.suite == 'check' && steps.verify.outcome == 'success' }}" 'continue-on-error: true' 'timeout-minutes: 20' \
     'run: bash build/ci.sh timing'; do
     grep -Fq -- "        $s" <<<"$step" || note "the timing step lacks '$s'"
   done

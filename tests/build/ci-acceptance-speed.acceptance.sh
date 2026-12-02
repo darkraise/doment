@@ -571,11 +571,15 @@ if mode == "a17":
         if cond is None:
             note("the timing step has no if")
         else:
+            passed = ns(verify=ns(outcome="success"))
             for suite in job["strategy"]["matrix"]["suite"]:
-                got = bool(ev(cond, {"matrix": ns(suite=suite), "github": gh("push", "refs/heads/master")}))
+                got = bool(ev(cond, {"matrix": ns(suite=suite), "github": gh("push", "refs/heads/master"), "steps": passed}))
                 want = suite == "check"
                 if got != want:
                     note(f"the timing step's if is {got} for suite {suite}, expected {want}")
+            failed = ns(verify=ns(outcome="failure"))
+            if bool(ev(cond, {"matrix": ns(suite="check"), "github": gh("push", "refs/heads/master"), "steps": failed})):
+                note("the timing step runs after a failed verify step")
 
 for n in notes:
     print("NOTE " + n)
@@ -587,12 +591,16 @@ wf_check() { # wf_check <a6|a7|a17>: the workflow's checks as notes
     note "python3 with PyYAML is needed to read the workflow"
     return
   fi
+  local out rc=0
+  out=$(python3 -I "$WF_PY" "$1" "$REPO_ROOT/.github/workflows/ci.yml" 2>&1) || rc=$?
   while IFS= read -r line; do
     case $line in
       NOTE\ *) note "${line#NOTE }" ;;
       *) : ;;
     esac
-  done < <(python3 -I "$WF_PY" "$1" "$REPO_ROOT/.github/workflows/ci.yml" 2>&1)
+  done <<<"$out"
+  # A reader that dies prints no NOTE line, which would otherwise read as a pass.
+  [[ $rc -eq 0 ]] || note "the workflow reader exited $rc: $(tail -n 1 <<<"$out")"
 }
 
 t_A6_scope() {

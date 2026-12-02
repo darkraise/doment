@@ -181,7 +181,8 @@ timing() {
     "governor=$(timing_read /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)"
   timing_timer
   read -r -a before < <(timing_counters "$cg")
-  DOMENT_CHECK_TIMING_TESTS=only bash "$ROOT/build/check.sh" test 2>&1 || rc=$?
+  # 1020 s keeps a hung test inside the workflow step's 20 minutes, with time left for the after block.
+  DOMENT_CHECK_TIMING_TESTS=only DOMENT_CHECK_TIMEOUT=1020 bash "$ROOT/build/check.sh" test 2>&1 || rc=$?
   read -r -a after < <(timing_counters "$cg")
   echo "ci: timing steal=$(timing_delta "${before[0]}" "${after[0]}")" \
     "cpu.pressure some=$(timing_delta "${before[1]}" "${after[1]}") full=$(timing_delta "${before[2]}" "${after[2]}")"
