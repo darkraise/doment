@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using Doment.Core.Security;
@@ -90,6 +91,54 @@ public sealed class DeviceIdTests
         offCurve[90] ^= 1;
         Assert.False(P256.IsIdentityKey(offCurve));
         Assert.False(P256.IsPoint(offCurve.AsSpan(26)));
+    }
+
+    [Fact]
+    public void NonCanonicalCoordinates()
+    {
+        BigInteger p = BigInteger.Parse(
+            "0FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF",
+            System.Globalization.NumberStyles.HexNumber,
+            provider: null
+        );
+        BigInteger b = BigInteger.Parse(
+            "05AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B",
+            System.Globalization.NumberStyles.HexNumber,
+            provider: null
+        );
+        BigInteger x = 1;
+        BigInteger y;
+        while (true)
+        {
+            BigInteger rhs = BigInteger.ModPow(x, 3, p) - (3 * x) + b;
+            rhs = ((rhs % p) + p) % p;
+            y = BigInteger.ModPow(rhs, (p + 1) / 4, p);
+            if (y * y % p == rhs)
+            {
+                break;
+            }
+
+            x++;
+        }
+
+        byte[] point = Point(x, y);
+        Assert.True(P256.IsPoint(point));
+
+        byte[] shifted = Point(x + p, y);
+        Assert.False(P256.IsPoint(shifted));
+        byte[] spki = [.. SecureLimits.SpkiPrefix, .. shifted];
+        Assert.False(P256.IsIdentityKey(spki));
+    }
+
+    private static byte[] Point(BigInteger x, BigInteger y)
+    {
+        var point = new byte[65];
+        point[0] = 0x04;
+        byte[] xs = x.ToByteArray(isUnsigned: true, isBigEndian: true);
+        byte[] ys = y.ToByteArray(isUnsigned: true, isBigEndian: true);
+        xs.CopyTo(point, 33 - xs.Length);
+        ys.CopyTo(point, 65 - ys.Length);
+        return point;
     }
 
     private static DeviceId[] Twins(out IReadOnlyList<DeviceId> candidates)

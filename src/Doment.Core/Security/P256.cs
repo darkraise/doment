@@ -8,6 +8,42 @@ public static class P256
     private const int CoordinateBytes = 32;
     private const int PointBytes = 1 + (2 * CoordinateBytes);
 
+    private static ReadOnlySpan<byte> FieldPrime =>
+        [
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0x00,
+            0x00,
+            0x00,
+            0x01,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+        ];
+
     public static bool IsIdentityKey(ReadOnlySpan<byte> spki) =>
         spki.Length == SecureLimits.IdentityKeyBytes
         && spki.StartsWith(SecureLimits.SpkiPrefix)
@@ -16,6 +52,15 @@ public static class P256
     public static bool IsPoint(ReadOnlySpan<byte> uncompressed65)
     {
         if (uncompressed65.Length != PointBytes || uncompressed65[0] != 0x04)
+        {
+            return false;
+        }
+
+        // A coordinate at or above p would give one point a second encoding, and so a second device id.
+        if (
+            uncompressed65.Slice(1, CoordinateBytes).SequenceCompareTo(FieldPrime) >= 0
+            || uncompressed65.Slice(1 + CoordinateBytes, CoordinateBytes).SequenceCompareTo(FieldPrime) >= 0
+        )
         {
             return false;
         }
