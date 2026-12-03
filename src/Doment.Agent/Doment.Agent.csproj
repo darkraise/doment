@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Doment.Host/Doment.Host.csproj" />
+    <ProjectReference Include="../Doment.Platform.Linux/Doment.Platform.Linux.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(DomentSimulation)' == 'true'">

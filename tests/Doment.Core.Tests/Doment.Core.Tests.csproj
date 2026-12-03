@@ -18,5 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Doment.Core/Doment.Core.csproj" />
+    <ProjectReference Include="../../src/Doment.Simulation/Doment.Simulation.csproj" />
   </ItemGroup>
 </Project>

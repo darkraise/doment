@@ -164,8 +164,9 @@ A3_ROWS=(
   "src/Doment.Client/Doment.Client.csproj|Doment.Core.csproj"
   "src/Doment.Server/Doment.Server.csproj|Doment.Core.csproj"
   "src/Doment.Cli/Doment.Cli.csproj|Doment.Client.csproj"
-  "src/Doment.Agent/Doment.Agent.csproj|Doment.Host.csproj"
-  "tests/Doment.Core.Tests/Doment.Core.Tests.csproj|Doment.Core.csproj"
+  "src/Doment.Agent/Doment.Agent.csproj|Doment.Host.csproj Doment.Platform.Linux.csproj"
+  "src/Doment.Platform.Linux/Doment.Platform.Linux.csproj|Doment.Core.csproj"
+  "tests/Doment.Core.Tests/Doment.Core.Tests.csproj|Doment.Core.csproj Doment.Simulation.csproj"
   "tests/Doment.Protocol.Tests/Doment.Protocol.Tests.csproj|Doment.Protocol.csproj"
   "tests/Doment.Simulation.Tests/Doment.Simulation.Tests.csproj|Doment.Simulation.csproj"
   "tests/Doment.Worker.Tests/Doment.Worker.Tests.csproj|Doment.Simulation.csproj Doment.Worker.csproj"
@@ -174,6 +175,7 @@ A3_ROWS=(
   "tools/Doment.Bench/Doment.Bench.csproj|"
   "tests/Doment.Bench.Tests/Doment.Bench.Tests.csproj|Doment.Bench.csproj"
   "tests/Doment.EndToEnd.Tests/Doment.EndToEnd.Tests.csproj|Doment.Bench.csproj Doment.Core.csproj"
+  "tests/Doment.Platform.Linux.Tests/Doment.Platform.Linux.Tests.csproj|Doment.Platform.Linux.csproj"
 )
 
 t_A3() {
@@ -517,7 +519,7 @@ t_A18() {
 
 # Processes started by a check.sh run carry A19_MARK in their environment, so processes of other sessions on the
 # machine do not count.
-A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Protocol\.Tests|Doment\.Simulation\.Tests|Doment\.Worker\.Tests|Doment\.Host\.Tests|Doment\.Client\.Tests|Doment\.EndToEnd\.Tests|Doment\.Bench\.Tests|doment-bench)(\.dll)?$'
+A19_NAMES='(^|/)(dotnet|MSBuild|VBCSCompiler|ilc|Doment\.Core\.Tests|Doment\.Protocol\.Tests|Doment\.Simulation\.Tests|Doment\.Worker\.Tests|Doment\.Host\.Tests|Doment\.Client\.Tests|Doment\.EndToEnd\.Tests|Doment\.Bench\.Tests|Doment\.Platform\.Linux\.Tests|doment-bench)(\.dll)?$'
 a19_leftovers() { # prints "<pid> <command>" for each marked process of those names
   local pid exe
   for pid in $(ls /proc | grep -E '^[0-9]+$'); do
@@ -616,7 +618,7 @@ t_A28() {
     name=$(basename "$proj" .csproj)
     expected=$(awk -v n="$name" '$1 == n { print $2 }' <<<"$map")
     if [[ -z $expected ]]; then
-      if [[ $proj == tests/* && ( $name == Doment.Bench.Tests || $name == Doment.EndToEnd.Tests ) ]]; then
+      if [[ $proj == tests/* && ( $name == Doment.Bench.Tests || $name == Doment.EndToEnd.Tests || $name == Doment.Platform.Linux.Tests ) ]]; then
         expected=linux
       elif [[ $proj == tests/* ]]; then
         expected=portable
@@ -629,7 +631,7 @@ t_A28() {
     eq "$actual" "$expected" "DomentPlatform of $name"
     [[ $actual == linux ]] && linux+="$name "
   done < <(solution_projects)
-  eq "$(tr ' ' '\n' <<<"$linux" | sed '/^$/d' | sort | paste -sd ' ')" "Doment.Agent Doment.Bench Doment.Bench.Tests Doment.EndToEnd.Tests" \
+  eq "$(tr ' ' '\n' <<<"$linux" | sed '/^$/d' | sort | paste -sd ' ')" "Doment.Agent Doment.Bench Doment.Bench.Tests Doment.EndToEnd.Tests Doment.Platform.Linux Doment.Platform.Linux.Tests" \
     "the linux projects"
 }
 
@@ -822,7 +824,7 @@ TESTS=(
   "A20: the gate passes on this tree and every platform row is added by the .NET SDK|t_A20"
   "A21: every tracked text file is LF in the index and attributes force LF; binaries are not text|t_A21"
   "A27: a known-vulnerable package warns in a plain build and fails build/check.sh build|t_A27"
-  "A28: each solution project's DomentPlatform matches its module map Kind and the linux projects are Doment.Agent, Doment.Bench, Doment.Bench.Tests and Doment.EndToEnd.Tests|t_A28"
+  "A28: each solution project's DomentPlatform matches its module map Kind and the linux projects are Doment.Agent, Doment.Bench, Doment.Bench.Tests, Doment.EndToEnd.Tests, Doment.Platform.Linux and Doment.Platform.Linux.Tests|t_A28"
   "A29: build/check.sh test takes its module parallelism from DOMENT_CHECK_TEST_MODULES, default 3|t_A29"
   "A30: build/check.sh test leaves out, runs only or runs every test of build/timing-tests.txt per DOMENT_CHECK_TIMING_TESTS|t_A30"
 )

@@ -5,6 +5,7 @@
     <Project Path="src/Doment.Client/Doment.Client.csproj" />
     <Project Path="src/Doment.Core/Doment.Core.csproj" />
     <Project Path="src/Doment.Host/Doment.Host.csproj" />
+    <Project Path="src/Doment.Platform.Linux/Doment.Platform.Linux.csproj" />
     <Project Path="src/Doment.Protocol/Doment.Protocol.csproj" />
     <Project Path="src/Doment.Server/Doment.Server.csproj" />
     <Project Path="src/Doment.Simulation/Doment.Simulation.csproj" />
@@ -16,6 +17,7 @@
     <Project Path="tests/Doment.Core.Tests/Doment.Core.Tests.csproj" />
     <Project Path="tests/Doment.EndToEnd.Tests/Doment.EndToEnd.Tests.csproj" />
     <Project Path="tests/Doment.Host.Tests/Doment.Host.Tests.csproj" />
+    <Project Path="tests/Doment.Platform.Linux.Tests/Doment.Platform.Linux.Tests.csproj" />
     <Project Path="tests/Doment.Protocol.Tests/Doment.Protocol.Tests.csproj" />
     <Project Path="tests/Doment.Simulation.Tests/Doment.Simulation.Tests.csproj" />
     <Project Path="tests/Doment.Worker.Tests/Doment.Worker.Tests.csproj" />
