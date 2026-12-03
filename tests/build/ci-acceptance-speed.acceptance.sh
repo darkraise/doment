@@ -11,6 +11,11 @@ FILTER=${1:-}
 # The commit before the spec's code changes (the dispatch's base).
 BASE_SHA=8d4658c7af748005163e8149a104466a81100d3c
 REGISTER=$REPO_ROOT/docs/dforge/registers/2026-11-27-network-test-bench.md
+# A11 and A12 check the runs recorded as their evidence in bench register row 36, not the latest runs, so a later run
+# of CI does not change what they test.
+A11_RUNS=(46857360177 46868814080 46878259096)
+A12_RUN=46857361269
+EVIDENCE_DATE=2026-12-02 # the day all four started; the run lists read only that day
 BASH_BIN=$(command -v bash)
 
 unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS DOMENT_CHECK_CALL_LOG DOMENT_CHECK_TIMEOUT \
@@ -935,17 +940,24 @@ t_A11() {
     return
   }
   local runs ids id
-  runs=$(gh_json run list --workflow CI --limit 200 --json databaseId,event,headBranch,headSha,status,conclusion,startedAt,updatedAt) || {
+  runs=$(gh_json run list --workflow CI --created "$EVIDENCE_DATE" --limit 200 --json databaseId,event,headBranch,headSha,status,conclusion,startedAt,updatedAt) || {
     note "gh run list failed"
     return
   }
-  mapfile -t ids < <(jq -r '[.[] | select(.status == "completed")
-      | select(.event == "workflow_dispatch" or .event == "pull_request" or (.event == "push" and .headBranch == "master"))]
-    | sort_by(.startedAt) | reverse | .[0:3] | .[].databaseId' <<<"$runs")
-  [[ ${#ids[@]} -eq 3 ]] || {
-    note "fewer than three completed full runs of CI: ${ids[*]}"
-    return
-  }
+  ids=("${A11_RUNS[@]}")
+  local prev=""
+  for id in "${ids[@]}"; do
+    jq -e --argjson id "$id" 'any(.[]; .databaseId == $id and .status == "completed"
+      and (.event == "workflow_dispatch" or .event == "pull_request" or (.event == "push" and .headBranch == "master")))' <<<"$runs" > /dev/null ||
+      note "run $id is not a completed full run of CI created on $EVIDENCE_DATE"
+    # consecutive: no other full run started between two of them
+    [[ -z $prev ]] || jq -e --argjson a "$prev" --argjson b "$id" '(.[] | select(.databaseId == $a) | .startedAt) as $s
+      | (.[] | select(.databaseId == $b) | .startedAt) as $e
+      | [.[] | select(.databaseId != $a and .databaseId != $b and .startedAt > $s and .startedAt < $e)
+        | select(.event == "workflow_dispatch" or .event == "pull_request" or (.event == "push" and .headBranch == "master"))]
+      | length == 0' <<<"$runs" > /dev/null || note "a full run of CI started between runs $prev and $id"
+    prev=$id
+  done
   local row
   row=$(grep -m1 '^| 36 ' "$REGISTER") || {
     note "bench register row 36 not found"
@@ -1010,27 +1022,24 @@ t_A12() {
     note "gh and jq are needed"
     return
   }
-  local runs id table name conc secs found=0
-  runs=$(gh_json run list --workflow CI --limit 200 --json databaseId,event,headBranch,status,conclusion,startedAt) || {
+  local runs id=$A12_RUN table name conc secs
+  runs=$(gh_json run list --workflow CI --created "$EVIDENCE_DATE" --limit 200 --json databaseId,event,headBranch,status,conclusion,startedAt) || {
     note "gh run list failed"
     return
   }
-  while read -r id; do
-    table=$(job_table "$id") || {
-      note "gh run view $id failed"
-      return
-    }
-    [[ $(cut -d' ' -f1 <<<"$table") == "$THREE_JOBS" ]] || continue
-    found=1
-    case_ "the latest completed push of a branch other than master on the three-job layout, run $id"
-    [[ $(jq -r --argjson id "$id" '.[] | select(.databaseId == $id) | .conclusion' <<<"$runs") == success ]] || note "the run did not conclude success"
-    while read -r name conc secs; do
-      [[ $conc == success ]] || note "job $name concluded $conc"
-      ((secs < 2400)) || note "job $name took $((secs / 60)) min $((secs % 60)) s, not under 40 minutes"
-    done <<<"$table"
-    break
-  done < <(jq -r '[.[] | select(.status == "completed" and .event == "push" and .headBranch != "master")] | sort_by(.startedAt) | reverse | .[0:5] | .[].databaseId' <<<"$runs")
-  [[ $found -eq 1 ]] || note "no completed push run of a non-master branch on the three-job layout"
+  case_ "the recorded push of a branch other than master, run $id"
+  jq -e --argjson id "$id" 'any(.[]; .databaseId == $id and .status == "completed" and .event == "push" and .headBranch != "master")' <<<"$runs" > /dev/null ||
+    note "run $id is not a completed push run of a branch other than master created on $EVIDENCE_DATE"
+  table=$(job_table "$id") || {
+    note "gh run view $id failed"
+    return
+  }
+  eq "$(cut -d' ' -f1 <<<"$table")" "$THREE_JOBS" "job names (three-job layout)"
+  [[ $(jq -r --argjson id "$id" '.[] | select(.databaseId == $id) | .conclusion' <<<"$runs") == success ]] || note "the run did not conclude success"
+  while read -r name conc secs; do
+    [[ $conc == success ]] || note "job $name concluded $conc"
+    ((secs < 2400)) || note "job $name took $((secs / 60)) min $((secs % 60)) s, not under 40 minutes"
+  done <<<"$table"
 }
 
 TESTS=(
@@ -1048,7 +1057,7 @@ TESTS=(
   "A10: a record with no .left fails A19's normal-run case, naming the missing file|t_A10_left"
   "A10: no record survives the build/ci.sh call that made it|t_A10_survive"
   "A11: three consecutive full runs of CI pass on the three-job layout and are recorded in bench register row 36|t_A11"
-  "A12: the latest push of a branch other than master passes every entry, each job under 40 minutes|t_A12"
+  "A12: the recorded push of a branch other than master passes every entry, each job under 40 minutes|t_A12"
   "A13: no timing bound or assertion under tests/Doment.* is loosened, only the race fixes changed|t_A13"
   "A15: build/check.sh test passes the timing filters per DOMENT_CHECK_TIMING_TESTS and the list|t_A15"
   "A15: a line of spaces in the list is not an entry (second reading of blank)|t_A15_spaces"
