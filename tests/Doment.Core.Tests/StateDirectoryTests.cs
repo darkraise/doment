@@ -53,6 +53,17 @@ public sealed class StateDirectoryTests : IDisposable
         Assert.NotNull(third);
     }
 
+    [Fact]
+    public void LockPropagatesOtherErrors()
+    {
+        SkipOnWindows();
+        var watch = Stopwatch.StartNew();
+
+        Assert.Throws<PathTooLongException>(() => StateDirectory.Lock(root, new string('x', 300), TimeSpan.FromSeconds(5)));
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"retried for {watch.Elapsed}");
+    }
+
     private static void SkipOnWindows()
     {
         if (OperatingSystem.IsWindows())

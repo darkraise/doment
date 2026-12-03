@@ -66,6 +66,11 @@ public static class StateDirectory
         }
     }
 
+    // .NET reports a failed non-blocking flock as an IOException whose HResult is the raw EWOULDBLOCK
+    // errno on Unix (11 on Linux, 35 on macOS) and ERROR_SHARING_VIOLATION on Windows. Every other
+    // error (a full disk, a read-only file system) propagates instead of reading as "still held".
+    private static bool IsHeld(IOException e) => e.HResult is 11 or 35 or unchecked((int)0x80070020);
+
     // FileShare.None is an flock on Unix, so a second open conflicts even within one process.
     public static FileStream? Lock(string directory, string fileName, TimeSpan retry)
     {
@@ -77,7 +82,7 @@ public static class StateDirectory
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException e) when (e is not FileNotFoundException and not DirectoryNotFoundException)
+            catch (IOException e) when (IsHeld(e))
             {
                 if (Environment.TickCount64 - start >= (long)retry.TotalMilliseconds)
                 {
