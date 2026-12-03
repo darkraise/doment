@@ -10,6 +10,9 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 FILTER=${1:-}
 # The commit before the spec's code changes (the dispatch's base).
 BASE_SHA=8d4658c7af748005163e8149a104466a81100d3c
+# The commit that completed the plan. A13 checks the plan's own changes to tests/Doment.*, base to here, so a later
+# test change under its own ruling does not change what A13 tests.
+END_SHA=80f7c8682cfe86f9871dc84eed056be85d903b55
 REGISTER=$REPO_ROOT/docs/dforge/registers/2026-11-27-network-test-bench.md
 # A11 and A12 check the runs recorded as their evidence in bench register row 36, not the latest runs, so a later run
 # of CI does not change what they test.
@@ -871,7 +874,7 @@ t_A13() {
   }
   local files f allowed=(tests/Doment.Bench.Tests/ProbeTests.cs tests/Doment.Bench.Tests/RunTests.cs
     tests/Doment.Bench.Tests/network-test-bench.acceptance.cs)
-  mapfile -t files < <(git -C "$REPO_ROOT" diff --name-only "$BASE_SHA" -- 'tests/Doment.*')
+  mapfile -t files < <(git -C "$REPO_ROOT" diff --name-only "$BASE_SHA" "$END_SHA" -- 'tests/Doment.*')
   for f in "${files[@]}"; do
     [[ " ${allowed[*]} " == *" $f "* ]] || note "$f changed since the base commit; only the race fixes of decision 14 may change a test file"
   done
@@ -879,11 +882,11 @@ t_A13() {
   for f in "${files[@]}"; do
     [[ " ${allowed[*]} " == *" $f "* ]] || continue
     case_ "$f"
-    removed=$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" -- "$f" | grep -E '^-[^-]|^-$' | cut -c2-)
-    added=$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" -- "$f" | grep -E '^\+[^+]|^\+$' | cut -c2-)
+    removed=$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" "$END_SHA" -- "$f" | grep -E '^-[^-]|^-$' | cut -c2-)
+    added=$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" "$END_SHA" -- "$f" | grep -E '^\+[^+]|^\+$' | cut -c2-)
     local base_asserts now_asserts
     base_asserts=$(git -C "$REPO_ROOT" show "$BASE_SHA:$f" | grep -c 'Assert')
-    now_asserts=$(grep -c 'Assert' "$REPO_ROOT/$f")
+    now_asserts=$(git -C "$REPO_ROOT" show "$END_SHA:$f" | grep -c 'Assert')
     ((now_asserts >= base_asserts)) || note "the file has $now_asserts Assert lines, it had $base_asserts"
     if [[ $f == */ProbeTests.cs ]]; then
       gone=$(comm -23 <(nums <<<"$removed") <(nums <<<"$added") | grep -Ev '^(4100|4101|4102|4103|20000)$' | paste -sd' ' -)
@@ -891,7 +894,7 @@ t_A13() {
       # Assert lines that held no fixed port must all still be there.
       local lost
       lost=$(comm -23 <(git -C "$REPO_ROOT" show "$BASE_SHA:$f" | grep 'Assert' | grep -Ev '4100|4101|4102|4103|20000' | sed 's/^[ \t]*//' | sort) \
-        <(grep 'Assert' "$REPO_ROOT/$f" | sed 's/^[ \t]*//' | sort))
+        <(git -C "$REPO_ROOT" show "$END_SHA:$f" | grep 'Assert' | sed 's/^[ \t]*//' | sort))
       [[ -z $lost ]] || note "assertions of the base commit that are gone or changed: $(head -n 2 <<<"$lost" | cut -c1-200)"
     else
       local a_norm r_norm
@@ -906,11 +909,11 @@ t_A13() {
   local names f2
   names=
   for f2 in tests/Doment.Bench.Tests/network-test-bench.acceptance.cs tests/Doment.Bench.Tests/RunTests.cs; do
-    names+=$'\n'$(awk -v lines="$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" -- "$f2" | sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' |
+    names+=$'\n'$(awk -v lines="$(git -C "$REPO_ROOT" diff -U0 "$BASE_SHA" "$END_SHA" -- "$f2" | sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' |
       awk '{ n = ($2 == "") ? 1 : $2; for (i = 0; i < n; i++) printf "%d ", $1 + i }')" '
       BEGIN { split(lines, a, " "); for (k in a) want[a[k]] = 1 }
       /public void [A-Za-z0-9_]+\(/ { match($0, /public void [A-Za-z0-9_]+/); m = substr($0, RSTART + 12, RLENGTH - 12) }
-      (NR in want) && /startAfterMs: *700|"--start-after-ms", *"700"/ { print m }' "$REPO_ROOT/$f2")
+      (NR in want) && /startAfterMs: *700|"--start-after-ms", *"700"/ { print m }' <(git -C "$REPO_ROOT" show "$END_SHA:$f2"))
   done
   names=$(sed -E 's/^(a7|a29)_.*/\1/' <<<"$names" | grep . | sort -u | paste -sd' ' -)
   eq "$names" "RepliesRepeat a29 a7" "methods that carry a start delay"
