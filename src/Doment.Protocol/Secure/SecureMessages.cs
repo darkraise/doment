@@ -9,6 +9,13 @@ public enum SecureType : byte
     HandshakeRefused = 24,
     HelloRefused = 25,
     Retry = 26,
+    PairHello = 30,
+    PairCommit = 31,
+    PairNonce = 32,
+    PairReveal = 33,
+    PairConfirm = 34,
+    PairDone = 35,
+    PairRefused = 36,
     Closed = 40,
     Denied = 41,
 }
@@ -55,6 +62,42 @@ public static class SecureLimits
     public const int MaxSuites = 8;
     public const int MaxNameBytes = 64;
     public const int ConnectionIdBytes = 4;
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Style",
+        "IDE0300",
+        Justification = "Doment.Protocol takes no collection expressions (DOMENT034)."
+    )]
+    public static ReadOnlySpan<byte> SpkiPrefix =>
+        new byte[]
+        {
+            0x30,
+            0x59,
+            0x30,
+            0x13,
+            0x06,
+            0x07,
+            0x2A,
+            0x86,
+            0x48,
+            0xCE,
+            0x3D,
+            0x02,
+            0x01,
+            0x06,
+            0x08,
+            0x2A,
+            0x86,
+            0x48,
+            0xCE,
+            0x3D,
+            0x03,
+            0x01,
+            0x07,
+            0x03,
+            0x42,
+            0x00,
+        };
 }
 
 public readonly ref struct SecureMessage

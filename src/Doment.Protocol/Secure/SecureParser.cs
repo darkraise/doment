@@ -19,6 +19,13 @@ public static class SecureParser
     internal const int RetryBytes = SecureLimits.HeaderBytes + SecureLimits.TokenBytes;
     internal const int MinSealedBytes = SecureLimits.SealedHeaderBytes + SecureLimits.TagBytes;
     internal const byte MaxChannel = 8;
+    internal const int PairHeadBytes = SecureLimits.HeaderBytes + SecureLimits.PairingIdBytes;
+    internal const int PairNameOffset = PairHeadBytes + SecureLimits.IdentityKeyBytes + SecureLimits.EphemeralKeyBytes;
+    internal const int PairCommitMinBytes = PairNameOffset + 1 + SecureLimits.CommitmentBytes;
+    internal const int PairValueBytes = PairHeadBytes + SecureLimits.NonceBytes;
+    internal const int PairSealedBytes = PairHeadBytes + SecureLimits.SignatureBytes + SecureLimits.TagBytes;
+    internal const int PairRefusedBytes = PairHeadBytes + 1;
+    internal const byte MaxPairRefusedReason = 4;
 
     public static SecureRejection Parse(ReadOnlySpan<byte> datagram, out SecureMessage message)
     {
@@ -57,6 +64,11 @@ public static class SecureParser
             SecureType.Sealed => ParseSealed(datagram, out message),
             SecureType.HelloRefused => ParseReason(SecureType.HelloRefused, 1, datagram, out message),
             SecureType.Retry => ParseRetry(datagram, out message),
+            SecureType.PairHello => ParsePairHello(datagram, out message),
+            SecureType.PairCommit => ParsePairCommit(datagram, out message),
+            SecureType.PairNonce or SecureType.PairReveal => ParsePairValue(datagram, out message),
+            SecureType.PairConfirm or SecureType.PairDone => ParsePairSealed(datagram, out message),
+            SecureType.PairRefused => ParsePairRefused(datagram, out message),
             SecureType.Closed => ParseReason(SecureType.Closed, 1, datagram, out message),
             SecureType.Denied => ParseReason(SecureType.Denied, MaxChannel, datagram, out message),
             _ => SecureRejection.Type,
@@ -72,6 +84,13 @@ public static class SecureParser
                 or SecureType.HandshakeRefused
                 or SecureType.HelloRefused
                 or SecureType.Retry
+                or SecureType.PairHello
+                or SecureType.PairCommit
+                or SecureType.PairNonce
+                or SecureType.PairReveal
+                or SecureType.PairConfirm
+                or SecureType.PairDone
+                or SecureType.PairRefused
                 or SecureType.Closed
                 or SecureType.Denied;
 
@@ -239,6 +258,156 @@ public static class SecureParser
         }
 
         message = new SecureMessage { Type = SecureType.Retry, Token = datagram[SecureLimits.HeaderBytes..] };
+        return SecureRejection.None;
+    }
+
+    private static SecureRejection ParsePairHello(ReadOnlySpan<byte> datagram, out SecureMessage message)
+    {
+        message = default;
+        if (datagram.Length != SecureLimits.PaddedBytes)
+        {
+            return SecureRejection.Length;
+        }
+
+        SecureRejection keys = ParsePairKeys(datagram, out int nameEnd);
+        if (keys != SecureRejection.None)
+        {
+            return keys;
+        }
+
+        if (datagram[nameEnd..].ContainsAnyExcept((byte)0))
+        {
+            return SecureRejection.Padding;
+        }
+
+        message = PairKeysMessage(SecureType.PairHello, datagram, nameEnd, default);
+        return SecureRejection.None;
+    }
+
+    private static SecureRejection ParsePairCommit(ReadOnlySpan<byte> datagram, out SecureMessage message)
+    {
+        message = default;
+        if (datagram.Length < PairCommitMinBytes)
+        {
+            return SecureRejection.Length;
+        }
+
+        int nameLength = datagram[PairNameOffset];
+        if (nameLength is < 1 or > SecureLimits.MaxNameBytes)
+        {
+            return SecureRejection.Name;
+        }
+
+        if (datagram.Length != PairCommitMinBytes + nameLength)
+        {
+            return SecureRejection.Length;
+        }
+
+        SecureRejection keys = ParsePairKeys(datagram, out int nameEnd);
+        if (keys != SecureRejection.None)
+        {
+            return keys;
+        }
+
+        message = PairKeysMessage(SecureType.PairCommit, datagram, nameEnd, datagram[nameEnd..]);
+        return SecureRejection.None;
+    }
+
+    private static SecureRejection ParsePairKeys(ReadOnlySpan<byte> datagram, out int nameEnd)
+    {
+        nameEnd = 0;
+        ReadOnlySpan<byte> identityKey = datagram.Slice(PairHeadBytes, SecureLimits.IdentityKeyBytes);
+        if (!identityKey.StartsWith(SecureLimits.SpkiPrefix) || identityKey[SecureLimits.SpkiPrefix.Length] != 0x04)
+        {
+            return SecureRejection.IdentityKey;
+        }
+
+        int nameLength = datagram[PairNameOffset];
+        if (nameLength is < 1 or > SecureLimits.MaxNameBytes)
+        {
+            return SecureRejection.Name;
+        }
+
+        if (!DeviceName.IsValid(datagram.Slice(PairNameOffset + 1, nameLength)))
+        {
+            return SecureRejection.Name;
+        }
+
+        nameEnd = PairNameOffset + 1 + nameLength;
+        return SecureRejection.None;
+    }
+
+    private static SecureMessage PairKeysMessage(
+        SecureType type,
+        ReadOnlySpan<byte> datagram,
+        int nameEnd,
+        ReadOnlySpan<byte> commitment
+    ) =>
+        new()
+        {
+            Type = type,
+            PairingId = datagram.Slice(SecureLimits.HeaderBytes, SecureLimits.PairingIdBytes),
+            IdentityKey = datagram.Slice(PairHeadBytes, SecureLimits.IdentityKeyBytes),
+            EphemeralKey = datagram.Slice(PairHeadBytes + SecureLimits.IdentityKeyBytes, SecureLimits.EphemeralKeyBytes),
+            Name = datagram[(PairNameOffset + 1)..nameEnd],
+            Commitment = commitment,
+        };
+
+    private static SecureRejection ParsePairValue(ReadOnlySpan<byte> datagram, out SecureMessage message)
+    {
+        message = default;
+        if (datagram.Length != PairValueBytes)
+        {
+            return SecureRejection.Length;
+        }
+
+        message = new SecureMessage
+        {
+            Type = (SecureType)datagram[3],
+            PairingId = datagram.Slice(SecureLimits.HeaderBytes, SecureLimits.PairingIdBytes),
+            Nonce = datagram[PairHeadBytes..],
+        };
+        return SecureRejection.None;
+    }
+
+    private static SecureRejection ParsePairSealed(ReadOnlySpan<byte> datagram, out SecureMessage message)
+    {
+        message = default;
+        if (datagram.Length != PairSealedBytes)
+        {
+            return SecureRejection.Length;
+        }
+
+        message = new SecureMessage
+        {
+            Type = (SecureType)datagram[3],
+            PairingId = datagram.Slice(SecureLimits.HeaderBytes, SecureLimits.PairingIdBytes),
+            Head = datagram[..PairHeadBytes],
+            Sealed = datagram[PairHeadBytes..],
+        };
+        return SecureRejection.None;
+    }
+
+    private static SecureRejection ParsePairRefused(ReadOnlySpan<byte> datagram, out SecureMessage message)
+    {
+        message = default;
+        if (datagram.Length != PairRefusedBytes)
+        {
+            return SecureRejection.Length;
+        }
+
+        byte reason = datagram[PairHeadBytes];
+        if (reason is < 1 or > MaxPairRefusedReason)
+        {
+            return SecureRejection.Reason;
+        }
+
+        message = new SecureMessage
+        {
+            Type = SecureType.PairRefused,
+            PairingId = datagram.Slice(SecureLimits.HeaderBytes, SecureLimits.PairingIdBytes),
+            Reason = reason,
+        };
         return SecureRejection.None;
     }
 }
