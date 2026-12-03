@@ -5,7 +5,7 @@
 
 | # | Item | Assigned | Acceptance | State | Note |
 |---|---|---|---|---|---|
-| 1 | Device identity, pairing and encrypted sessions | Device identity, pairing and encrypted sessions | R14-R18 | open | - |
+| 1 | Device identity, pairing and encrypted sessions | docs/dforge/specs/2026-12-03-device-identity-sessions-design.md | R14-R18 | doing | - |
 | 2 | Media transport | Media transport | R19-R24 | open | - |
 | 3 | Synthetic and recorded media sources | Synthetic and recorded media sources | R25-R26 | open | - |
 | 4 | Encoder control logic | Encoder control logic | R27-R28 | open | - |

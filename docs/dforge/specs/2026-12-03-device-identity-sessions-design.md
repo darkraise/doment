@@ -308,6 +308,8 @@ epoch's secret = HKDF-Expand(`s`, `"doment v1 update"`, 32).
 - The client acts on the first Retry only and keeps both ClientHello variants (without and with the token); a Retry
   does not reset its 25 attempts. It opens a HostHello against the keys of each variant; a HostHello that opens under
   neither is dropped and counted and does not end the connection. Exit 7 applies only to a HostHello that opened.
+  The client accepts the first HostHello that opens and verifies; a later HostHello (a late duplicate ClientHello
+  makes the host start a second handshake) is dropped and counted.
 - The client sends ClientFinish and then its first sealed message (the wire-format-0 Hello), and resends both every
   200 ms until the first sealed datagram from the host arrives.
 - At most 64 handshakes are pending, at most 4 from one source address; a pending one is forgotten 5 s after its
@@ -608,7 +610,7 @@ A3. [test, high] `DeviceKeyStoreContract` passes against `SimulatedKeyStore` and
 A4. [test, neg, high] No datagram sent by either side during a pairing and a 10-second session, and no control-socket frame, contains the 32-byte private scalar of either device key.
 A5. [test, high] `doment-agent pair` and `doment pair`, both answered `y`, both print the same `code:` line and exit 0, and each device then appears in the other's paired list with its name and id.
 A6. [test, neg, high] When either user declines, neither side adds the other: the decliner exits 3, the other side exits 6, and both lists are unchanged.
-A7. [test, neg, high] In 1,000 seeded runs of a simulated man in the middle that substitutes its own identity and ephemeral keys in both directions, the two codes shown never match; a host nonce that does not match its commitment fails the pairing on the client; and a man in the middle that sends the client a second PairCommit after seeing its PairNonce fails the pairing on the client.
+A7. [test, neg, high] In 1,000 seeded runs of a simulated man in the middle that substitutes its own identity and ephemeral keys in both directions, the two codes shown never match; a host nonce that does not match its commitment fails the pairing on the client; and a man in the middle that sends the client a second PairCommit after seeing its PairNonce fails the pairing on the client. An identical PairCommit delivered twice still pairs.
 A8. [test, neg, high] A replay of every datagram of a captured completed pairing to the host, with a pairing window open, pairs nothing.
 A9. [test, neg, high] A PairHello sent while no pairing window is open gets PairRefused 1 and adds nothing; a second client's PairHello while a window is bound gets PairRefused 2; after any outcome the window is closed.
 A10. [test, neg, high] A pairing whose client identity key equals the host's own key, or whose PairConfirm signature does not verify, fails and adds nothing.
@@ -723,3 +725,11 @@ From `dforge:judge-fable`, round 1, report `.dforge/spec-review-2026-12-03-devic
 - F27 attribute-check fixture or removal — section 13.
 - F28 A32 as a demo measured on CI's one-module step — A32.
 - A32 undecided — asked at the spec review.
+
+Round 2, report `.dforge/spec-review-2026-12-03-device-identity-sessions-design-2-report.md` (2 rulings, 0 undecided,
+0 open):
+
+- F1 — closed.
+- F2 — closed.
+- Medium, a second valid HostHello — the client accepts the first and drops later ones (section 6).
+- Nit, an identical PairCommit twice — added to A7.
