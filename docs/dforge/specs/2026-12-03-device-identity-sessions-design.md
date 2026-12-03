@@ -41,6 +41,14 @@
    yes after printing the code, so scripted runs still go through the real pairing exchange. Rejected: a command
    that adds a device without pairing (a back door in any build that has it), and writing the key and list files
    from the test runner (a second writer of the stored formats).
+9. **End-to-end time limit** (A32, asked at the spec review). Asked: keep 240 s and test behaviour in-process, raise
+   the limit to 300 s by amendment, or move the new process tests to a module of their own. Answer: **"Keep 240 s,
+   test in-process (Recommended)"**: process tests pair once per test class, and the plan's first task measures the
+   module's time.
+
+Finish: merge
+
+Worktree: in-place
 
 ## 1. Goal and scope
 
@@ -635,7 +643,7 @@ A28. [test, high] `doment-agent devices` lists each paired device as `<display i
 A29. [test, high] The build fails with DOMENT034 for a `Doment.Protocol` that references each of `Unsafe`, `MemoryMarshal`, `Marshal`, `NativeMemory` and `CollectionsMarshal`, one that calls `Vector128.LoadUnsafe`, and one that sets `AllowUnsafeBlocks` to true; the repository builds clean.
 A30. [test, high] The M1 suites pass with only the changes section 12 lists, and `tools/harness.sh run clean` exits 0 with a report whose delivery meets the bar it met before this epic.
 A31. [test, high] `--yes` exists on both `pair` commands in simulation builds only; a release build of either executable prints its usage line and exits 2 for `pair`, `devices`, `hosts` and `--yes`.
-A32. [demo, medium] `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` stays within 240 s on this host, and CI's one-module test step within `build/check.sh`'s 1,500 s stop. Q: the end-to-end module measured 207 s against 240 s on 2026-11-29, and about 60 process tests gain a pairing; keep 240 s and test behaviour in-process (pairing once per test class, measured in the plan's first task), raise the limit to 300 s by amendment, or move the new process tests to a module of their own?
+A32. [demo, high] `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` stays within 240 s on this host, and CI's one-module test step within `build/check.sh`'s 1,500 s stop: new behaviour is tested in-process, the process tests pair once per test class, and the plan's first task measures the module's time (Decision 9).
 A33. [demo, high] `docs/architecture.md` records the changes section 14 lists, and the register rows R14 to R18 cite the statements above.
 A34. [test, high] When the HandshakeRefused for a revoked client is dropped once, the client's repeated ClientFinish gets it again and `doment connect` exits 8, not 4; when the PairDone is dropped after the host's window closed, the client's repeated PairConfirm gets it again and both sides end paired.
 A35. [test, neg, high] With a directory standing in the place of `paired-devices.json` (so the rename fails for any user, root included), a pairing ends with PairRefused 4 on both sides and nothing in the host's list; a revoke still ends the device's sessions and refuses its next handshake, prints the file and the cause, and exits 1.
@@ -724,7 +732,7 @@ From `dforge:judge-fable`, round 1, report `.dforge/spec-review-2026-12-03-devic
 - F26 names: format characters refused, name printed last — sections 5 and 11.
 - F27 attribute-check fixture or removal — section 13.
 - F28 A32 as a demo measured on CI's one-module step — A32.
-- A32 undecided — asked at the spec review.
+- A32 undecided — asked at the spec review; answered "Keep 240 s, test in-process" (Decision 9).
 
 Round 2, report `.dforge/spec-review-2026-12-03-device-identity-sessions-design-2-report.md` (2 rulings, 0 undecided,
 0 open):
