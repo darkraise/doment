@@ -588,9 +588,14 @@ t_A18() {
   eq "$order" "build portable aot test" "step order"
   has '^check: 4 steps run, 0 failed$'
   case_ "absent framework"
+  # On a stand-in, so the full record stays the suite's only full check.sh run on the real tree (speed spec A9).
+  local d
+  d=$(standin a18-absent outside)
+  fx "$d" Fx '' '' "$CLEAN_SRC"
+  printf '<Solution>\n  <Folder Name="/src/">\n    <Project Path="src/Fx/Fx.csproj" />\n  </Folder>\n</Solution>\n' > "$d/doment.slnx"
   # /nonexistent exists on some hosts, so the absent path is one under this test's own temporary directory.
   ENVV=(DOMENT_QA=1 "DARKRAISE_FRAMEWORK_PATH=$OUTSIDE/no-such-framework")
-  run "$REPO_ROOT" 900 bash build/check.sh
+  run "$d" 900 bash build/check.sh
   rc_is 1
   has '^check: build failed$'
   has 'DOMENT003'

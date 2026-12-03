@@ -492,10 +492,11 @@ t_A18() {
     "check: build ok|check: aot ok|check: 2 steps run, 0 failed" "step lines"
 
   case_ "failed build"
+  # On a stand-in, so the full record stays the suite's only full check.sh run on the real tree (speed spec A9).
+  d=$(standin failed-build)
+  cp -r "$REPO_ROOT/tests/build/fixtures/aot-ok/." "$d/"
   # Not /nonexistent: some hosts create it as a home directory.
-  ENVV=("DARKRAISE_FRAMEWORK_PATH=$T/no-framework")
-  check_sh
-  ENVV=()
+  OUT=$(cd "$d" && env "DARKRAISE_FRAMEWORK_PATH=$T/no-framework" timeout 3000 bash build/check.sh 2>&1) && RC=0 || RC=$?
   rc_is 1
   has '^check: build failed$'
   has '^    .*DOMENT003'
