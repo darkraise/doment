@@ -963,12 +963,12 @@ case_conventions_audit() {
   project=$FIXTURE_RUN/conventions_audit/src/App/App.csproj
   dn msbuild "$project" -getProperty:WarningsNotAsErrors
   expect_rc 0
-  for code in NU1901 NU1902 NU1903 NU1904; do
+  for code in NU1900 NU1901 NU1902 NU1903 NU1904; do
     expect_out "(^|;)$code(;|$)"
   done
   dn msbuild "$project" -getProperty:WarningsNotAsErrors -p:DomentAuditStrict=true
   expect_rc 0
-  expect_no_out 'NU190[1-4]'
+  expect_no_out 'NU190[0-4]'
   dn msbuild "$project" -getProperty:WarningsAsErrors -p:DomentAuditStrict=true
   expect_rc 0
   for code in NU1901 NU1902 NU1903 NU1904; do

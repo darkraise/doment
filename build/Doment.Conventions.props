@@ -10,11 +10,13 @@
     <WarningsAsErrors>$(WarningsAsErrors);CA1416</WarningsAsErrors>
   </PropertyGroup>
 
-  <!-- NuGet audit findings stay warnings in a plain build, so a new advisory does not break local work;
-       build/check.sh passes DomentAuditStrict=true to make them errors. -->
+  <!-- NuGet audit findings stay warnings in a plain build, so a new advisory does not break local work, and so does
+       NU1900, so a build without the vulnerability data (offline) still succeeds. build/check.sh passes
+       DomentAuditStrict=true: the findings become errors, and NU1900 stays one under TreatWarningsAsErrors, so a
+       check that could not audit fails. -->
   <PropertyGroup>
     <DomentAuditStrict Condition="'$(DomentAuditStrict)' == ''">false</DomentAuditStrict>
-    <WarningsNotAsErrors Condition="'$(DomentAuditStrict)' != 'true'">$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+    <WarningsNotAsErrors Condition="'$(DomentAuditStrict)' != 'true'">$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
     <WarningsAsErrors Condition="'$(DomentAuditStrict)' == 'true'">$(WarningsAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
   </PropertyGroup>
 </Project>
