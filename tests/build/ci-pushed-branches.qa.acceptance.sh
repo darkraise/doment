@@ -756,7 +756,7 @@ t_A16() {
   case_ "every tests/build runner unsets it"
   for f in run.sh architecture-decisions.acceptance.sh repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh; do
     # Whole unset statements, continuation lines included.
-    sed -n '/^[[:space:]]*unset /,/[^\\]$/p' "$REPO_ROOT/tests/build/$f" | tr '\\\n' '  ' |
+    awk '/^[[:space:]]*unset /{u=1} u{print; if (!/\\$/) u=0}' "$REPO_ROOT/tests/build/$f" | tr '\\\n' '  ' |
       grep -Eq '(^|[[:space:]])DOMENT_GATE_PIN_ON_MASTER([[:space:]]|$)' ||
       note "tests/build/$f does not unset DOMENT_GATE_PIN_ON_MASTER"
   done
