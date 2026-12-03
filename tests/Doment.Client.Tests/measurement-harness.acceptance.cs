@@ -872,10 +872,12 @@ public sealed class MeasurementHarnessAcceptance
             captured = sequences.Count(s => s is >= 50 and <= 149);
         }
 
-        Assert.Equal(100, captured);
-        Assert.Contains(" encodeFailed 100 ", close, StringComparison.Ordinal);
+        // A frame of 50 to 149 the capture skipped is never encoded, so fewer than 100 can fail (spec section 8);
+        // MediaWorkerTests.EncoderFailureOutcomes shows exactly 100 on a manual clock.
+        Assert.InRange(captured, 1, 100);
+        Assert.Contains($" encodeFailed {captured} ", close, StringComparison.Ordinal);
         JsonElement delivery = ReportOf(result).GetProperty("delivery");
-        Assert.Equal(100, Long(delivery, "encodeFailed"));
+        Assert.Equal(captured, Long(delivery, "encodeFailed"));
         AssertSums(ReportOf(result));
     }
 

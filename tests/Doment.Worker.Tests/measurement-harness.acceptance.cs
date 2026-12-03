@@ -273,8 +273,10 @@ public sealed class MeasurementHarnessAcceptance
             captured = sequences.Count(s => s is >= 40 and <= 139);
         }
 
+        // A frame of 40 to 139 the capture skipped is never encoded, so fewer than 100 can fail (spec section 8);
+        // MediaWorkerTests.EncoderFailureOutcomes shows exactly 100 on a manual clock.
+        Assert.InRange(captured, 1, 100);
         Assert.Equal(captured, worker.EncodeFailures);
-        Assert.Equal(100, worker.EncodeFailures);
         Assert.DoesNotContain(frames, f => f.Number is >= 40 and <= 139);
         Assert.Equal(8, FreeSlots(workerRing));
     }
