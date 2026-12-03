@@ -134,7 +134,7 @@ stays their one source.
    - Why: the Release build with the framework's format, analyzer and audit checks, and the portable build that keeps
      the portable projects free of platform APIs, are what every later gate builds on.
 2. **Tests**
-   - Command: `bash build/check.sh test`
+   - Command: `DOMENT_CHECK_TIMING_TESTS=skip bash build/check.sh test` (amended 2026-12-03, see A2)
    - Green: `check: 1 steps run, 0 failed`
    - Applies: always
    - Evidence: output
@@ -249,7 +249,7 @@ record is the living statement. The workflow file does not change.
 ## Acceptance
 
 A1. [test, high] `docs/dforge/gates.md` has exactly one H1; its `##` headings are gate headings numbered contiguously from 1, at least five of them; and each gate has exactly one `Command:` line and one `Green:` line.
-A2. [test, high] The first five gates are, in order: 1 Build, `bash build/check.sh build portable`, Green `check: 2 steps run, 0 failed`; 2 Tests, `bash build/check.sh test`, Green `check: 1 steps run, 0 failed`; 3 NativeAOT publish, `bash build/check.sh aot`, Green `check: 1 steps run, 0 failed`; 4 Exception register, `bash build/gate.sh`, Green naming `0 violations`; 5 Build-system acceptance, `bash build/ci.sh acceptance`, Green requiring `exit=0` on every `ci: suite` line.
+A2. [test, high] The first five gates are, in order: 1 Build, `bash build/check.sh build portable`, Green `check: 2 steps run, 0 failed`; 2 Tests, `bash build/check.sh test`, Green `check: 1 steps run, 0 failed`; 3 NativeAOT publish, `bash build/check.sh aot`, Green `check: 1 steps run, 0 failed`; 4 Exception register, `bash build/gate.sh`, Green naming `0 violations`; 5 Build-system acceptance, `bash build/ci.sh acceptance`, Green requiring `exit=0` on every `ci: suite` line. Amended 2026-12-03 (owner, M1 audit gate runs): gate 2's Command is `DOMENT_CHECK_TIMING_TESTS=skip bash build/check.sh test`, leaving out the timing-bound tests as CI does, after loaded runs on this host missed their bounds in both of a run's tries; the manifest's prose has `bash build/ci.sh timing` run them after the gates, reported and not gating.
 A3. [test, high] Gates 1 to 4 say `Applies: always`; gate 5's `Applies` is section 3's text: every file selects it except C# source under `src/` or under `tests/` outside `tests/build/`, and Markdown under `docs/` other than `docs/architecture.md`, `docs/third-party-exceptions.md` and `docs/dforge/gates.md`.
 A4. [test, high] Every `.sh` path a gate's `Command` names exists and is tracked by git, and no gate carries `Tier: sweep`, `Repo`, `Setup` or `Teardown`.
 A5. [test, high] The prose before gate 1 names SM1, SM2, SM3 and SM4, says they apply from M7 on the owner's Windows machines, points to section 3 of `docs/dforge/specs/2026-11-24-doment-design.md` for their thresholds, and names `bash tools/framework.sh sync` and `dotnet tool restore` as the checkout preconditions.

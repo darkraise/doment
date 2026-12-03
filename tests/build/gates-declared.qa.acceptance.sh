@@ -124,7 +124,7 @@ t_A1() {
 
 t_A2() {
   local titles=("" "Build" "Tests" "NativeAOT publish" "Exception register" "Build-system acceptance")
-  local cmds=("" "bash build/check.sh build portable" "bash build/check.sh test" "bash build/check.sh aot" "bash build/gate.sh"
+  local cmds=("" "bash build/check.sh build portable" "DOMENT_CHECK_TIMING_TESTS=skip bash build/check.sh test" "bash build/check.sh aot" "bash build/gate.sh"
     "bash build/ci.sh acceptance")
   local greens=("" "check: 2 steps run, 0 failed" "check: 1 steps run, 0 failed" "check: 1 steps run, 0 failed")
   local i g

@@ -5,7 +5,8 @@ at finishing and at a milestone close.
 
 Before the gates, a checkout (a new clone or a plan's worktree) is synced with `bash tools/framework.sh sync` and has
 `dotnet tool restore` run; gate 1 fails with DOMENT001, DOMENT003 or DOMENT032 when either is missing, each naming its
-remedy. Gate 5 takes about 58 minutes on this host (2026-11-28, with the walking skeleton's tests), and its longest
+remedy. After the gates, `bash build/ci.sh timing` runs the tests of `build/timing-tests.txt` that gate 2 leaves out;
+its result is reported with the gates and does not gate. Gate 5 takes about 58 minutes on this host (2026-11-28, with the walking skeleton's tests), and its longest
 CI job, `acceptance-repo`, about 51 (2026-12-02, run 46857360177), so a session runs it in the background.
 
 **Applies from M7, not yet gates.** The latency measures SM1 (wired LAN), SM2 (Wi-Fi 6 LAN) and SM3 (internet, direct
@@ -24,14 +25,12 @@ Why: the Release build with the framework's format, analyzer and audit checks, a
   portable projects free of platform APIs, are what every later gate builds on.
 
 ## 2. Tests
-Command: `bash build/check.sh test`
+Command: `DOMENT_CHECK_TIMING_TESTS=skip bash build/check.sh test`
 Green: `check: 1 steps run, 0 failed`
 Applies: always
 Evidence: output
-Known-flaky: every `failed <test>` line names a test listed in `build/timing-tests.txt` and reports a missed time
-  bound; under load from other work on the host these miss their bounds whatever the change. Any other failed test, or
-  a listed test failing an assertion that is not a time bound, is red at once.
-Why: the solution's test projects, under Microsoft.Testing.Platform.
+Why: the solution's test projects, under Microsoft.Testing.Platform. The tests of `build/timing-tests.txt` are left
+  out, as on CI: under load from other work on the host they miss their time bounds whatever the change.
 
 ## 3. NativeAOT publish
 Command: `bash build/check.sh aot`

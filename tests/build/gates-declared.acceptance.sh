@@ -153,7 +153,7 @@ manifest_findings() {
 # ---------------------------------------------------------------------------
 
 HEADINGS=("" "## 1. Build" "## 2. Tests" "## 3. NativeAOT publish" "## 4. Exception register" "## 5. Build-system acceptance")
-COMMANDS=("" "bash build/check.sh build portable" "bash build/check.sh test" "bash build/check.sh aot" "bash build/gate.sh"
+COMMANDS=("" "bash build/check.sh build portable" "DOMENT_CHECK_TIMING_TESTS=skip bash build/check.sh test" "bash build/check.sh aot" "bash build/gate.sh"
   "bash build/ci.sh acceptance")
 GREENS=("" "check: 2 steps run, 0 failed" "check: 1 steps run, 0 failed" "check: 1 steps run, 0 failed"
   'a line `gate: <n> projects checked, <m> packages seen, 0 violations`'
