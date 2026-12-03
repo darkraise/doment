@@ -490,17 +490,17 @@ project to `artifacts/publish/<name>/linux-x64/`, fails on any warning line, and
 `test` runs `dotnet test --solution doment.slnx --no-ansi --max-parallel-test-modules 3`, three test modules at a time
 unless `DOMENT_CHECK_TEST_MODULES` names another whole number (CI sets 1), with `DOMENT_CHECK_TIMING_TESTS` choosing
 whether the tests of `build/timing-tests.txt` run with the rest (`run`, the default), are left out (`skip`) or run alone
-(`only`, which fails when none of them ran), and with plain output because CI's is coloured otherwise and hides the `failed` and summary lines. The
-modules mostly wait on wall-clock time: on 2026-11-29 one at a time took 772 s and three at a time 296 s with the
-same results, while all eight at once failed a timing-bound test under the load they raised
-(`docs/dforge/test-simplifier/2026-11-29.md`). After `check: test ok` the step prints the summary's `total`,
-`failed`, `succeeded` and `skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output` when the four
-are not there. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH,
-runs each call in a process group of its own under a timeout (600 s, 1200 s for a publish, 1500 s for the test step,
-or `DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It
-prints `check: <step> ok` or `check: <step> failed` with indented cause lines, and last
-`check: <n> steps run, <f> failed`; it exits 0, 1 on a failure, 2 on an unknown step or a bad value of
-`DOMENT_CHECK_TEST_MODULES`, `DOMENT_CHECK_TIMING_TESTS` or `DOMENT_CHECK_TIMEOUT`, before any step runs.
+(`only`, which fails when none of them ran), and with plain output because CI's is coloured otherwise and hides the
+`failed` and summary lines. The modules mostly wait on wall-clock time: on 2026-11-29 one at a time took 772 s and three
+at a time 296 s with the same results, while all eight at once failed a timing-bound test under the load they raised
+(`docs/dforge/test-simplifier/2026-11-29.md`). After `check: test ok` the step prints the summary's `total`, `failed`,
+`succeeded` and `skipped` lines, indented four spaces; it fails with `test summary not found in the dotnet test output`
+when the four are not there. It exports `DOTNET_ROOT` as the directory of the `dotnet` on PATH, runs each call in a
+process group of its own under a timeout (600 s, 1200 s for a publish, 1500 s for the test step, or
+`DOMENT_CHECK_TIMEOUT`), kills that group on expiry and on INT or TERM, and stops at the first failed step. It prints
+`check: <step> ok` or `check: <step> failed` with indented cause lines, and last `check: <n> steps run, <f> failed`; it
+exits 0, 1 on a failure, 2 on an unknown step or a bad value of `DOMENT_CHECK_TEST_MODULES`, `DOMENT_CHECK_TIMING_TESTS`
+or `DOMENT_CHECK_TIMEOUT`, before any step runs.
 
 ## Network test bench
 
@@ -633,7 +633,7 @@ exit 2.
   `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 207 s (2026-11-29, load average 3 to 10 on a
   shared host): A20 is met. One module at a time had taken 561 s and 772 s. The walking skeleton's figures were 337 s
   and 55 s (2026-11-28). `build/check.sh`'s test step stops at 1500 s, 1.5 times the longest one-module test step
-on CI, 961 s (run 46606782489). The runs are in
+  on CI, 961 s (run 46606782489). The runs are in
   `docs/dforge/test-simplifier/2026-11-29.md` and the plan's `## Measurements` section in
   `docs/dforge/plans/2026-11-28-measurement-harness.md`.
 
@@ -716,7 +716,8 @@ skeleton, it exists only in simulation builds.
   `$HOME/.nuget/doment-tool-restore.lock`, because two jobs restoring the same tool into the shared package folder at
   once fail; then `build/ci.sh <entry>`. The `check` entry alone has a last step, `Timing-bound tests (reported, not
   gating)`: `build/ci.sh timing` with `continue-on-error: true` and a 20-minute limit, so its failure shows on the
-  step and as a warning while the job stays green.
+  step and as a warning while the job stays green. It runs only when the `build/ci.sh verify` step succeeded: after a
+  failed verify the deploy key may still be on disk, and no tree code runs then.
 - **Invariants:** no step before the framework checkout runs a file from the checked-out tree, since such a file could
   write `GITHUB_ENV` and capture the key; every `uses:` is an `actions/*` action at a full commit SHA (the repository
   also requires SHA pinning); the job environment disables node reuse, the MSBuild server and the shared compiler, and
@@ -764,9 +765,10 @@ every test.
   least 20 GB free; it prints every failure.
 - `check` runs `build/check.sh`, then always `build/gate.sh`, and fails when either failed.
 - `timing` prints the host's name, CPU count, runner `cpu.max`, clock source, governor and a timer sample, runs
-  `DOMENT_CHECK_TIMING_TESTS=only build/check.sh test`, prints the steal and CPU-pressure deltas and
-  `ci: timing tests exit=<n>`, and on a failure prints a `::warning::` naming the host. The bounds stay as written
-  until this data shows how to rethink them (decision 13 of
+  `DOMENT_CHECK_TIMING_TESTS=only build/check.sh test` with `DOMENT_CHECK_TIMEOUT=1020` (1020 s keeps a hung test
+  inside the step's 20 minutes, with time left for the steal and pressure readings), prints the steal and CPU-pressure
+  deltas and `ci: timing tests exit=<n>`, and on a failure prints a `::warning::` naming the host. The bounds stay as
+  written until this data shows how to rethink them (decision 13 of
   `docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md`).
 - `acceptance` runs eight scripts under `tests/build/`, each whatever the previous result:
   `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`,
