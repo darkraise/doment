@@ -348,7 +348,9 @@ time minus the scheduled time.
 - `<dir>/report.json` holds the seed, the SHA-256 of the scenario file, the exit code, and a setup failure's details.
   - Per node: its state (an exit code, `stopped`, or `running-at-timeout`), its start and end times in µs, and its
     kernel counters, read through the held namespace descriptor: the TUN device's transmit drops (`ip -s link`) and
-    the `Udp:` line's `RcvbufErrors`, `SndbufErrors`, `InCsumErrors` and `NoPorts` (`/proc/net/snmp`).
+    the `Udp:` line's `RcvbufErrors`, `SndbufErrors`, `InCsumErrors` and `NoPorts` (`/proc/net/snmp`). Amended
+    2026-12-03 (owner, M1 audit ruling on bench register row 20): a node whose counters cannot be read has null
+    counters, and the inner bench prints the node, command, exit status and first error line on standard error.
   - Per queue, and for the router: the packet and byte counts for each fate.
   - Per queue: the p50 and p99 of the assigned delay and of the lateness.
 - **Probe.** All probe commands read one monotonic clock (`CLOCK_MONOTONIC`, which `Stopwatch` uses on Linux), so
@@ -471,7 +473,7 @@ A13. [test, neg, high] After a normal run, a timed-out run, a run whose outer be
 A14. [test, high] `run` exits 1 when a waited node exits non-zero, and also when a node without `wait` exits non-zero before the run ends; the report names each node and code, and its output is in `<dir>/nodes/<name>.log`.
 A15. [test, neg, high] An IPv4 TCP packet, an ICMP echo, and an IPv4 fragment are not forwarded; each is a `router` line with fate `unsupported` in the trace and is counted in the report.
 A16. [test, high] Gates 1 to 4 pass with `Doment.Bench` and `Doment.Bench.Tests` in `doment.slnx`, both `linux`; the portable step still builds nine projects, and `aot` publishes no bench.
-A17. [demo, confirmed] `Doment.Bench.Tests` finishes in under 120 seconds on this host.
+A17. [demo, confirmed] `Doment.Bench.Tests` finishes in under 120 seconds on this host. Amended 2026-12-03 (owner, M1 audit ruling on bench register row 5): the budget covers the bench's own tests, every class but `NetworkTestBenchAcceptance` and `MeasurementHarnessAcceptance`, which joined the project after the budget was set; measured 2026-12-03 at 125 tests in 98 s (the whole project: 156 tests in 4 min 24 s).
 A18. [demo, high] On the pushed epic branch, the CI `check` job ends `success` on each of the two machines, re-run until both have run it. On each, its log's test summary lines show the expected total and `skipped: 0`. The `acceptance` job ends `success`. Amended 2026-11-30 (owner, amendment A14): on a machine that refuses the bench's namespaces, the summary shows the bench-starting tests as skipped and the log holds the skip warning, in place of `skipped: 0`.
 A19. [demo, high] `docs/architecture.md` holds every change section 8 lists: the "Network test bench" section; the `Doment.Bench` Module map row with Kind `Linux-bound`; the Solution paragraph naming both projects; `iproute2` in the Runners list; the `verify` bullet naming the new checks; the Linux-bound line and the `DomentPlatform` row naming the bench projects; and the Windows build and CI rule.
 A20. [test, neg, high] A packet from an inside node to its own NAT's outside address is not delivered and is counted as `hairpin`.
