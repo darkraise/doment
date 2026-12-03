@@ -593,7 +593,13 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
                     [Network("internet", "203.0.113.0/24"), Network(middle, middleSubnet), Network("home", "192.168.1.0/24")],
                     [
                         Node("r", "internet", "203.0.113.20", Reflect(4000)),
-                        Node("c", "home", "192.168.1.2", Send(["203.0.113.20:4000"], 5, 2_000, listenMs: 800), wait: true),
+                        Node(
+                            "c",
+                            "home",
+                            "192.168.1.2",
+                            Send(["203.0.113.20:4000"], 5, 2_000, listenMs: 800, startAfterMs: 700),
+                            wait: true
+                        ),
                     ],
                     [Nat("home-nat", "home", middle, inner), Nat("outer-nat", middle, "internet", "203.0.113.10")]
                 )
@@ -924,7 +930,7 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
                         "c",
                         "home",
                         "192.168.1.2",
-                        Send(["203.0.113.20:4000", "203.0.113.10:5000"], 20, 2_000, bind: 5000, listenMs: 600),
+                        Send(["203.0.113.20:4000", "203.0.113.10:5000"], 20, 2_000, bind: 5000, listenMs: 600, startAfterMs: 700),
                         wait: true
                     ),
                 ],
@@ -1076,14 +1082,14 @@ public sealed class NetworkTestBenchAcceptance : IDisposable
                         "h1",
                         "home1",
                         "192.168.1.2",
-                        Send(["203.0.113.20:4000"], 5, 2_000, bind: 5000, listenMs: 800),
+                        Send(["203.0.113.20:4000"], 5, 2_000, bind: 5000, listenMs: 800, startAfterMs: 700),
                         wait: true
                     ),
                     Node(
                         "h2",
                         "home2",
                         "192.168.1.2",
-                        Send(["203.0.113.20:4000"], 5, 2_000, bind: 5000, listenMs: 800),
+                        Send(["203.0.113.20:4000"], 5, 2_000, bind: 5000, listenMs: 800, startAfterMs: 700),
                         wait: true
                     ),
                 ],
