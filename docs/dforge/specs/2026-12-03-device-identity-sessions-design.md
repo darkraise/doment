@@ -135,7 +135,7 @@ public interface IDeviceKey : IDisposable
 {
     DeviceId Id { get; }
     ReadOnlyMemory<byte> PublicKey { get; }   // SubjectPublicKeyInfo DER, 91 bytes for P-256
-    void Sign(ReadOnlySpan<byte> content, Span<byte> signature);  // ECDSA P-256, SHA-256, IEEE P1363, 64 bytes
+    KeyStoreStatus Sign(ReadOnlySpan<byte> content, Span<byte> signature);  // ECDSA P-256 over SHA-256(content), IEEE P1363, 64 bytes
 }
 ```
 
@@ -146,7 +146,8 @@ is an input or output error other than those below.
 
 **Device id.** SHA-256 over the SubjectPublicKeyInfo, written in RFC 4648 base32 without padding: 52 characters. The
 display form is the first 16 characters in four groups of four joined by `-` (80 bits). Commands accept the full or
-display form, with or without dashes, in either case; a shorter prefix is refused as usage.
+display form, with or without dashes, in either case; a shorter prefix is refused as usage. Ids are printed in upper
+case.
 
 **`KeyFileStore`** (`Doment.Core.Security`, `[UnsupportedOSPlatform("windows")]`; every call site is guarded by
 `OperatingSystem.IsWindows()`, which reports `Unavailable` there until the M7 CNG store):
@@ -156,11 +157,15 @@ display form, with or without dashes, in either case; a shorter prefix is refuse
 - First run: a P-256 key is generated and written as PKCS#8 PEM to `device-key.pem.<random>.tmp`, created with mode
   0600 (`UnixCreateMode`), flushed to disk, then moved to `device-key.pem` without overwrite; when the move finds the
   file already there, the temporary file is deleted and the existing key is loaded.
+- The PEM text is built and read in byte and character arrays that are cleared after use, never in a `string`. The
+  agent fsyncs the state directory after creating the key file (`DirectorySync`), so a power loss after a first
+  pairing cannot change the host's identity.
 - An existing `device-key.pem` with any group or other permission bit gives `Exposed`; one that is not a PEM P-256
   private key gives `Corrupt`. A corrupt or exposed key is never replaced: the message says that deleting the file
   creates a new identity, after which every paired device must pair again.
 - File ownership is not checked: .NET has no portable API that reports a file's owner, so the 0700 directory is the
-  guard.
+  guard. In this epic every command runs as the invoking user; the M4 epic that fixes the Linux service account adds
+  an owner check through `Doment.Platform.Linux` (section 14).
 
 **State directory.** Each command takes `--state-dir <dir>`. The default is `$XDG_DATA_HOME/doment/agent` for the
 agent and `$XDG_DATA_HOME/doment/client` for the client, with `$HOME/.local/share` when `XDG_DATA_HOME` is unset; with
@@ -172,8 +177,10 @@ scenario and harness node passes a `--state-dir` of its own (section 12), so no 
 return any status, and exposes its private scalar on the class (not the interface) for the test of A4.
 
 **Contract suite.** `DeviceKeyStoreContract` runs against `SimulatedKeyStore` and `KeyFileStore`: a second `Open`
-gives the same id and public key; a signature verifies with the public key and fails after one changed byte; every
-status other than `Ok` carries a path and a detail; the interfaces' members are exactly those above.
+gives the same id and public key; `Sign` returns `Ok` and its signature verifies with the public key and fails after
+one changed byte; a simulated store told to fail signing returns that status and no signature; every status other
+than `Ok` carries a path and a detail; the interfaces' members are exactly those above. A failed `Sign` fails the
+handshake or pairing it was part of.
 
 ## 5. Pairing (R15)
 
@@ -184,7 +191,8 @@ agreement. An active man in the middle must commit to its host nonce before it s
 match with probability 10^-6 per attempt, and each attempt costs the host operator one pairing window (below).
 
 **Messages** (version 1; the header is `D` `M`, version 1, type; integers big-endian; P-256 ephemeral keys are
-65-byte uncompressed points; identity keys are 91-byte SubjectPublicKeyInfo):
+65-byte uncompressed points; identity keys are 91-byte SubjectPublicKeyInfo; a name is a 1-byte length and its bytes;
+every count, length, suite and reason is 1 byte; padding must be zero, and a parser rejects any other byte there):
 
 | Type | Name | Direction | Body |
 |---|---|---|---|
@@ -196,8 +204,12 @@ match with probability 10^-6 per attempt, and each attempt costs the host operat
 | 35 | PairDone | host to client | pairing id, sealed host signature (64 + 16) |
 | 36 | PairRefused | either | pairing id, reason: 1 not accepting pairings, 2 busy, 3 declined, 4 failed |
 
-A name is 1 to 64 bytes of UTF-8 with no C0 or C1 control character and no DEL (a name is printed to terminals). An
-ephemeral key that is not a point on P-256 fails the pairing.
+A name is 1 to 64 bytes of valid UTF-8 with no C0 or C1 control character, no DEL and no Unicode format character
+(category Cf, such as a right-to-left override), because a name is printed to terminals; it may hold spaces, so every
+output line that carries a name puts it last. A name that fails these rules is cut nowhere: the parser rejects it.
+An identity key is accepted only when its first 26 bytes equal the constant P-256 SubjectPublicKeyInfo prefix and
+byte 27 is 0x04, so the device id is a function of the point alone and no DER reader sees a peer's bytes; an
+ephemeral or identity key that is not a point on P-256 fails the pairing.
 
 **Values.** `T1` = SHA-256 of PairHello. Commitment = SHA-256(`"doment v1 pair commit"` ‖ `T1` ‖ host identity key ‖
 host ephemeral key ‖ host nonce). `T` = SHA-256(PairHello ‖ PairCommit ‖ PairNonce ‖ PairReveal). Code = the first 4
@@ -206,7 +218,8 @@ groups of three digits (`492 817`). Keys: `Z` = the P-256 key agreement of the t
 `P` = HKDF-Extract(salt `T`, `Z`); the client-to-host and host-to-client key and IV are HKDF-Expand of `P` with
 `"doment v1 pair c2h key"` (32), `"doment v1 pair c2h iv"` (12) and the two `h2c` labels; each direction seals one
 message with AES-256-GCM, nonce = its IV, associated data = the 20 bytes before the sealed part. The client signs
-`"doment v1 pair client"` ‖ `T`; the host signs `"doment v1 pair host"` ‖ `T`.
+the content `"doment v1 pair client"` ‖ `T`; the host signs `"doment v1 pair host"` ‖ `T` (`IDeviceKey.Sign` hashes
+its content with SHA-256 itself, here and in section 6).
 
 **Exchange.**
 
@@ -215,23 +228,29 @@ message with AES-256-GCM, nonce = its IV, associated data = the 20 bytes before 
    pairing id and source address; the host draws its nonce once and caches PairCommit, and answers a repeat of that
    PairHello with the cached bytes. Any other PairHello gets PairRefused 2 while the window is bound, PairRefused 1
    while no window is open. A PairHello whose client identity key equals the host's own fails the pairing.
-3. The client sends PairNonce every 200 ms until PairReveal; the host caches PairReveal and resends it for a repeat of
-   the same PairNonce; a PairNonce with a different nonce fails the pairing.
+3. The client takes the first PairCommit that parses for its pairing id; after that, a PairCommit with other bytes
+   fails the pairing, so the commitment it acts on is the one fixed before its nonce was sent. It draws one client
+   nonce only and sends PairNonce every 200 ms until PairReveal; the host caches PairReveal and resends it for a
+   repeat of the same PairNonce; a PairNonce with a different nonce fails the pairing.
 4. The client checks the commitment (a mismatch fails the pairing) and shows the code; the host shows the code to
    its operator through the control socket. Each side then asks its user.
-5. After its user accepts, the client sends PairConfirm every 200 ms. The host verifies the signature (a bad one fails
-   the pairing) and, once its operator has accepted, writes the client to its paired list and sends PairDone, cached
+5. After its user accepts, the client signs and seals PairConfirm once and sends the identical bytes every 200 ms
+   (a signature is randomised, so sealing a new one would reuse the nonce). The host verifies the signature (a bad
+   one fails the pairing) and, once its operator has accepted, writes the client to its paired list and sends PairDone, cached
    and resent for repeats. The client verifies the host's signature, writes the host to its paired list, and is done.
 6. A user who declines sends or causes PairRefused 3; any failure sends PairRefused 4. Both users have 60 s from the
    code being shown; after that the pairing fails.
 7. The host keeps a finished pairing's last message (PairDone or PairRefused) for 60 s after its window closes and
    resends it for repeats, so a lost PairDone does not leave the host paired and the client not.
-8. A paired list that cannot be written fails the pairing: the host sends PairRefused 4 and its `pair` reports the
-   file and the cause; the client exits 6 with the file and the cause, after sending PairRefused 4.
+8. A host list that cannot be written fails the pairing: the host sends PairRefused 4 and its `pair` reports the
+   file and the cause; nothing is paired. A client list that cannot be written after PairDone leaves the host's entry
+   in place (the host never removes an entry on an unauthenticated PairRefused): the client exits 6, naming the file
+   and the cause, and says that the host may list this device and that pairing again replaces the entry.
 
 **Pairing window.** `doment-agent pair` opens it for `--timeout` seconds (10 to 600, default 120). One window at a
 time. The window closes on the first outcome (paired, declined, failed) and, while no PairHello has bound it, when
-it expires; a bound pairing runs to its outcome under the 60-second rule. A second attempt needs a new `pair`. A device already in the list that pairs again replaces its entry.
+it expires; a bound pairing runs to its outcome under the 60-second rule. A second attempt needs a new `pair`. A
+device already in the list that pairs again replaces its entry.
 
 ## 6. Session handshake (R16)
 
@@ -257,9 +276,9 @@ cannot be downgraded by tampering with it.
 `S` = HKDF-Extract(salt SHA-256(ClientHello ‖ `H0`), `Z`). Handshake keys and IVs: HKDF-Expand of `S` with
 `"doment v1 hs h2c key"` (32), `"doment v1 hs h2c iv"` (12) and the two `c2h` labels. The host's sealed part uses
 nonce = h2c IV and associated data `H0`; ClientFinish uses nonce = c2h IV and associated data its first 8 bytes;
-HandshakeRefused uses the h2c IV with its last byte XORed with 1. The host signs SHA-256(`"doment v1 session host"`
-‖ ClientHello ‖ `H0` ‖ host identity key); the client signs SHA-256(`"doment v1 session client"` ‖ ClientHello ‖
-HostHello ‖ client identity key). Traffic: `M` = HKDF-Extract(salt SHA-256(ClientHello ‖ HostHello ‖ ClientFinish),
+HandshakeRefused uses the h2c IV with its last byte XORed with 1. The host signs the content
+`"doment v1 session host"` ‖ ClientHello ‖ `H0` ‖ host identity key; the client signs `"doment v1 session client"` ‖
+ClientHello ‖ HostHello ‖ client identity key (`Sign` hashes the content). Traffic: `M` = HKDF-Extract(salt SHA-256(ClientHello ‖ HostHello ‖ ClientFinish),
 `S`); epoch-0 secrets `c2h` and `h2c` = HKDF-Expand(`M`, `"doment v1 c2h"` or `"doment v1 h2c"`, 32). For an epoch
 secret `s`: key = HKDF-Expand(`s`, `"doment v1 key"`, 32), IV = HKDF-Expand(`s`, `"doment v1 iv"`, 12), and the next
 epoch's secret = HKDF-Expand(`s`, `"doment v1 update"`, 32).
@@ -276,9 +295,19 @@ epoch's secret = HKDF-Expand(`s`, `"doment v1 update"`, 32).
 - The host caches HostHello and resends the identical bytes for a repeat of the same ClientHello from the same
   address: an ECDSA signature is randomised, so sealing a new one under the same handshake nonce would reuse it.
   The client likewise resends its cached ClientFinish.
+- A pending handshake becomes at most one connection. When its ClientFinish is accepted, the pending entry is
+  removed; a later repeat of that ClientFinish finds no handshake and is dropped, also after the connection closed,
+  and a repeat of that ClientHello starts a new handshake with a new host ephemeral key, which the repeater cannot
+  finish without the client's identity key. No traffic key is ever used for a second connection.
+- Connection ids are random and unique among pending handshakes and live connections; at most 64 connections are
+  live; a ClientFinish that would exceed that gets no answer and is counted as dropped. A media session belongs to
+  the connection whose sealed Hello opened it.
 - The client sends ClientHello every 200 ms, at most 25 times (no HostHello: no answer, exit 4), as it sends Hello
   today. It ignores HelloRefused until its attempts run out, then exits 4 with `no common suite` on standard error,
   since an unauthenticated refusal must not end a connection early.
+- The client acts on the first Retry only and keeps both ClientHello variants (without and with the token); a Retry
+  does not reset its 25 attempts. It opens a HostHello against the keys of each variant; a HostHello that opens under
+  neither is dropped and counted and does not end the connection. Exit 7 applies only to a HostHello that opened.
 - The client sends ClientFinish and then its first sealed message (the wire-format-0 Hello), and resends both every
   200 ms until the first sealed datagram from the host arrives.
 - At most 64 handshakes are pending, at most 4 from one source address; a pending one is forgotten 5 s after its
@@ -286,11 +315,14 @@ epoch's secret = HKDF-Expand(`s`, `"doment v1 update"`, 32).
   answers a ClientHello without a valid token with `Retry` (type 26: a 32-byte token, an HMAC-SHA256 under a key the
   host draws at start, over the source address and the current 10-second interval) and does no key work for it; the
   client repeats its ClientHello with the token (a ClientHello carries a token length, 0 or 32, and the token before
-  its padding), and the host accepts a token of the current or previous interval. A spoofed source never receives a
-  token. A ClientHello beyond the limits is dropped without an answer and counted.
+  its padding), and the host accepts a token of the current or previous interval, compared in constant time
+  (`CryptographicOperations.FixedTimeEquals`). Tokens are checked only while 16 or more handshakes are pending. A
+  spoofed source never receives a token. A ClientHello beyond the limits is dropped without an answer and counted.
+  "Source address" means the address with its port, here and for the per-address limit.
 - A connection belongs to the address its ClientHello came from; a datagram for it from any other address is dropped.
-- A connection with no datagram from the client for 3 s is closed, as the skeleton's `client-lost` rule closes a
-  session.
+- A connection without a media session closes after 3 s with no opened datagram from the client (`client-lost`). A
+  connection with a session closes only when its session does, under the walking skeleton's rules unchanged
+  (`client-lost` before the worker ends, then End until Bye or `no-bye`).
 
 ## 7. Record layer (R16)
 
@@ -308,11 +340,17 @@ datagram (at most 1,200 bytes) or an inner version-1 message (below), so a seale
 - A failed open is dropped and counted (`failedOpen`). It throws inside .NET (464 bytes), which is accepted: an attacker
   needs a live connection id and the matching address; the M10 threat model (R142) covers the cost. A datagram for a
   live connection from another address is counted as `wrongPeer`, one for no live connection as `unknownConnection`.
-- A version-0 datagram arriving in the clear is dropped and counted as `clear`. Wire-format-0 parsing, its rejection
-  counters and every wire-format-0 rule apply to the plaintext of a sealed datagram unchanged.
+- A datagram that is not version 1 (a version-0 datagram in the clear, or one too short or with another magic) is
+  dropped and counted as `clear`. A version-1 datagram its parser rejects is counted under its rejection identifier
+  as `rejected`, and the `endpoint stop` line prints one count per identifier, as a session's close line does for
+  wire format 0. Wire-format-0 parsing, its rejection counters and every wire-format-0 rule apply to the plaintext of
+  a sealed datagram unchanged.
+- A resent sealed message (the client's Hello until Accept, an End until Bye) is sealed again with a new packet
+  number each time, never resent as the same bytes, which the replay window would drop.
 
-**Inner version-1 messages** (sealed only): `Closed` (type 40, reason 1 revoked) and `Denied` (type 41, the channel
-number of section 9).
+**Inner version-1 messages** (sealed only, host to client): `Closed` (type 40, reason 1 revoked) and `Denied`
+(type 41, the channel number of section 9). The host drops an inner version-1 message from a client and counts it
+under `rejected`.
 
 ## 8. Paired lists and revocation (R17)
 
@@ -352,11 +390,13 @@ it; either way the session is over within 5 s.
 
 ```csharp
 public enum Channel : byte { Control = 1, Video, Audio, Input, Clipboard, Files, Terminal, Power }
-public enum Decision { Allow, NotPaired }
+public enum Decision { Allow, NotPaired, Denied }
 ```
 
 `PolicyDecisionPoint.Authorize(DeviceId, Channel)` is the only authorisation in the host. Today a paired device is
-allowed every channel; M12 adds per-device capabilities as its input. It answers `Authorize` and is told of changes
+allowed every channel; its constructor takes the capability source (a function from device and channel to allowed),
+which today allows every channel to a paired device and which a test replaces; M12 supplies per-device capabilities
+through it. `Denied` is a paired device refused a channel. It answers `Authorize` and is told of changes
 through `Add(DeviceId)` and `Remove(DeviceId)`; ending a revoked device's connections is the endpoint's revoke handler
 (section 8).
 
@@ -366,8 +406,9 @@ the router, which asks the policy decision point before calling the type's handl
 dispatch. A refused `Video` entry gets `Denied` with the channel; a refused `Control` entry sends `Closed` 1 and closes
 the connection with end `revoked`. The handshake's admission is the `Control` check of section 6.
 
-The table is public as `MessageRouter.EntryPoints`. The R18 test enumerates the wire-format-0 message types a client
-sends and requires each to appear exactly once; for every `Channel` value it runs a decision point that refuses only
+The table is public as `MessageRouter.EntryPoints`, beside `MessageRouter.HostSent`, the types only the host sends.
+The R18 test walks every value of `MessageType` (and of the inner version-1 types) and requires each to be in exactly
+one of the two; for every `Channel` value it runs a decision point that refuses only
 that channel and checks that every entry point mapped to it is refused without its handler running, and that a
 channel with no entry point yet (audio, input, clipboard, files, terminal, power) has none. A later epic that adds a
 message type therefore fails the test until the type is in the table.
@@ -384,9 +425,11 @@ logged. `Doment.Agent` references `Doment.Platform.Linux` and passes that check 
 
 Frames are a 2-byte length (1 to 4,096), a type and a body, written and parsed in `Doment.Protocol.Control`. The agent
 closes a control connection on any malformed frame. Requests: `OpenPairing` (seconds), `PairingAnswer` (accept or
-decline), `ListDevices`, `Revoke` (id). Replies and events: `PairingWaiting`, `PairingRequest` (name, id, code),
-`PairingResult` (paired, declined here, declined there, failed, expired, window already open), `DeviceList`,
-`RevokeResult` (revoked with the number of sessions ended, or no such device). A fifth concurrent control connection
+decline), `ListDevices`, `Revoke` (the id as typed; the agent resolves the display or full form). Replies and events:
+`PairingWaiting`, `PairingRequest` (name, id, code), `PairingResult` (paired, declined here, declined there, failed,
+expired, window already open, or list not written with the path and the cause), one `Device` frame per paired device
+followed by `DeviceListEnd`, and `RevokeResult` (revoked with the number of sessions ended, revoked but list not
+written with the path and the cause, no such device, or more than one matches). A fifth concurrent control connection
 is closed at once. A control connection that closes while
 its pairing window is open closes the window, and a pending pairing fails.
 
@@ -413,7 +456,9 @@ usage: doment [--version | --help] | connect <ipv4>:<port> [options] [--host <id
 
 where `[options]` stands for the existing options of `connect`, written out as today.
 
-**`doment-agent listen`** gains `--state-dir <dir>`. Before `listening <addr>:<port>` it prints
+**`doment-agent listen`** gains `--state-dir <dir>` and `--name <text>` (default: the machine name). A default name
+is cut to at most 64 bytes on a UTF-8 character boundary and has any character the name rules refuse removed; a
+`--name` that breaks the rules is a usage error, on `listen` and on `doment pair` alike. Before `listening <addr>:<port>` it prints
 `device <display id> <name>` on standard error. New exit 3: the state directory, the device key, the paired list, the
 lock or the control socket cannot be used; the message names the path and the cause. Each connection prints one open
 line and one close line on standard error:
@@ -427,22 +472,23 @@ at most one line per second per kind with a count of the lines held back; handsh
 and printed as `handshakes dropped <n>` at most once per second while it rises. When `listen` stops it prints
 `endpoint stop clear <n> unknownConnection <n> handshakesDropped <n>`.
 The session open and close lines of the walking skeleton are unchanged, with the new end value `revoked`. Pairing
-prints `paired <display id> <name>` and revocation `revoked <display id> <name> sessions <n>`.
+prints `paired <display id> <name>` and revocation `revoked <display id> sessions <n> <name>`.
 
 **`doment-agent pair [--state-dir <dir>] [--timeout <10-600>] [--yes]`** prints on standard output
 `waiting for a device (<n> s)`, then `<display id> <name> wants to pair`, `code: <ddd ddd>` and the prompt
 `accept? [y/N] `, reading one line from standard input (`y` or `yes` in any case accepts), then
 `paired <display id> <name>`. Exit 0 paired, 1 no agent answers on the state directory, 2 usage, 3 declined here,
 4 the window expired with no request, 5 another window is open, 6 failed (declined on the other device, commitment or
-signature failure, 60 s passed after the code was shown).
+signature failure, 60 s passed after the code was shown, or the list not written). Exit 1 also covers a state
+directory it cannot use.
 
 **`doment-agent devices [--state-dir <dir>]`** prints one line per paired device,
-`<display id> <name> paired <yyyy-mm-ddThh:mm:ssZ>`; exit 0, 1 state error, 2 usage.
-**`doment-agent devices revoke <id> [--state-dir <dir>]`** prints `revoked <display id> <name> sessions <n>`; exit 0,
-1 state error, 2 usage, 4 no device, or more than one, matches.
+`<display id> paired <yyyy-mm-ddThh:mm:ssZ> <name>`; exit 0, 1 state error, 2 usage.
+**`doment-agent devices revoke <id> [--state-dir <dir>]`** prints `revoked <display id> sessions <n> <name>`; exit 0,
+1 state error or list not written, 2 usage, 4 no device, or more than one, matches.
 
 **`doment pair <ipv4>:<port> [--name <text>] [--state-dir <dir>] [--yes]`** (name default: the
-machine name, cut to 64 bytes) prints `host <display id> <name>`, `code: <ddd ddd>`, the prompt, then
+machine name, under the rules given for `listen`) prints `host <display id> <name>`, `code: <ddd ddd>`, the prompt, then
 `paired <display id> <name>`. Exit 0 paired, 2 usage, 9 state error, 4 no answer, 5 the host is not accepting
 pairings or is busy with another, 3 declined here, 6 failed.
 
@@ -452,7 +498,7 @@ another key, or a signature that fails; section 6), 8 refused (HandshakeRefused,
 revoked, also after frames arrived), 5, 3, 1, 0. The JSON summary line is unchanged.
 
 **`doment hosts [--state-dir <dir>]`** prints one line per paired host,
-`<display id> <name> <address> paired <yyyy-mm-ddThh:mm:ssZ>`; exit 0, 2 usage, 9 state error.
+`<display id> <address> paired <yyyy-mm-ddThh:mm:ssZ> <name>`; exit 0, 2 usage, 9 state error.
 **`doment hosts remove <id> [--state-dir <dir>]`** prints `removed <display id> <name>`; exit 0, 2 usage, 9 state
 error, 4 no host, or more than one, matches.
 
@@ -466,15 +512,28 @@ error, 4 no host, or more than one, matches.
   `tests/Doment.EndToEnd.Tests/AgentProcessTests.cs`, `tests/Doment.EndToEnd.Tests/ClientProcessTests.cs` and
   `tests/build/walking-skeleton.acceptance.sh` take the lines of section 11; every process test and scenario passes
   a `--state-dir` of its own. No assertion about frames, fragments, timing, reports, rejection counters or the
-  existing exit codes changes.
+  existing exit codes changes. These files change, and no other M1 test file:
+  - `tests/build/repository-build.acceptance.sh` and `tests/build/repository-build-nativeaot.acceptance.sh`: their
+    pinned project set, references and linux project list gain `Doment.Platform.Linux` (referenced by
+    `Doment.Agent`) and `Doment.Platform.Linux.Tests`;
+  - `tests/build/measurement-harness.acceptance.sh`: its inline scenario's agent passes `--state-dir st`;
+  - `tests/build/walking-skeleton.acceptance.sh` and `tests/build/walking-skeleton.qa.acceptance.sh`: usage lines,
+    and pairing before their `connect`;
+  - `tests/build/measurement-harness.qa.acceptance.sh`, where it starts an agent or a client: `--state-dir` and
+    pairing;
+  - `tests/Doment.EndToEnd.Tests/HarnessScenarioTests.cs`: the scenario it builds in code (Attribution) pairs first
+    as `clean.json` does;
+  - the C# suites that play a raw peer (`HostEndpointTests`, `ClientSessionTests`, `SessionPairTests` and the
+    measurement-harness and walking-skeleton acceptance classes of the Host, Client and Protocol test projects), as
+    the first sentence says.
 - State directories: each process test uses a fresh directory under the test's temporary directory, and each bench
   node a short relative one in its working directory (`--state-dir st`), so concurrent jobs of one user never share
   `agent.lock` and the `control.sock` path stays under 108 bytes. The end-to-end module checks that a run leaves
   `$HOME/.local/share/doment` and `$XDG_DATA_HOME/doment` as they were.
 - `tools/harness/clean.json` and `offset.json`: the agent node starts a retrying `doment-agent pair --yes` in the
   background and then execs `listen`; the client node waits for the agent's `waiting for a device` line, runs `doment pair --yes` and
-  then `doment connect` as before. `HarnessScenarioTests` and `tests/build/measurement-harness.acceptance.sh` run
-  them unchanged.
+  then `doment connect` as before; both nodes pass `--state-dir st`. `HarnessScenarioTests` and
+  `tests/build/measurement-harness.acceptance.sh` load these files as before.
 
 ## 13. Build rule DOMENT034
 
@@ -485,24 +544,38 @@ finding for the assembly of `Doment.Protocol` only: a TypeRef to `System.Runtime
 to a member named `LoadUnsafe`, `StoreUnsafe`, `LoadAligned`, `StoreAligned`, `LoadAlignedNonTemporal` or
 `StoreAlignedNonTemporal` on `System.Numerics.Vector`, `Vector<T>` or `System.Runtime.Intrinsics.Vector64`,
 `Vector128`, `Vector256` or `Vector512`, fails with
-`DOMENT034 Doment.Protocol references <type or member>; code that parses unauthenticated input stays safe`. The
-assembly also fails when its module carries `System.Security.UnverifiableCodeAttribute`, which the compiler emits for
-code built with unsafe code allowed, and a target gives the same error earlier when the project sets
-`AllowUnsafeBlocks` to true. `tests/build/run.sh` gains a fixture for each banned type, one for a banned `Vector128`
-member, and one for `AllowUnsafeBlocks`.
+`DOMENT034 Doment.Protocol references <type or member> (directly, or through code the compiler generates for a
+collection expression or a params span call); code that parses unauthenticated input stays safe`. Compiler-generated
+references count: a collection expression assigned to a `List<T>` emits `CollectionsMarshal`, and one of non-constant
+elements assigned to a span, or a call that binds to a `params ReadOnlySpan<T>` overload, can emit `Unsafe` or
+`MemoryMarshal` (known compiler behaviour, not run here; the plan's DOMENT034 task confirms which constructs do). Such
+code in `Doment.Protocol` is written another way (an array, an explicit loop), and the check stays strict. A target
+gives the same error when the project sets `AllowUnsafeBlocks` to true. The assembly also fails when its module carries
+`System.Security.UnverifiableCodeAttribute`, which the compiler emits when unsafe code is allowed; the plan's DOMENT034
+task looks for a project setting other than `AllowUnsafeBlocks` that turns unsafe code on, and a fixture uses it to
+reach the attribute check; if there is none, the attribute check is dropped, since code no fixture can reach is not
+kept, and the plan records why. `tests/build/run.sh` gains a fixture for each banned type, one for a banned
+`Vector128` member, one for a collection expression that emits a banned type, and one for `AllowUnsafeBlocks`.
 
 ## 14. Tests, gates and the architecture record
 
-Tests sit in the existing test projects; the new parsers get parser tests and a seeded random run; the key file store
-gets Linux tests; the handshake, pairing, record layer and policy point get in-process tests over
-`SimulatedDatagramNetwork`; the commands get process tests in `Doment.EndToEnd.Tests`. The gates of
+Tests sit in the existing test projects, plus `tests/Doment.Platform.Linux.Tests` (linux) for `PeerCredentials` and
+`DirectorySync`; the new parsers get parser tests and a seeded random run; the key file store gets Linux tests in
+`Doment.Core.Tests`; the handshake, pairing, record layer and policy point get in-process tests over
+`SimulatedDatagramNetwork`; the commands get process tests in `Doment.EndToEnd.Tests`, whose raw peers use
+`KeyFileStore` in the test's temporary directory (that module references `Doment.Core` already). Behaviour is
+tested in-process where it can be; process tests cover the command surface (A32). The gates of
 `docs/dforge/gates.md` apply unchanged; this change touches build files (`build/`, `tools/harness/`), so gate 5 runs.
 
 **`docs/architecture.md`** changes in the same change:
 
-- Module map: `Doment.Core` holds device identity, the key schedule, pairing, the handshake, the record layer and the
-  Unix key file store; `Doment.Platform.Linux` is first built in M2 and holds socket peer credentials (the key file
-  moves to Core); `Doment.Agent` references `Doment.Platform.Linux` from M2.
+- Module map and Solution: `Doment.Core` holds device identity, the key schedule, pairing, the handshake, the record
+  layer and the Unix key file store; `Doment.Platform.Linux` is first built in M2 and holds socket peer credentials
+  and directory sync (the key file moves to Core); `Doment.Agent` references `Doment.Platform.Linux` from M2; the
+  solution gains `Doment.Platform.Linux` and `tests/Doment.Platform.Linux.Tests`.
+- Walking skeleton: "Nothing is authenticated" and "no datagram exceeds 1,200" are replaced by the handshake and the
+  1,232-byte sealed datagram; its commands' options and exit codes take section 11's.
+- The diagnostics table gains DOMENT034.
 - Platform seams and build order: a row for device key storage (`IDeviceKeyStore`; host service and client; declared
   in M2 here; first implementations the Unix key file store, M2, and a non-exportable CNG key, M7), and an exception
   to "portable projects call no operating-system-specific API": .NET's Unix file-mode APIs, at call sites guarded by
@@ -521,6 +594,8 @@ gets Linux tests; the handshake, pairing, record layer and policy point get in-p
     through the server keeps the code confirmation on a device that is already trusted (R33).
   - *Host service and session agent (M7):* a non-exportable CNG key behind `IDeviceKeyStore`, and the control
     endpoint as a named pipe whose access control admits SYSTEM and administrators only.
+  - *Linux headless agent (M4):* once the service account is fixed, the key file store and the paired lists also
+    check that the state directory and its files are owned by that account, through `Doment.Platform.Linux`.
   - *Statistics and diagnostics (R30):* a diagnostic bundle never includes `device-key.pem` or a paired list's keys.
   - *Permissions, consent and audit (M12):* capabilities are the policy decision point's input and the paired list's
     next schema version.
@@ -533,38 +608,42 @@ A3. [test, high] `DeviceKeyStoreContract` passes against `SimulatedKeyStore` and
 A4. [test, neg, high] No datagram sent by either side during a pairing and a 10-second session, and no control-socket frame, contains the 32-byte private scalar of either device key.
 A5. [test, high] `doment-agent pair` and `doment pair`, both answered `y`, both print the same `code:` line and exit 0, and each device then appears in the other's paired list with its name and id.
 A6. [test, neg, high] When either user declines, neither side adds the other: the decliner exits 3, the other side exits 6, and both lists are unchanged.
-A7. [test, neg, high] In 1,000 seeded runs of a simulated man in the middle that substitutes its own identity and ephemeral keys in both directions, the two codes shown never match; and a host nonce that does not match its commitment fails the pairing on the client.
+A7. [test, neg, high] In 1,000 seeded runs of a simulated man in the middle that substitutes its own identity and ephemeral keys in both directions, the two codes shown never match; a host nonce that does not match its commitment fails the pairing on the client; and a man in the middle that sends the client a second PairCommit after seeing its PairNonce fails the pairing on the client.
 A8. [test, neg, high] A replay of every datagram of a captured completed pairing to the host, with a pairing window open, pairs nothing.
 A9. [test, neg, high] A PairHello sent while no pairing window is open gets PairRefused 1 and adds nothing; a second client's PairHello while a window is bound gets PairRefused 2; after any outcome the window is closed.
 A10. [test, neg, high] A pairing whose client identity key equals the host's own key, or whose PairConfirm signature does not verify, fails and adds nothing.
-A11. [test, neg, high] A name with a control character, a name over 64 bytes, and an ephemeral key that is not a point on P-256 are each refused.
+A11. [test, neg, high] A name with a control character, a Unicode format character or invalid UTF-8, a name over 64 bytes, an identity key without the P-256 SubjectPublicKeyInfo prefix, and an ephemeral key that is not a point on P-256 are each refused in pairing, and an invalid point or identity key in ClientHello, HostHello or ClientFinish fails that handshake, each without an exception escaping; a `--name` that breaks the rules is a usage error.
 A12. [test, high] Every parser of `Doment.Protocol.Secure` and `Doment.Protocol.Control` returns a rejection identifier, never throws, on a seeded run of 1,000,000 random and mutated inputs per parser, and accepts every message its writer produces.
 A13. [test, high] After a paired client connects, every datagram either side sends, captured on the network, is a ClientHello, HostHello, ClientFinish or Sealed datagram; no wire-format-0 message type appears in the clear.
 A14. [test, neg, high] `doment connect` exits 7, prints the destination and the received key's display id, and sends no datagram after HostHello when: the host's key is not in its paired-hosts list; a second paired host answers on the first host's recorded address; `--host` names an id with no entry; or the HostHello signature does not verify. With `--host` naming the second host, the same connection succeeds.
 A15. [test, neg, high] A client unknown to the host, or revoked, gets HandshakeRefused and `doment connect` exits 8 without receiving a frame.
 A16. [test, neg, high] A sealed datagram with one changed byte, a replayed sealed datagram, a sealed datagram from another source address, one for no live connection, and a wire-format-0 datagram in the clear are each dropped and counted in its own counter (`failedOpen`, `replayed`, `wrongPeer`, `unknownConnection`, `clear`), and the session continues.
-A17. [test, high] A record stream started 10 packets before an epoch boundary crosses it in both directions with every packet opened once, and both sides then use the next epoch's key.
+A17. [test, high] A record stream started 10 packets before an epoch boundary crosses it in both directions with every packet opened once, also when two threads seal in one direction across the boundary, and both sides then use the next epoch's key.
 A18. [test, high] Two threads sealing in one direction never produce the same packet number in 1,000,000 seals.
 A19. [test, high] With the handshake and sealing in place, the host's sender and receive threads and the client's main, receive and present threads still allocate 0 bytes at steady state (the existing `SteadyAllocatedBytes` tests).
-A20. [test, high] The host resends byte-identical HostHello, PairCommit, PairReveal and PairDone for a repeated request, and the client byte-identical ClientFinish.
+A20. [test, high] The host resends byte-identical HostHello, HandshakeRefused, PairCommit, PairReveal and PairDone for a repeated request, and the client byte-identical ClientFinish and PairConfirm.
 A21. [test, neg, high] More than 64 ClientHello datagrams within one second, from distinct addresses, start at most 64 handshakes and the rest are counted as dropped; with 16 or more pending, a ClientHello without a token gets `Retry` and no key work, the same client's repeat with the token completes, and a token for another address or older than the previous 10-second interval is refused; a fifth pending ClientHello from one address is dropped.
-A22. [test, high] `doment-agent devices revoke <id>` during a streaming session makes the agent print the session's close line with end `revoked` and `doment connect` exit 8, both within 5 s of the revoke command exiting; the device is no longer listed.
+A22. [test, high] `doment-agent devices revoke <id>` during a streaming session makes the agent print the session's close line with end `revoked` and `doment connect` exit 8, both within 5 s of the revoke command starting; the device is no longer listed.
 A23. [test, high] `devices revoke` with no agent running removes the device from the file; the next `listen` refuses that device's handshake.
 A24. [test, high] `MessageRouter.EntryPoints` holds every wire-format-0 type a client sends exactly once; for each `Channel` value a decision point refusing only that channel refuses every entry point mapped to it without running its handler; audio, input, clipboard, files, terminal and power have no entry point.
-A25. [test, neg, high] With a decision point that refuses `Video`, a paired client's Hello gets `Denied` and `doment connect` exits 8; no frame is sent.
+A25. [test, neg, high] Over `SimulatedDatagramNetwork`, a `HostEndpoint` whose decision point refuses `Video` answers a paired client's Hello with `Denied`, its Hello handler does not run, no frame is sent, and `ClientSession` returns exit code 8.
 A26. [test, neg, high] A control-socket connection whose peer uid is neither 0 nor the agent's effective uid is closed before any frame is read; `control.sock` has mode 0600.
 A27. [test, high] A second `listen` on a state directory in use exits 3; a second `doment-agent pair` while a window is open exits 5.
-A28. [test, high] `doment-agent devices` lists each paired device as `<display id> <name> paired <timestamp>`, and a revoke with an id matching no device, or several, exits 4.
+A28. [test, high] `doment-agent devices` lists each paired device as `<display id> paired <timestamp> <name>`; a revoke with an id matching no device exits 4; a unit test of the id matcher shows a prefix matching two entries is refused.
 A29. [test, high] The build fails with DOMENT034 for a `Doment.Protocol` that references each of `Unsafe`, `MemoryMarshal`, `Marshal`, `NativeMemory` and `CollectionsMarshal`, one that calls `Vector128.LoadUnsafe`, and one that sets `AllowUnsafeBlocks` to true; the repository builds clean.
 A30. [test, high] The M1 suites pass with only the changes section 12 lists, and `tools/harness.sh run clean` exits 0 with a report whose delivery meets the bar it met before this epic.
-A31. [test, medium] `--yes` exists on both `pair` commands in simulation builds only; a release build of either executable prints its usage line and exits 2 for `pair`, `devices` and `--yes`. Q: is a simulation-only `--yes` acceptable for scripted pairing on the bench and in the harness, given that Media transport will lift the simulation-only restriction on `pair` but keep `--yes` simulation-only?
-A32. [test, medium] `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` stays within 240 s and `bash build/check.sh test` within its 1,500 s stop. Q: the end-to-end module measured 207 s against 240 s on 2026-11-29; if the new pairing and revocation process tests push it over, should the plan move tests in-process (test-simplifier) rather than raise the limit?
+A31. [test, high] `--yes` exists on both `pair` commands in simulation builds only; a release build of either executable prints its usage line and exits 2 for `pair`, `devices`, `hosts` and `--yes`.
+A32. [demo, medium] `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` stays within 240 s on this host, and CI's one-module test step within `build/check.sh`'s 1,500 s stop. Q: the end-to-end module measured 207 s against 240 s on 2026-11-29, and about 60 process tests gain a pairing; keep 240 s and test behaviour in-process (pairing once per test class, measured in the plan's first task), raise the limit to 300 s by amendment, or move the new process tests to a module of their own?
 A33. [demo, high] `docs/architecture.md` records the changes section 14 lists, and the register rows R14 to R18 cite the statements above.
 A34. [test, high] When the HandshakeRefused for a revoked client is dropped once, the client's repeated ClientFinish gets it again and `doment connect` exits 8, not 4; when the PairDone is dropped after the host's window closed, the client's repeated PairConfirm gets it again and both sides end paired.
-A35. [test, neg, high] With the paired list unwritable, a pairing ends with PairRefused 4 on both sides and nothing paired; a revoke still ends the device's sessions and refuses its next handshake, prints the file and the cause, and exits 1.
+A35. [test, neg, high] With a directory standing in the place of `paired-devices.json` (so the rename fails for any user, root included), a pairing ends with PairRefused 4 on both sides and nothing in the host's list; a revoke still ends the device's sessions and refuses its next handshake, prints the file and the cause, and exits 1.
 A36. [test, high] `doment hosts` lists each paired host with its address; after `doment hosts remove <id>`, `connect` to that host exits 7; two `doment pair` runs at once against two hosts leave both hosts in the list.
 A37. [test, neg, high] A test run of `Doment.EndToEnd.Tests` leaves `$HOME/.local/share/doment` and `$XDG_DATA_HOME/doment` as they were, and a state directory whose `control.sock` path exceeds 107 bytes stops `listen` with exit 3 and the message of section 10.
 A38. [test, high] `listen` prints a `handshake refused` line naming a refused device's display id and `not-paired`, and its stop line carries the `clear`, `unknownConnection` and `handshakesDropped` counts.
+A39. [test, neg, high] Replaying every datagram a client sent in a captured session, both while that connection is live and after it closed, opens no connection and no media session, and the host seals nothing under that session's keys again.
+A40. [test, neg, high] A paired list that does not parse, holds an id that is not the hash of its key, repeats an id, or has group or other permission bits stops `listen` with exit 3 and `doment connect` with exit 9, naming the file.
+A41. [test, neg, high] An injected HelloRefused does not end `doment connect` while the host answers; with no HostHello, `connect` exits 4 after 25 ClientHello with `no common suite` on standard error.
+A42. [test, high] `doment pair` exits 4 when nothing answers within 5 s, and 5 on PairRefused 1 (no window) and on PairRefused 2 (another pairing bound).
 
 ## Riskiest assumption
 
@@ -603,3 +682,44 @@ From `dforge:judge-opus`, report `.dforge/critic-2026-12-03-device-identity-sess
 - [Nit, fixed] R16's reading stated (section 6).
 - [Nit, fixed] DOMENT034 also checks `UnverifiableCodeAttribute` (section 13).
 - [Nit, fixed] A corrupt list's message names the entry and the recovery (section 8).
+
+## Review rulings
+
+From `dforge:judge-fable`, round 1, report `.dforge/spec-review-2026-12-03-device-identity-sessions-design-1-report.md`
+(34 rulings, 1 undecided, 2 High open before this revision). Applied:
+
+- R14-R18 and register rows 6 and 7 met once F1, F2, F9 and F15 are applied — applied.
+- Decisions 1-8 not contradicted; the 1,232-byte datagram is arithmetically right — stands.
+- Recorded architecture changes stand; F5, F8 and F21 applied.
+- Cryptography that stands (commitment order, context strings, transcript binding, sealed identities, suite list, per-thread `AesGcm`, epochs, caches, Retry) — stands.
+- Critic answers hold except High 2 outside the end-to-end module — fixed by F13.
+- A31 — stands; `Q:` removed, rated high.
+- F1 the client binds to the first PairCommit — section 5 step 3; A7.
+- F2 one connection per handshake — section 6; A39.
+- F3 PairConfirm sealed once and resent — section 5 step 5; A20.
+- F4 Retry and a HostHello that does not open — section 6.
+- F5 connection idle rule — section 6, last rule.
+- F6 field widths and zero padding — section 5 Messages, applying to section 6.
+- F7 identity key prefix check — section 5; A11.
+- F8 `Sign` returns a status — section 4.
+- F9 `Denied`, the capability source, `HostSent` and the walk over `MessageType` — section 9.
+- F10 A25 in-process — A25.
+- F11 client list write failure keeps the host's entry — section 5 step 8; A35.
+- F12 control frames — section 10.
+- F13 the pinned suites named — section 12.
+- F14 compiler-generated references count — section 13.
+- F15 owner check handed to M4 — sections 4 and 14.
+- F16 `clear` and `rejected` — section 7.
+- F17 acceptance gaps — A11, A17, A40, A41, A42.
+- F18 A22 timed from the command's start — A22.
+- F19 A28's ambiguity via a matcher unit test — A28.
+- F20 unwritable list made with a directory — A35.
+- F21 architecture record edits — section 14.
+- F22 test homes — section 14.
+- F23 host name source — section 11.
+- F24 small definitions — sections 4, 6, 7, 10, 11.
+- F25 key hygiene — section 4.
+- F26 names: format characters refused, name printed last — sections 5 and 11.
+- F27 attribute-check fixture or removal — section 13.
+- F28 A32 as a demo measured on CI's one-module step — A32.
+- A32 undecided — asked at the spec review.
