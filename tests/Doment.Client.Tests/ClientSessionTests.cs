@@ -171,6 +171,25 @@ public sealed class ClientSessionTests
         }
     }
 
+    [Fact]
+    public void ProbesStopAfterEnd()
+    {
+        var parameters = new StreamParameters(600, 60, 64, 64);
+        using var pair = new ScriptedPair(parameters);
+        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.Accept(id, parameters);
+        Thread.Sleep(500);
+        Assert.True(pair.Host.Count(MessageType.Probe) > 0, "no Probe before the End");
+        pair.Host.End(id, 0, 0);
+        pair.Host.WaitFor(MessageType.Bye, Generous);
+        int probes = pair.Host.Count(MessageType.Probe);
+        ClientResult result = pair.Finish(Generous);
+
+        Assert.True(result.Ended);
+        // One Probe may already be on its way when the End arrives; the 500 ms Bye window would hold two more.
+        Assert.InRange(pair.Host.Count(MessageType.Probe) - probes, 0, 1);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
