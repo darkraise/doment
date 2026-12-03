@@ -124,7 +124,7 @@ public sealed class SimulatedPresenterCases : IDisposable
                 clock.WaitUntil(1_000_000 + (f - 30) * 16_667, CancellationToken.None);
                 decoder.Decode(f, _bitstream, out var frame);
                 presenter.Submit(frame);
-                presenter.WaitRefresh(Generous, CancellationToken.None, out var refresh);
+                Assert.Equal(PresentStatus.Ok, presenter.WaitRefresh(Generous, CancellationToken.None, out var refresh));
                 events.Add(refresh);
             }
             return events;
