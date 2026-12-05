@@ -2,12 +2,19 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography;
 using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.Client;
 
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Design",
+    "CA1001",
+    Justification = "Run creates the handshake, keys and sealers and disposes them before it returns."
+)]
 public sealed class ClientSession(
     IDatagramSocket socket,
     IPEndPoint host,
@@ -17,13 +24,15 @@ public sealed class ClientSession(
     Func<IFramePresenter> presenters,
     PresentOptions present,
     IMonotonicClock clock,
-    TimeSpan timeout
+    TimeSpan timeout,
+    ClientSecurity? security = null
 )
 {
     private const int Hellos = 25;
     private const int SteadyFrom = 100;
     private const int SteadyTo = 1100;
     private const int EstimatorSamples = 64;
+    private const byte VideoChannel = 2;
     private static readonly TimeSpan ReceiveSlice = TimeSpan.FromMilliseconds(20);
 
     private readonly SocketAddress _host = host.Serialize();
@@ -53,6 +62,25 @@ public sealed class ClientSession(
     private uint _highestReply;
     private ulong _seenReplies;
 
+    // Wire format 1 (spec sections 6 and 7); all null on the clear path. The main and receive threads each seal with their
+    // own sealer; only the receive thread opens.
+    private readonly byte[] _sealed = new byte[SecureLimits.MaxDatagram];
+    private readonly byte[] _replySealed = new byte[SecureLimits.MaxDatagram];
+    private readonly byte[] _plaintext = new byte[SecureLimits.MaxDatagram];
+    private ClientHandshake? _handshake;
+    private SessionKeys? _keys;
+    private RecordSealer? _mainSealer;
+    private RecordSealer? _receiveSealer;
+    private byte[]? _clientFinish;
+    private volatile bool _sealedHeard;
+    private volatile bool _refused;
+    private bool _untrusted;
+    private string? _untrustedKey;
+    private bool _helloRefused;
+    private string? _keyFailure;
+    private long _hostHellosDropped;
+    private long _sealedDropped;
+
     // Read after Run returns.
     public FrameTimeline Timeline => _media.Timeline;
 
@@ -62,8 +90,29 @@ public sealed class ClientSession(
 
     public long? ReceiveSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
+    // Read after Run returns: HostHellos that did not open or came after the accepted one.
+    public long HostHellosDropped => Volatile.Read(ref _hostHellosDropped);
+
+    // Read after Run returns: datagrams after the handshake that did not open, were replayed or were not Sealed.
+    public long SealedDropped => Volatile.Read(ref _sealedDropped);
+
     // The socket stays open: it belongs to the caller.
     public ClientResult Run(CancellationToken interrupt)
+    {
+        try
+        {
+            return RunSession(interrupt);
+        }
+        finally
+        {
+            _mainSealer?.Dispose();
+            _receiveSealer?.Dispose();
+            _keys?.Dispose();
+            _handshake?.Dispose();
+        }
+    }
+
+    private ClientResult RunSession(CancellationToken interrupt)
     {
         do
         {
@@ -85,6 +134,20 @@ public sealed class ClientSession(
         long deadline = start + (long)(timeout.TotalSeconds * frequency);
         var control = new byte[SkeletonLimits.MaxDatagram];
 
+        if (security is not null)
+        {
+            Handshaken handshaken = Handshake(deadline, interrupt);
+            if (handshaken != Handshaken.Accepted)
+            {
+                _media.Finish();
+                return Result(noAnswer: handshaken == Handshaken.NoAnswer, ended: false);
+            }
+
+            _mainSealer = _keys!.Send.NewSealer();
+            _receiveSealer = _keys.Send.NewSealer();
+            socket.Send(_clientFinish, _host);
+        }
+
         Send(control, SkeletonWriter.WriteHello(control, _session, requested));
         int hellos = 1;
         long nextHello = start + helloInterval;
@@ -102,7 +165,7 @@ public sealed class ClientSession(
             while (true)
             {
                 long now = clock.Now;
-                if (interrupt.IsCancellationRequested || Volatile.Read(ref _busy) != 0 || now >= deadline)
+                if (interrupt.IsCancellationRequested || Volatile.Read(ref _busy) != 0 || _refused || now >= deadline)
                 {
                     break;
                 }
@@ -122,6 +185,12 @@ public sealed class ClientSession(
                         {
                             noAnswer = true;
                             break;
+                        }
+
+                        // ClientFinish goes with each Hello until the host's first sealed datagram (spec section 6).
+                        if (_clientFinish is not null && !_sealedHeard)
+                        {
+                            socket.Send(_clientFinish, _host);
                         }
 
                         Send(control, SkeletonWriter.WriteHello(control, _session, requested));
@@ -190,7 +259,7 @@ public sealed class ClientSession(
         }
 
         bool ended = Volatile.Read(ref _firstEndAt) >= 0;
-        if (_started && !ended && Volatile.Read(ref _busy) == 0)
+        if (_started && !ended && Volatile.Read(ref _busy) == 0 && !_refused)
         {
             Send(control, SkeletonWriter.WriteBye(control, _session));
         }
@@ -210,10 +279,12 @@ public sealed class ClientSession(
         }
 
         BusyReason? busy = _busy == 0 ? null : (BusyReason)_busy;
-        string? failure = _media.Failure;
+        string? failure = _media.Failure ?? _keyFailure;
         int exitCode =
             failure is not null ? 6
             : noAnswer && !ended ? 4
+            : _untrusted ? 7
+            : _refused ? 8
             : busy is not null ? 5
             : !ended ? 3
             : _media.Reassembler.Corrupt > 0 ? 1
@@ -257,11 +328,197 @@ public sealed class ClientSession(
             exitCode,
             busy,
             report,
-            failure
+            failure,
+            _untrustedKey,
+            exitCode == 4 && _helloRefused
         );
     }
 
-    private void Send(byte[] buffer, int length) => socket.Send(buffer.AsSpan(0, length), _host);
+    private enum Handshaken
+    {
+        Accepted,
+        NoAnswer,
+        Untrusted,
+        KeyFailed,
+        Stopped,
+    }
+
+    // Spec section 6, on the main thread before the receive thread starts: ClientHello every 200 ms at most 25 times,
+    // HelloRefused ignored until the attempts run out, the first Retry only (its attempts not reset), the first HostHello
+    // that opens and verifies accepted, one that does not open dropped and counted.
+    private Handshaken Handshake(long deadline, CancellationToken interrupt)
+    {
+        _handshake = new ClientHandshake(security!.Key, security.HostKey);
+        var hello = new byte[SecureLimits.MaxDatagram];
+        var finish = new byte[SecureLimits.MaxDatagram];
+        var from = new SocketAddress(_host.Family);
+        long interval = clock.Frequency / 5;
+        bool retried = false;
+        int helloLength = _handshake.WriteClientHello(hello, default);
+        socket.Send(hello.AsSpan(0, helloLength), _host);
+        int attempts = 1;
+        long nextHello = clock.Now + interval;
+        while (true)
+        {
+            long now = clock.Now;
+            if (interrupt.IsCancellationRequested || now >= deadline)
+            {
+                return Handshaken.Stopped;
+            }
+
+            if (now >= nextHello)
+            {
+                if (attempts == Hellos)
+                {
+                    return Handshaken.NoAnswer;
+                }
+
+                socket.Send(hello.AsSpan(0, helloLength), _host);
+                attempts++;
+                nextHello += interval;
+                continue;
+            }
+
+            TimeSpan wait = TimeSpan.FromSeconds((double)(Math.Min(nextHello, deadline) - now) / clock.Frequency);
+            if (
+                !socket.TryReceive(_receiveBuffer, from, wait < ReceiveSlice ? wait : ReceiveSlice, out int length)
+                || !from.Equals(_host)
+            )
+            {
+                continue;
+            }
+
+            ReadOnlySpan<byte> datagram = _receiveBuffer.AsSpan(0, length);
+            if (SecureParser.Parse(datagram, out SecureMessage message) != SecureRejection.None)
+            {
+                continue;
+            }
+
+            switch (message.Type)
+            {
+                case SecureType.HelloRefused:
+                    _helloRefused = true;
+                    break;
+
+                case SecureType.Retry when !retried:
+                    retried = true;
+                    helloLength = _handshake.WriteClientHello(hello, message.Token);
+                    if (attempts < Hellos)
+                    {
+                        socket.Send(hello.AsSpan(0, helloLength), _host);
+                        attempts++;
+                        nextHello = now + interval;
+                    }
+
+                    break;
+
+                case SecureType.HostHello:
+                    HostHelloResult result = _handshake.OnHostHello(
+                        datagram,
+                        finish,
+                        out int finishLength,
+                        out DeviceId received
+                    );
+                    switch (result)
+                    {
+                        case HostHelloResult.Accepted:
+                            _keys = _handshake.Keys;
+                            _clientFinish = finish[..finishLength];
+                            return Handshaken.Accepted;
+
+                        case HostHelloResult.Untrusted
+                        or HostHelloResult.BadSignature:
+                            _untrusted = true;
+                            _untrustedKey = received == default ? null : received.Display;
+                            return Handshaken.Untrusted;
+
+                        case HostHelloResult.SignFailed:
+                            _keyFailure = "key Failed";
+                            return Handshaken.KeyFailed;
+
+                        default:
+                            _hostHellosDropped++;
+                            break;
+                    }
+
+                    break;
+
+                default:
+                    break;
+            }
+        }
+    }
+
+    // On the main thread only; seals with the main thread's own sealer once the handshake is done.
+    private void Send(byte[] buffer, int length)
+    {
+        if (_mainSealer is null)
+        {
+            socket.Send(buffer.AsSpan(0, length), _host);
+            return;
+        }
+
+        int sealedLength = _mainSealer.Seal(_keys!.ConnectionId, buffer.AsSpan(0, length), _sealed);
+        socket.Send(_sealed.AsSpan(0, sealedLength), _host);
+    }
+
+    // On the receive thread only, with its own sealer.
+    private void Reply(int length)
+    {
+        if (_receiveSealer is null)
+        {
+            socket.Send(_replyBuffer.AsSpan(0, length), _host);
+            return;
+        }
+
+        int sealedLength = _receiveSealer.Seal(_keys!.ConnectionId, _replyBuffer.AsSpan(0, length), _replySealed);
+        socket.Send(_replySealed.AsSpan(0, sealedLength), _host);
+    }
+
+    // Opens a datagram after the handshake into _plaintext. A HandshakeRefused that opens, an inner Closed and an inner
+    // Denied for video refuse the connection; everything else that does not open is dropped and counted.
+    private bool Unseal(ReadOnlySpan<byte> datagram, out int length)
+    {
+        if (_keys!.Receive.Open(datagram, _plaintext, out length) == OpenStatus.Opened)
+        {
+            _sealedHeard = true;
+            // Anything but an inner version-1 message is wire format 0, whose parser counts its own rejections.
+            if (length < 3 || _plaintext[2] != 1)
+            {
+                return true;
+            }
+
+            if (SecureParser.Parse(_plaintext.AsSpan(0, length), out SecureMessage inner) == SecureRejection.None)
+            {
+                if (inner.Type == SecureType.Closed || (inner.Type == SecureType.Denied && inner.Channel == VideoChannel))
+                {
+                    _refused = true;
+                    return false;
+                }
+            }
+
+            _sealedDropped++;
+            return false;
+        }
+
+        if (SecureParser.Parse(datagram, out SecureMessage message) == SecureRejection.None)
+        {
+            if (message.Type == SecureType.HandshakeRefused && _handshake!.OpenRefused(datagram, out _))
+            {
+                _refused = true;
+                return false;
+            }
+
+            if (message.Type == SecureType.HostHello)
+            {
+                _hostHellosDropped++;
+                return false;
+            }
+        }
+
+        _sealedDropped++;
+        return false;
+    }
 
     private void Receive()
     {
@@ -281,7 +538,18 @@ public sealed class ClientSession(
                 continue;
             }
 
-            Rejection rejection = SkeletonParser.Parse(_receiveBuffer.AsSpan(0, length), out SkeletonMessage message);
+            ReadOnlySpan<byte> datagram = _receiveBuffer.AsSpan(0, length);
+            if (_keys is not null)
+            {
+                if (!Unseal(datagram, out length))
+                {
+                    continue;
+                }
+
+                datagram = _plaintext.AsSpan(0, length);
+            }
+
+            Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
             if (rejection != Rejection.None)
             {
                 _rejected[(int)rejection]++;
@@ -411,8 +679,7 @@ public sealed class ClientSession(
             return;
         }
 
-        int n = SkeletonWriter.WriteBye(_replyBuffer, _session);
-        socket.Send(_replyBuffer.AsSpan(0, n), _host);
+        Reply(SkeletonWriter.WriteBye(_replyBuffer, _session));
     }
 
     private void Heard(long now) => Volatile.Write(ref _lastHeard, now);

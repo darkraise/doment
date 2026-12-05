@@ -1,6 +1,7 @@
 using System.Net;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
@@ -38,6 +39,13 @@ public sealed class SessionPairTests
 {
     private static readonly IPEndPoint HostAddress = new(IPAddress.Parse("10.0.0.1"), 7000);
     private static readonly IPEndPoint ClientAddress = new(IPAddress.Parse("10.0.0.2"), 40000);
+    private static readonly SecureType[] HandshakeAndSealed =
+    [
+        SecureType.ClientHello,
+        SecureType.HostHello,
+        SecureType.ClientFinish,
+        SecureType.Sealed,
+    ];
 
     [Theory]
     [InlineData(DropRuleCase.FirstTwoHellosDropped)]
@@ -315,6 +323,56 @@ public sealed class SessionPairTests
     }
 
     [Fact]
+    public void SecurePairStreams()
+    {
+        var network = new SimulatedDatagramNetwork();
+        var sent = new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
+        network.Drop(
+            ClientAddress,
+            HostAddress,
+            (d, _) =>
+            {
+                sent.Enqueue(d.ToArray());
+                return false;
+            }
+        );
+        network.Drop(
+            HostAddress,
+            ClientAddress,
+            (d, _) =>
+            {
+                sent.Enqueue(d.ToArray());
+                return false;
+            }
+        );
+        using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
+        new SimulatedKeyStore().Open(out IDeviceKey? clientKey);
+        var devices = new SimulatedPairedDevices();
+        devices.Put(new PairedEntry(clientKey!.Id, "client", clientKey.PublicKey.ToArray(), DateTimeOffset.UnixEpoch, null));
+        var parameters = new StreamParameters(30, 60, 64, 64);
+
+        ClientResult result = RunPair(
+            parameters,
+            new SimulatedMedia(parameters),
+            network,
+            new HostSecurity(hostKey, DeviceName.FromText("host"), devices),
+            new ClientSecurity(clientKey, hostKey.PublicKey)
+        );
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(30, result.Complete);
+        Assert.NotEmpty(sent);
+        Assert.All(
+            sent,
+            d =>
+            {
+                Assert.Equal(SecureRejection.None, SecureParser.Parse(d, out SecureMessage message));
+                Assert.Contains(message.Type, HandshakeAndSealed);
+            }
+        );
+    }
+
+    [Fact]
     public void ReceiveDoesNotAllocate()
     {
         var hostSocket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
@@ -403,9 +461,15 @@ public sealed class SessionPairTests
     }
 
     // A host and a client over SimulatedDatagramNetwork on the system clock, run to the host's close line.
-    private static ClientResult RunPair(StreamParameters parameters, SimulatedMedia media)
+    private static ClientResult RunPair(
+        StreamParameters parameters,
+        SimulatedMedia media,
+        SimulatedDatagramNetwork? network = null,
+        HostSecurity? hostSecurity = null,
+        ClientSecurity? clientSecurity = null
+    )
     {
-        var network = new SimulatedDatagramNetwork();
+        network ??= new SimulatedDatagramNetwork();
         var log = new LockedLog();
         using var stop = new CancellationTokenSource();
         var endpoint = new HostEndpoint(
@@ -421,7 +485,7 @@ public sealed class SessionPairTests
             },
             SystemClock.Instance,
             log,
-            ClearHost.Security()
+            hostSecurity ?? ClearHost.Security()
         );
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
@@ -435,7 +499,8 @@ public sealed class SessionPairTests
             media.Presenter,
             media.Options,
             SystemClock.Instance,
-            TimeSpan.FromSeconds(30)
+            TimeSpan.FromSeconds(30),
+            clientSecurity
         );
 
         ClientResult result = session.Run(CancellationToken.None);

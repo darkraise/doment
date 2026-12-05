@@ -23,10 +23,13 @@ public sealed record ClientResult(
     int ExitCode,
     BusyReason? Busy,
     HarnessReportModel Report,
-    string? Failure
+    string? Failure,
+    string? UntrustedKey = null,
+    bool NoCommonSuite = false
 )
 {
-    // One line, the thirteen fields in the spec's order; ExitCode, Busy, Report and Failure are not written.
+    // One line, the thirteen fields in the spec's order; ExitCode, Busy, Report, Failure, UntrustedKey and NoCommonSuite are
+    // not written.
     public string ToJson()
     {
         using var stream = new MemoryStream();
