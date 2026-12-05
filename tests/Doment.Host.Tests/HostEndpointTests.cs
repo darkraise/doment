@@ -5,6 +5,7 @@ using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
@@ -654,7 +655,13 @@ internal sealed class HostHarness : IDisposable
     private int _linksCreated;
     private Exception? _runFailure;
 
-    public HostHarness(Func<IMediaLink> links, IDatagramSocket? socket = null, SimulatedDatagramNetwork? network = null)
+    public HostHarness(
+        Func<IMediaLink> links,
+        IDatagramSocket? socket = null,
+        SimulatedDatagramNetwork? network = null,
+        HostSecurity? security = null,
+        IMonotonicClock? clock = null
+    )
     {
         Network = network ?? new SimulatedDatagramNetwork();
         Endpoint = new HostEndpoint(
@@ -664,8 +671,9 @@ internal sealed class HostHarness : IDisposable
                 Interlocked.Increment(ref _linksCreated);
                 return links();
             },
-            SystemClock.Instance,
-            Log
+            clock ?? SystemClock.Instance,
+            Log,
+            security ?? ClearHost.Security()
         );
         _thread = new Thread(() =>
         {
@@ -947,5 +955,15 @@ internal sealed class ScriptedClient : IDisposable
                 Bye();
             }
         }
+    }
+}
+
+// Sessions in wire format 0 in the clear, as before sealed connections existed.
+internal static class ClearHost
+{
+    public static HostSecurity Security()
+    {
+        new SimulatedKeyStore().Open(out IDeviceKey? key);
+        return new HostSecurity(key!, DeviceName.FromText("host"), new SimulatedPairedDevices()) { ClearSessions = true };
     }
 }

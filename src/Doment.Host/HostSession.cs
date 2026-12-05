@@ -2,15 +2,18 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 using Doment.Worker;
 
 namespace Doment.Host;
 
 // One streaming session. The endpoint's receive thread calls every public member; the sender thread only streams
-// fragments, then repeats End and raises NoBye.
+// fragments, then repeats End and raises NoBye. A session of a sealed connection seals every datagram: the sender
+// thread with its own sealer, the receive thread through the connection.
 internal sealed class HostSession : IDisposable
 {
     private const int EndRepeats = 10;
@@ -23,6 +26,7 @@ internal sealed class HostSession : IDisposable
     private readonly IMonotonicClock _clock;
     private readonly CancellationTokenSource _senderStop = new();
     private readonly byte[] _senderBuffer = new byte[SkeletonLimits.MaxDatagram];
+    private readonly byte[] _sealedBuffer = new byte[SecureLimits.MaxDatagram];
     private readonly Thread _sender;
     private int _framesSent;
     private int _workerReason;
@@ -37,10 +41,12 @@ internal sealed class HostSession : IDisposable
         StreamParameters parameters,
         IMediaLink link,
         IDatagramSocket socket,
-        IMonotonicClock clock
+        IMonotonicClock clock,
+        HostConnection? connection
     )
     {
         Id = id;
+        Connection = connection;
         Peer = peer;
         PeerText = Format(peer);
         Parameters = parameters;
@@ -52,6 +58,8 @@ internal sealed class HostSession : IDisposable
     }
 
     public uint Id { get; }
+
+    public HostConnection? Connection { get; }
 
     public SocketAddress Peer { get; }
 
@@ -81,10 +89,11 @@ internal sealed class HostSession : IDisposable
         StreamParameters parameters,
         IMediaLink link,
         IDatagramSocket socket,
-        IMonotonicClock clock
+        IMonotonicClock clock,
+        HostConnection? connection
     )
     {
-        var session = new HostSession(id, peer, parameters, link, socket, clock);
+        var session = new HostSession(id, peer, parameters, link, socket, clock, connection);
         session._sender.Start();
         return session;
     }
@@ -143,7 +152,14 @@ internal sealed class HostSession : IDisposable
                 (uint)_link.EncodeFailures,
                 EndReason.Stopped
             );
-            _socket.Send(buffer[..n], Peer);
+            if (Connection is { } connection)
+            {
+                connection.Send(buffer[..n]);
+            }
+            else
+            {
+                _socket.Send(buffer[..n], Peer);
+            }
         }
 
         ReportWorker(log);
@@ -182,7 +198,8 @@ internal sealed class HostSession : IDisposable
     {
         try
         {
-            Stream();
+            using RecordSealer? sealer = Connection?.SendDirection.NewSealer();
+            Stream(sealer);
         }
 #pragma warning disable CA1031 // Handed to the receive thread, which closes the session and rethrows it from Run.
         catch (Exception e)
@@ -192,7 +209,7 @@ internal sealed class HostSession : IDisposable
         }
     }
 
-    private void Stream()
+    private void Stream(RecordSealer? sealer)
     {
         CancellationToken stop = _senderStop.Token;
         int sent = 0;
@@ -220,7 +237,7 @@ internal sealed class HostSession : IDisposable
             for (int i = 0; i < count; i++)
             {
                 int n = Fragmenter.Write(_senderBuffer, Id, lease.FrameNumber, frame, i);
-                _socket.Send(_senderBuffer.AsSpan(0, n), Peer);
+                Transmit(sealer, n);
             }
 
             long sentAt = _clock.Now;
@@ -232,7 +249,7 @@ internal sealed class HostSession : IDisposable
                 (ulong)Nanoseconds.FromTicks(lease.EncodedTicks, _clock.Frequency),
                 (ulong)Nanoseconds.FromTicks(sentAt, _clock.Frequency)
             );
-            _socket.Send(_senderBuffer.AsSpan(0, timing), Peer);
+            Transmit(sealer, timing);
             _link.Release(lease);
             sent++;
             Volatile.Write(ref _framesSent, sent);
@@ -265,7 +282,8 @@ internal sealed class HostSession : IDisposable
                 (uint)_link.EncodeFailures,
                 reason
             );
-            _socket.Send(_senderBuffer.AsSpan(0, n), Peer);
+            // Sealed again each time, with a new packet number, which the client's replay window accepts.
+            Transmit(sealer, n);
             next += interval;
         }
 
@@ -273,5 +291,17 @@ internal sealed class HostSession : IDisposable
         {
             Volatile.Write(ref _noBye, true);
         }
+    }
+
+    private void Transmit(RecordSealer? sealer, int length)
+    {
+        if (sealer is null)
+        {
+            _socket.Send(_senderBuffer.AsSpan(0, length), Peer);
+            return;
+        }
+
+        int sealedLength = sealer.Seal(Connection!.Id, _senderBuffer.AsSpan(0, length), _sealedBuffer);
+        _socket.Send(_sealedBuffer.AsSpan(0, sealedLength), Peer);
     }
 }

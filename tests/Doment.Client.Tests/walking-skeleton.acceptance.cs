@@ -115,7 +115,7 @@ public sealed class WalkingSkeletonAcceptance
 
         public Pair(Func<IMediaLink> links)
         {
-            var endpoint = new HostEndpoint(Network.Open(HostAddress), links, SystemClock.Instance, Log);
+            var endpoint = new HostEndpoint(Network.Open(HostAddress), links, SystemClock.Instance, Log, ClearHost.Security());
             _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
             _thread.Start();
         }
@@ -618,7 +618,7 @@ public sealed class WalkingSkeletonAcceptance
         var hostAddress = (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(hostSocket.LocalAddress);
         var log = new TimedLog();
         using var stop = new CancellationTokenSource();
-        var endpoint = new HostEndpoint(hostSocket, SimulatedLinks(), SystemClock.Instance, log);
+        var endpoint = new HostEndpoint(hostSocket, SimulatedLinks(), SystemClock.Instance, log, ClearHost.Security());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
         var parameters = new StreamParameters(SteadyWindowFrameBudget, 120, 64, 64);

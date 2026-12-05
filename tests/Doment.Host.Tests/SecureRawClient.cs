@@ -1,0 +1,150 @@
+using System.Diagnostics;
+using System.Net;
+using Doment.Core.Seams;
+using Doment.Core.Security;
+using Doment.Core.Transport;
+using Doment.Protocol.Secure;
+using Doment.Simulation;
+
+namespace Doment.Host.Tests;
+
+// A client written from ClientHandshake and the record layer, with no ClientSession: it records every datagram it sends
+// and receives, so that tests can replay, change or resend them.
+internal sealed class SecureRawClient : IDisposable
+{
+    private readonly IDatagramSocket _socket;
+    private readonly SocketAddress _host;
+    private readonly SocketAddress _from;
+    private readonly ClientHandshake _handshake;
+    private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram * 2];
+    private SessionKeys? _keys;
+    private RecordSealer? _sealer;
+
+    public SecureRawClient(IDatagramSocket socket, SocketAddress host, ReadOnlyMemory<byte> hostKey, IDeviceKey? key = null)
+    {
+        _socket = socket;
+        _host = host;
+        _from = new SocketAddress(socket.LocalAddress.Family);
+        if (key is null)
+        {
+            new SimulatedKeyStore().Open(out key);
+        }
+
+        Key = key!;
+        _handshake = new ClientHandshake(Key, hostKey);
+    }
+
+    public IDeviceKey Key { get; }
+
+    public PairedEntry Entry => new(Key.Id, "client", Key.PublicKey.ToArray(), DateTimeOffset.UnixEpoch, null);
+
+    public uint ConnectionId => Keys.ConnectionId;
+
+    public byte[]? ClientHello { get; private set; }
+
+    public byte[]? HostHello { get; private set; }
+
+    public byte[]? ClientFinish { get; private set; }
+
+    // Every datagram this client sent, in order.
+    public List<byte[]> Sent { get; } = [];
+
+    // Every datagram this client received, in order.
+    public List<byte[]> Received { get; } = [];
+
+    private SessionKeys Keys => _keys ?? throw new InvalidOperationException("no HostHello has been accepted");
+
+    public byte[] SendClientHello()
+    {
+        int length = _handshake.WriteClientHello(_buffer, default);
+        ClientHello = _buffer.AsSpan(0, length).ToArray();
+        SendRaw(ClientHello);
+        return ClientHello;
+    }
+
+    // Sends ClientHello and, once a HostHello opens and verifies, ClientFinish.
+    public HostHelloResult Handshake(TimeSpan timeout)
+    {
+        SendClientHello();
+        if (!TryReceiveRaw(timeout, out byte[]? hostHello))
+        {
+            return HostHelloResult.NotOpened;
+        }
+
+        HostHello = hostHello;
+        return Finish(hostHello!);
+    }
+
+    public HostHelloResult Finish(byte[] hostHello)
+    {
+        var finish = new byte[SecureLimits.MaxDatagram];
+        HostHelloResult result = _handshake.OnHostHello(hostHello, finish, out int length, out _);
+        if (result == HostHelloResult.Accepted)
+        {
+            _keys = _handshake.Keys;
+            _sealer = _keys.Send.NewSealer();
+            ClientFinish = finish.AsSpan(0, length).ToArray();
+            SendRaw(ClientFinish);
+        }
+
+        return result;
+    }
+
+    public bool OpenRefused(ReadOnlySpan<byte> datagram, out byte reason) => _handshake.OpenRefused(datagram, out reason);
+
+    public byte[] Seal(ReadOnlySpan<byte> plaintext)
+    {
+        var datagram = new byte[SecureLimits.MaxDatagram];
+        int length = _sealer!.Seal(Keys.ConnectionId, plaintext, datagram);
+        return datagram.AsSpan(0, length).ToArray();
+    }
+
+    public void Send(ReadOnlySpan<byte> plaintext) => SendRaw(Seal(plaintext));
+
+    public void SendRaw(ReadOnlySpan<byte> datagram)
+    {
+        Sent.Add(datagram.ToArray());
+        _socket.Send(datagram, _host);
+    }
+
+    // Receives until a datagram from the host opens under this connection's keys; others are kept in Received.
+    public bool TryReceive(Span<byte> plaintext, TimeSpan timeout, out int length)
+    {
+        var watch = Stopwatch.StartNew();
+        while (TryReceiveRaw(timeout - watch.Elapsed, out byte[]? datagram))
+        {
+            if (_keys is not null && _keys.Receive.Open(datagram, plaintext, out length) == OpenStatus.Opened)
+            {
+                return true;
+            }
+        }
+
+        length = 0;
+        return false;
+    }
+
+    public bool TryReceiveRaw(TimeSpan timeout, out byte[]? datagram)
+    {
+        var watch = Stopwatch.StartNew();
+        while (timeout - watch.Elapsed is { Ticks: > 0 } remaining)
+        {
+            if (_socket.TryReceive(_buffer, _from, remaining, out int length) && _from.Equals(_host))
+            {
+                datagram = _buffer.AsSpan(0, length).ToArray();
+                Received.Add(datagram);
+                return true;
+            }
+        }
+
+        datagram = null;
+        return false;
+    }
+
+    public void Dispose()
+    {
+        _sealer?.Dispose();
+        _keys?.Dispose();
+        _handshake.Dispose();
+        _socket.Dispose();
+    }
+}

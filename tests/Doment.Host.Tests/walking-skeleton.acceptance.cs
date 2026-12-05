@@ -160,7 +160,7 @@ public sealed class WalkingSkeletonAcceptance
                     screen.Clock
                 );
             };
-            var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log);
+            var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, ClearHost.Security());
             _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
             _thread.Start();
         }

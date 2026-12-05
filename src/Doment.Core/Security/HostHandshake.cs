@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Doment.Core.Seams;
 using Doment.Protocol.Secure;
@@ -38,9 +39,27 @@ public sealed class HostHandshake : IDisposable
         this.secrets = secrets;
     }
 
+    // The device whose identity key a ClientFinish carried once it opened and the key is valid, whether or not its
+    // signature verifies; Finish leaves its own result at default for a bad signature.
+    public DeviceId Claimed { get; private set; }
+
     internal static ReadOnlySpan<byte> HostContext => "doment v1 session host"u8;
 
     internal static ReadOnlySpan<byte> ClientContext => "doment v1 session client"u8;
+
+    // Random, so that a connection id is not predictable from the ids other handshakes received.
+    public static uint NewConnectionId()
+    {
+        Span<byte> bytes = stackalloc byte[SecureLimits.ConnectionIdBytes];
+        uint id;
+        do
+        {
+            RandomNumberGenerator.Fill(bytes);
+            id = BinaryPrimitives.ReadUInt32BigEndian(bytes);
+        } while (id == 0);
+
+        return id;
+    }
 
     public static HandshakeStatus Start(
         IDeviceKey hostKey,
@@ -126,6 +145,7 @@ public sealed class HostHandshake : IDisposable
             return HandshakeStatus.InvalidKey;
         }
 
+        Claimed = DeviceId.FromPublicKey(identity);
         byte[] content = HandshakeSecrets.Content(ClientContext, clientHello, hostHello, identity);
         if (!P256.Verify(identity, content, plaintext[SecureLimits.IdentityKeyBytes..]))
         {

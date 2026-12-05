@@ -4,6 +4,7 @@ using Doment.Core.Seams;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
+using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
@@ -89,7 +90,7 @@ public sealed class SessionPairTests
         };
 
         using var stop = new CancellationTokenSource();
-        var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log);
+        var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, ClearHost.Security());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
         using IDatagramSocket clientSocket = network.Open(ClientAddress);
@@ -332,7 +333,8 @@ public sealed class SessionPairTests
                 );
             },
             SystemClock.Instance,
-            log
+            log,
+            ClearHost.Security()
         );
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
@@ -418,7 +420,8 @@ public sealed class SessionPairTests
                 );
             },
             SystemClock.Instance,
-            log
+            log,
+            ClearHost.Security()
         );
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
@@ -459,5 +462,15 @@ public sealed class SessionPairTests
             Assert.True(watch.Elapsed.TotalSeconds < 10, "no matching line in:\n" + string.Join('\n', log.Lines()));
             Thread.Sleep(10);
         }
+    }
+}
+
+// Sessions in wire format 0 in the clear, as before sealed connections existed.
+internal static class ClearHost
+{
+    public static HostSecurity Security()
+    {
+        new SimulatedKeyStore().Open(out IDeviceKey? key);
+        return new HostSecurity(key!, DeviceName.FromText("host"), new SimulatedPairedDevices()) { ClearSessions = true };
     }
 }

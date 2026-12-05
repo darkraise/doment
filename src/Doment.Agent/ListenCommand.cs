@@ -5,8 +5,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Doment.Core;
+using Doment.Core.Seams;
 using Doment.Core.Transport;
 using Doment.Host;
+using Doment.Protocol.Secure;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -44,7 +46,7 @@ internal static class ListenCommand
         using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Cancel);
         stderr.Write(string.Create(CultureInfo.InvariantCulture, $"listening {bound.Address}:{bound.Port}\n"));
         TimeSpan encode = TimeSpan.FromMilliseconds(encodeMs);
-        new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr).Run(stop.Token);
+        new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr, ClearSecurity()).Run(stop.Token);
         return 0;
 
         void Cancel(PosixSignalContext context)
@@ -52,6 +54,16 @@ internal static class ListenCommand
             context.Cancel = true;
             stop.Cancel();
         }
+    }
+
+    // Sessions stay in the clear, as before the handshake, until listen keeps a device key and a paired list.
+    private static HostSecurity ClearSecurity()
+    {
+        new SimulatedKeyStore().Open(out IDeviceKey? key);
+        return new HostSecurity(key!, DeviceName.FromMachineName(Environment.MachineName), new SimulatedPairedDevices())
+        {
+            ClearSessions = true,
+        };
     }
 
     private static InProcessWorkerLink NewLink(TimeSpan encode)
