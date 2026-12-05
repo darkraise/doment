@@ -14,7 +14,8 @@ namespace Doment.Cli;
 internal static class ConnectCommand
 {
     public const string Usage =
-        "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]]\n";
+        "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]] [--host <id>] [--state-dir <dir>]\n"
+        + "       | pair <ipv4>:<port> [--name <text>] [--yes] [--state-dir <dir>] | hosts [remove <id>] [--state-dir <dir>]\n";
 
     // arguments: everything after "connect".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stdout, TextWriter stderr)
@@ -272,7 +273,7 @@ internal static class ConnectCommand
         return true;
     }
 
-    private static bool TryParseHost(string text, [NotNullWhen(true)] out IPEndPoint? host)
+    internal static bool TryParseHost(string text, [NotNullWhen(true)] out IPEndPoint? host)
     {
         host = null;
         int colon = text.LastIndexOf(':');

@@ -7,6 +7,16 @@ if (args is ["connect", ..])
     return ConnectCommand.Run(args.AsSpan(1), Console.Out, Console.Error);
 }
 
+if (args is ["pair", ..])
+{
+    return PairCommand.Run(args.AsSpan(1), Console.Out, Console.Error, Console.In);
+}
+
+if (args is ["hosts", ..])
+{
+    return HostsCommand.Run(args.AsSpan(1), Console.Out, Console.Error);
+}
+
 if (args is ["--version"])
 {
     return StandardOptions.Run("doment", args, Console.Out, Console.Error);

@@ -13,7 +13,8 @@ namespace Doment.EndToEnd.Tests;
 public sealed partial class ClientProcessTests(SimulationBuild build)
 {
     private const string Usage =
-        "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]]\n";
+        "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]] [--host <id>] [--state-dir <dir>]\n"
+        + "       | pair <ipv4>:<port> [--name <text>] [--yes] [--state-dir <dir>] | hosts [remove <id>] [--state-dir <dir>]\n";
     private const string SinkAddress = "{sink}";
     private const string MissingDirectory = "{missing}";
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
