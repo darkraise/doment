@@ -77,6 +77,7 @@ public sealed class ClientSession(
     private bool _untrusted;
     private string? _untrustedKey;
     private bool _helloRefused;
+    private bool _noCommonSuite;
     private string? _keyFailure;
     private long _hostHellosDropped;
     private long _sealedDropped;
@@ -150,7 +151,9 @@ public sealed class ClientSession(
 
         Send(control, SkeletonWriter.WriteHello(control, _session, requested));
         int hellos = 1;
-        long nextHello = start + helloInterval;
+
+        // Counted from the first Hello, which a handshake may have delayed well past start.
+        long nextHello = clock.Now + helloInterval;
         long nextKeepalive = long.MaxValue;
         long nextProbe = long.MaxValue;
         uint probes = 0;
@@ -330,7 +333,7 @@ public sealed class ClientSession(
             report,
             failure,
             _untrustedKey,
-            exitCode == 4 && _helloRefused
+            _noCommonSuite
         );
     }
 
@@ -370,6 +373,7 @@ public sealed class ClientSession(
             {
                 if (attempts == Hellos)
                 {
+                    _noCommonSuite = _helloRefused;
                     return Handshaken.NoAnswer;
                 }
 

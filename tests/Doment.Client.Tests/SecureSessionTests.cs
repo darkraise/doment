@@ -183,6 +183,23 @@ public sealed class SecureSessionTests
             Assert.False(result.NoCommonSuite);
         }
 
+        // A HelloRefused during a slow handshake that then succeeds: the sealed Hellos keep their 200 ms spacing from the
+        // first one, and a later exit 4 for want of an answer is not "no common suite".
+        using (var scene = new SecureScene(Three))
+        {
+            byte[] hello = scene.Host.Expect(SecureType.ClientHello);
+            scene.Host.Expect(SecureType.ClientHello, nth: 6);
+            scene.Host.HelloRefused();
+            scene.Host.Start(hello);
+            scene.Host.Expect(SecureType.ClientFinish);
+            Thread.Sleep(100);
+            Assert.True(scene.Host.Count(SecureType.Sealed) <= 2, $"{scene.Host.Count(SecureType.Sealed)} sealed Hellos");
+            ClientResult result = scene.Finish();
+            Assert.Equal(4, result.ExitCode);
+            Assert.False(result.NoCommonSuite);
+            Assert.Equal(25, scene.Host.Count(SecureType.Sealed));
+        }
+
         // Only HelloRefused: 25 ClientHellos, then exit 4 with no common suite.
         using (var scene = new SecureScene(Three))
         {
