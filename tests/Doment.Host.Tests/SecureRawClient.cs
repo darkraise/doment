@@ -54,9 +54,11 @@ internal sealed class SecureRawClient : IDisposable
 
     private SessionKeys Keys => _keys ?? throw new InvalidOperationException("no HostHello has been accepted");
 
-    public byte[] SendClientHello()
+    public byte[] SendClientHello() => SendClientHello(default);
+
+    public byte[] SendClientHello(ReadOnlySpan<byte> token)
     {
-        int length = _handshake.WriteClientHello(_buffer, default);
+        int length = _handshake.WriteClientHello(_buffer, token);
         ClientHello = _buffer.AsSpan(0, length).ToArray();
         SendRaw(ClientHello);
         return ClientHello;

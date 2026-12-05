@@ -33,6 +33,7 @@ public sealed class HostEndpoint
     private readonly HostSecurity _security;
     private readonly PolicyDecisionPoint _policy;
     private readonly MessageRouter _router;
+    private readonly HandshakeAdmission _admission;
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
     private readonly byte[] _control = new byte[SkeletonLimits.MaxDatagram];
@@ -70,6 +71,7 @@ public sealed class HostEndpoint
         _security = security;
         _policy = new PolicyDecisionPoint(security.Capabilities, security.Devices.Entries.Select(e => e.Id));
         _router = new MessageRouter(_policy);
+        _admission = new HandshakeAdmission(clock);
         _router.Register(MessageType.Hello, OnHello);
         _router.Register(MessageType.Keepalive, OnKeepalive);
         _router.Register(MessageType.Probe, OnProbe);
@@ -221,7 +223,7 @@ public sealed class HostEndpoint
         switch (message.Type)
         {
             case SecureType.ClientHello:
-                ClientHello(datagram, from);
+                ClientHello(datagram, message.Token, from);
                 break;
 
             case SecureType.ClientFinish:
@@ -270,16 +272,38 @@ public sealed class HostEndpoint
         }
     }
 
-    private void ClientHello(ReadOnlySpan<byte> datagram, SocketAddress from)
+    private void ClientHello(ReadOnlySpan<byte> datagram, ReadOnlySpan<byte> token, SocketAddress from)
     {
         // A signature is randomised, so a new HostHello sealed under the same handshake nonce would reuse it.
+        int fromSource = 0;
         foreach (PendingHandshake pending in _pending)
         {
-            if (pending.From.Equals(from) && datagram.SequenceEqual(pending.ClientHello))
+            if (!pending.From.Equals(from))
+            {
+                continue;
+            }
+
+            if (datagram.SequenceEqual(pending.ClientHello))
             {
                 _socket.Send(pending.HostHello, from);
                 return;
             }
+
+            fromSource++;
+        }
+
+        Admission admission = _admission.Admit(_pending.Count, fromSource, from, token);
+        if (admission == Admission.Drop)
+        {
+            _handshakesDropped++;
+            return;
+        }
+
+        if (admission == Admission.Retry)
+        {
+            int n = _admission.WriteRetry(from, _handshake);
+            _socket.Send(_handshake.AsSpan(0, n), from);
+            return;
         }
 
         uint id = NewConnectionId();
@@ -351,15 +375,15 @@ public sealed class HostEndpoint
             byte[] refusal = _handshake.AsSpan(0, n).ToArray();
             _refused.Add(new RefusedFinish(pending.From, datagram.ToArray(), refusal, _clock.Now));
             _socket.Send(refusal, from);
-            HandshakeLine("refused", from, device.Display, "not-paired");
+            Line(HandshakeLine.Refused, from, device.Display, "not-paired");
         }
         else if (status == HandshakeStatus.BadSignature)
         {
-            HandshakeLine("failed", from, pending.Handshake.Claimed.Display, "bad-signature");
+            Line(HandshakeLine.Failed, from, pending.Handshake.Claimed.Display, "bad-signature");
         }
         else
         {
-            HandshakeLine("failed", from, "-", "open-failed");
+            Line(HandshakeLine.Failed, from, "-", "open-failed");
         }
 
         Forget(index);
@@ -588,7 +612,7 @@ public sealed class HostEndpoint
         {
             if (now - _pending[i].StartedAt >= HandshakeSeconds * _clock.Frequency)
             {
-                HandshakeLine("expired", _pending[i].From, "-", "timeout");
+                Line(HandshakeLine.Expired, _pending[i].From, "-", "timeout");
                 Forget(i);
             }
         }
@@ -599,6 +623,11 @@ public sealed class HostEndpoint
             {
                 _refused.RemoveAt(i);
             }
+        }
+
+        if (_admission.TakeDroppedLine(_handshakesDropped))
+        {
+            _log.WriteLine(string.Create(CultureInfo.InvariantCulture, $"handshakes dropped {_handshakesDropped}"));
         }
     }
 
@@ -706,13 +735,29 @@ public sealed class HostEndpoint
         }
     }
 
-    private void HandshakeLine(string kind, SocketAddress from, string device, string reason) =>
+    private void Line(HandshakeLine kind, SocketAddress from, string device, string reason)
+    {
+        if (!_admission.TakeLine(kind, out long heldBack))
+        {
+            return;
+        }
+
+        string held = heldBack > 0 ? string.Create(CultureInfo.InvariantCulture, $" ({heldBack} held back)") : "";
         _log.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"handshake {kind} peer {HostSession.Format(from)} device {device} reason {reason}"
+                $"handshake {KindText(kind)} peer {HostSession.Format(from)} device {device} reason {reason}{held}"
             )
         );
+    }
+
+    private static string KindText(HandshakeLine kind) =>
+        kind switch
+        {
+            HandshakeLine.Refused => "refused",
+            HandshakeLine.Failed => "failed",
+            _ => "expired",
+        };
 
     private void Send(ReadOnlySpan<byte> plaintext, SocketAddress to, HostConnection? connection)
     {

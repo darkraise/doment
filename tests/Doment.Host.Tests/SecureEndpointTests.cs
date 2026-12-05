@@ -322,6 +322,8 @@ public sealed class SecureEndpointTests
             );
             Assert.False(forger.TryReceiveRaw(Quiet, out _));
 
+            // A second on, so that the 64 handshakes below fit the 64-per-second start limit.
+            clock.WaitUntil(clock.Now + clock.Frequency, CancellationToken.None);
             for (int i = 0; i < 64; i++)
             {
                 Assert.Equal(HostHelloResult.Accepted, clients[i].Handshake(Generous));
