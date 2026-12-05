@@ -616,11 +616,13 @@ public sealed class HostEndpoint
                 break;
 
             case ListDevicesRequest list:
-                list.Reply([.. _security.Devices.Entries]);
+                PairedEntry[] entries = [.. _security.Devices.Entries];
+                Callback.Run(_log, () => list.Reply(entries));
                 break;
 
             case RevokeRequest revoke:
-                revoke.Reply(Revoke(revoke.TypedId));
+                RevokeReply reply = Revoke(revoke.TypedId);
+                Callback.Run(_log, () => revoke.Reply(reply));
                 break;
 
             default:

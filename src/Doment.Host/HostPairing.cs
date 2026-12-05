@@ -33,12 +33,12 @@ internal sealed class HostPairing(
     {
         if (_window is not null)
         {
-            observer.Result(PairingOutcome.WindowOpen, null, null);
+            Callback.Run(log, () => observer.Result(PairingOutcome.WindowOpen, null, null));
             return;
         }
 
         _window = new Window(observer, clock.Now + (long)(duration.TotalSeconds * clock.Frequency));
-        observer.Waiting((int)duration.TotalSeconds);
+        Callback.Run(log, () => observer.Waiting((int)duration.TotalSeconds));
     }
 
     // An answer counts only once the operator has been shown the code.
@@ -138,7 +138,7 @@ internal sealed class HostPairing(
             if (window.Responder is null && now >= window.ExpiresAt)
             {
                 _window = null;
-                window.Observer.Result(PairingOutcome.Expired, null, null);
+                Expired(window.Observer);
             }
             else if (
                 window.Responder is not null
@@ -165,6 +165,10 @@ internal sealed class HostPairing(
         _window?.Responder?.Dispose();
         _window = null;
     }
+
+    // Its own method: a lambda in Poll would allocate its closure on every tick, as Poll's locals would be captured.
+    private void Expired(IPairingObserver observer) =>
+        Callback.Run(log, () => observer.Result(PairingOutcome.Expired, null, null));
 
     private void Hello(ReadOnlySpan<byte> datagram, in SecureMessage message, SocketAddress from)
     {
@@ -212,7 +216,7 @@ internal sealed class HostPairing(
             case PairStep.Continue:
                 socket.Send(_buffer.AsSpan(0, length), from);
                 window.CodeShownAt = clock.Now;
-                window.Observer.Request(responder.Client!, code);
+                Callback.Run(log, () => window.Observer.Request(responder.Client!, code));
                 break;
 
             case PairStep.Repeat:
@@ -291,7 +295,7 @@ internal sealed class HostPairing(
 
         window.Responder?.Dispose();
         _window = null;
-        window.Observer.Result(outcome, path, cause);
+        Callback.Run(log, () => window.Observer.Result(outcome, path, cause));
     }
 
     private void Refuse(ReadOnlySpan<byte> pairingId, byte reason, SocketAddress to)

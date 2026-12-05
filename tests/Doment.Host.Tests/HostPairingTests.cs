@@ -378,6 +378,37 @@ public sealed class HostPairingTests
         clear.WaitFor(r => r.Type == MessageType.Accept, Generous);
     }
 
+    [Fact]
+    public void CallbackFailuresKeepTheEndpoint()
+    {
+        var network = new SimulatedDatagramNetwork();
+        using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
+        var devices = new SimulatedPairedDevices();
+        using var client = new PairingRawClient(network.Open(ClientA), HostAddress);
+        using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
+        HostRequests requests = host.Endpoint.Requests;
+
+        var throwing = new ThrowingObserver();
+        requests.OpenPairing(Window, throwing);
+        Assert.True(SpinWait.SpinUntil(() => throwing.Calls == 1, Generous), "the window did not open");
+        client.ToCode();
+        requests.Revoke(client.Key.Id.Display, _ => throw new InvalidOperationException("control connection closed"));
+        requests.ClosePairing(throwing);
+        Assert.Equal(4, client.ExpectRefused());
+
+        IReadOnlyList<PairedEntry>? listed = null;
+        using var replied = new ManualResetEventSlim();
+        requests.ListDevices(entries =>
+        {
+            listed = entries;
+            replied.Set();
+        });
+        Assert.True(replied.Wait(Generous), "no ListDevices reply");
+        Assert.Empty(listed!);
+        Assert.Equal(3, throwing.Calls);
+        Assert.Equal(4, host.Log.Texts().Count(l => l == $"request callback failed {nameof(InvalidOperationException)}"));
+    }
+
     internal static HostSecurity Security(IDeviceKey key, SimulatedPairedDevices devices) =>
         new(key, DeviceName.FromText("host"), devices);
 
@@ -390,6 +421,26 @@ internal sealed record WaitingSeen(int Seconds);
 internal sealed record RequestSeen(PairedPeer Peer, int Code);
 
 internal sealed record ResultSeen(PairingOutcome Outcome, string? Path, string? Cause);
+
+// An operator whose every call fails, as a control connection that closed would.
+internal sealed class ThrowingObserver : IPairingObserver
+{
+    private int _calls;
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    public void Waiting(int seconds) => Fail();
+
+    public void Request(PairedPeer peer, int code) => Fail();
+
+    public void Result(PairingOutcome outcome, string? path, string? cause) => Fail();
+
+    private void Fail()
+    {
+        Interlocked.Increment(ref _calls);
+        throw new InvalidOperationException("control connection closed");
+    }
+}
 
 // Records what the host reports to its operator; the host calls it on its receive thread.
 internal sealed class RecordingObserver : IPairingObserver

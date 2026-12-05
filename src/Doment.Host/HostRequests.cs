@@ -67,3 +67,22 @@ internal sealed record ClosePairingRequest(IPairingObserver Observer) : HostRequ
 internal sealed record ListDevicesRequest(Action<IReadOnlyList<PairedEntry>> Reply) : HostRequest;
 
 internal sealed record RevokeRequest(string TypedId, Action<RevokeReply> Reply) : HostRequest;
+
+// Runs an observer or reply callback on the receive thread. A callback that throws, such as a control connection that
+// closed while its reply was written, loses only its own reply: the endpoint and its sessions keep running.
+internal static class Callback
+{
+#pragma warning disable CA1031 // Any failure belongs to the callback's caller, never to the endpoint.
+    public static void Run(TextWriter log, Action callback)
+    {
+        try
+        {
+            callback();
+        }
+        catch (Exception e)
+        {
+            log.WriteLine($"request callback failed {e.GetType().Name}");
+        }
+    }
+#pragma warning restore CA1031
+}
