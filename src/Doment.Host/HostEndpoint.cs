@@ -5,6 +5,7 @@ using Doment.Core.Seams;
 using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Protocol.Control;
 using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 using Doment.Worker;
@@ -25,6 +26,7 @@ public sealed class HostEndpoint
     private const byte NotPairedReason = 1;
     private const byte NoCommonSuiteReason = 1;
     private const byte RevokedReason = 1;
+    private const int RevokedClosedCount = 3;
 
     private readonly IDatagramSocket _socket;
     private readonly Func<IMediaLink> _links;
@@ -34,6 +36,7 @@ public sealed class HostEndpoint
     private readonly PolicyDecisionPoint _policy;
     private readonly MessageRouter _router;
     private readonly HandshakeAdmission _admission;
+    private readonly HostPairing _pairing;
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
     private readonly byte[] _control = new byte[SkeletonLimits.MaxDatagram];
@@ -72,11 +75,14 @@ public sealed class HostEndpoint
         _policy = new PolicyDecisionPoint(security.Capabilities, security.Devices.Entries.Select(e => e.Id));
         _router = new MessageRouter(_policy);
         _admission = new HandshakeAdmission(clock);
+        _pairing = new HostPairing(socket, clock, log, security, _policy);
         _router.Register(MessageType.Hello, OnHello);
         _router.Register(MessageType.Keepalive, OnKeepalive);
         _router.Register(MessageType.Probe, OnProbe);
         _router.Register(MessageType.Bye, OnBye);
     }
+
+    public HostRequests Requests { get; } = new();
 
     public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _lastSession)?.SenderSteadyAllocatedBytes;
 
@@ -117,6 +123,7 @@ public sealed class HostEndpoint
 
     private void Stop()
     {
+        _pairing.Stop();
         if (_session is not null)
         {
             Close("stopped", stopping: true);
@@ -191,6 +198,7 @@ public sealed class HostEndpoint
 
         try
         {
+            _pairing.Stop();
             CloseConnections("stopped");
             ForgetHandshakes();
         }
@@ -234,6 +242,13 @@ public sealed class HostEndpoint
                 Sealed(datagram, message.ConnectionId, from, receivedAt);
                 break;
 
+            case SecureType.PairHello:
+            case SecureType.PairNonce:
+            case SecureType.PairConfirm:
+            case SecureType.PairRefused:
+                HandlePairing(datagram, message, from);
+                break;
+
             default:
                 break;
         }
@@ -241,6 +256,17 @@ public sealed class HostEndpoint
 
     private void HandleClear(ReadOnlySpan<byte> datagram, SocketAddress from, long receivedAt)
     {
+        // Only pairing leaves the M1 path, so a version-1 datagram of any other type still counts as rejected version.
+        if (IsVersion1(datagram) && datagram[3] is >= (byte)SecureType.PairHello and <= (byte)SecureType.PairRefused)
+        {
+            if (SecureParser.Parse(datagram, out SecureMessage pairing) == SecureRejection.None)
+            {
+                HandlePairing(datagram, pairing, from);
+            }
+
+            return;
+        }
+
         Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
         if (rejection != Rejection.None)
         {
@@ -271,6 +297,9 @@ public sealed class HostEndpoint
                 break;
         }
     }
+
+    private void HandlePairing(ReadOnlySpan<byte> datagram, in SecureMessage message, SocketAddress from) =>
+        _pairing.Handle(datagram, message, from);
 
     private void ClientHello(ReadOnlySpan<byte> datagram, ReadOnlySpan<byte> token, SocketAddress from)
     {
@@ -556,11 +585,90 @@ public sealed class HostEndpoint
 
     private void Poll()
     {
+        while (Requests.TryTake(out HostRequest? request))
+        {
+            Serve(request!);
+        }
+
         PollSession();
         if (!_security.ClearSessions)
         {
             PollConnections();
         }
+
+        _pairing.Poll();
+    }
+
+    private void Serve(HostRequest request)
+    {
+        switch (request)
+        {
+            case OpenPairingRequest open:
+                _pairing.Open(open.Duration, open.Observer);
+                break;
+
+            case AnswerPairingRequest answer:
+                _pairing.Answer(answer.Observer, answer.Accept);
+                break;
+
+            case ClosePairingRequest close:
+                _pairing.Close(close.Observer);
+                break;
+
+            case ListDevicesRequest list:
+                list.Reply([.. _security.Devices.Entries]);
+                break;
+
+            case RevokeRequest revoke:
+                revoke.Reply(Revoke(revoke.TypedId));
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    // The device leaves the policy decision point and loses its connections even when the list cannot be written.
+    private RevokeReply Revoke(string typedId)
+    {
+        IReadOnlyList<PairedEntry> entries = _security.Devices.Entries;
+        IdMatch match = DeviceId.Match(typedId, [.. entries.Select(e => e.Id)], out int index);
+        if (match == IdMatch.Many)
+        {
+            return new RevokeReply(RevokeOutcome.Ambiguous, 0, null, null, null);
+        }
+
+        if (match != IdMatch.One)
+        {
+            return new RevokeReply(RevokeOutcome.NoDevice, 0, null, null, null);
+        }
+
+        PairedEntry entry = entries[index];
+        KeyStoreResult removed = _security.Devices.Remove(entry.Id);
+        _policy.Remove(entry.Id);
+        int sessions = 0;
+        foreach (HostConnection connection in _connections.Values.Where(c => c.Device == entry.Id).ToList())
+        {
+            int n = SecureWriter.WriteClosed(_control, RevokedReason);
+            for (int i = 0; i < RevokedClosedCount; i++)
+            {
+                connection.Send(_control.AsSpan(0, n));
+            }
+
+            if (ReferenceEquals(_session?.Connection, connection))
+            {
+                sessions++;
+            }
+
+            End(connection, "revoked");
+        }
+
+        _log.WriteLine(
+            string.Create(CultureInfo.InvariantCulture, $"revoked {entry.Id.Display} sessions {sessions} {entry.Name}")
+        );
+        return removed.Status == KeyStoreStatus.Ok
+            ? new RevokeReply(RevokeOutcome.Revoked, sessions, entry, null, null)
+            : new RevokeReply(RevokeOutcome.ListNotWritten, sessions, entry, removed.Path, removed.Detail);
     }
 
     private void PollSession()
@@ -795,7 +903,7 @@ public sealed class HostEndpoint
     private static bool IsVersion1(ReadOnlySpan<byte> datagram) =>
         datagram.Length >= SecureLimits.HeaderBytes && datagram[0] == 0x44 && datagram[1] == 0x4D && datagram[2] == 1;
 
-    private static SocketAddress Copy(SocketAddress address)
+    internal static SocketAddress Copy(SocketAddress address)
     {
         var copy = new SocketAddress(address.Family, address.Size);
         address.Buffer.CopyTo(copy.Buffer);
