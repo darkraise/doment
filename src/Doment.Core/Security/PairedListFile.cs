@@ -209,7 +209,8 @@ public sealed class PairedListFile : IPairedDeviceStore
         {
             failure = Parse(bytes, parsed);
         }
-        catch (JsonException e)
+        // GetString throws InvalidOperationException for a string escape that is not valid UTF-16.
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
             failure = $"the file does not parse ({e.Message})";
         }

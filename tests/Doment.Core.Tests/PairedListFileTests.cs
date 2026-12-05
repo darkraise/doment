@@ -17,7 +17,7 @@ public sealed class PairedListFileTests : IDisposable
 
     private readonly string root = Directory.CreateTempSubdirectory("doment-paired-").FullName;
 
-    public static TheoryData<string> BadFiles => ["does not parse", "id not hash", "repeated id", "mode 0640"];
+    public static TheoryData<string> BadFiles => ["does not parse", "id not hash", "repeated id", "not valid text", "mode 0640"];
 
     private string StateDir => Path.Combine(root, "st");
 
@@ -84,6 +84,7 @@ public sealed class PairedListFileTests : IDisposable
             "does not parse" => "{\"schema\":\"doment-paired/1\",\"devices\":[{\"id\":",
             "id not hash" => ListJson(EntryJson(good), EntryJson(other with { Id = good.Id })),
             "repeated id" => ListJson(EntryJson(good), EntryJson(other), EntryJson(good)),
+            "not valid text" => ListJson(EntryJson(good), EntryJson(other with { Name = "\\ud800" })),
             _ => ListJson(EntryJson(good)),
         };
         string path = Path.Combine(StateDir, AgentList);
