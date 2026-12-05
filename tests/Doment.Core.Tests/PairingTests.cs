@@ -60,7 +60,10 @@ public sealed class PairingTests
 
             Assert.Equal(hostCode, middleCodeTowardHost);
             Assert.Equal(clientCode, middleCodeTowardClient);
-            Assert.True(clientCode != hostCode, $"seed {seed}: client and host both show {PairingCode.Format(clientCode)}");
+            Assert.True(
+                clientCode != hostCode,
+                $"run {seed}: client and host both show {PairingCode.Format(clientCode)}; nonces and ephemeral keys are OS-random, so this run cannot be replayed by seed; a chance match has probability 10^-6 per run (spec section 5): rerun once, and treat a second match as a bug"
+            );
         }
     }
 
