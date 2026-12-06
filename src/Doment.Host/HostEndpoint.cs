@@ -12,7 +12,7 @@ using Doment.Worker;
 
 namespace Doment.Host;
 
-// Without ClearSessions every session runs over a sealed connection: the receive thread answers handshakes, opens each
+// Every session runs over a sealed connection: the receive thread answers handshakes, opens each
 // sealed datagram and hands its plaintext to the router, the endpoint's only dispatch.
 public sealed class HostEndpoint
 {
@@ -129,11 +129,6 @@ public sealed class HostEndpoint
             Close("stopped", stopping: true);
         }
 
-        if (_security.ClearSessions)
-        {
-            return;
-        }
-
         CloseConnections("stopped");
         ForgetHandshakes();
         _log.WriteLine(
@@ -208,12 +203,6 @@ public sealed class HostEndpoint
 
     private void Handle(ReadOnlySpan<byte> datagram, SocketAddress from, long receivedAt)
     {
-        if (_security.ClearSessions)
-        {
-            HandleClear(datagram, from, receivedAt);
-            return;
-        }
-
         // Counted before any parsing, so short, magic and version never appear as rejected counts.
         if (!IsVersion1(datagram))
         {
@@ -247,50 +236,6 @@ public sealed class HostEndpoint
             case SecureType.PairConfirm:
             case SecureType.PairRefused:
                 HandlePairing(datagram, message, from);
-                break;
-
-            default:
-                break;
-        }
-    }
-
-    private void HandleClear(ReadOnlySpan<byte> datagram, SocketAddress from, long receivedAt)
-    {
-        // Only pairing leaves the M1 path, so a version-1 datagram of any other type still counts as rejected version.
-        if (IsVersion1(datagram) && datagram[3] is >= (byte)SecureType.PairHello and <= (byte)SecureType.PairRefused)
-        {
-            if (SecureParser.Parse(datagram, out SecureMessage pairing) == SecureRejection.None)
-            {
-                HandlePairing(datagram, pairing, from);
-            }
-
-            return;
-        }
-
-        Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
-        if (rejection != Rejection.None)
-        {
-            _rejected[(int)rejection]++;
-            return;
-        }
-
-        switch (message.Type)
-        {
-            case MessageType.Hello:
-                Hello(message.Session, message.Parameters, from, connection: null);
-                break;
-
-            case MessageType.Keepalive when _session is { } active && active.IsFrom(message.Session, from):
-                active.LastHeard = _clock.Now;
-                break;
-
-            case MessageType.Probe when _session is { } active && active.IsFrom(message.Session, from):
-                active.LastHeard = _clock.Now;
-                ProbeReply(message, receivedAt, from, connection: null);
-                break;
-
-            case MessageType.Bye when _session is { } active && active.IsFrom(message.Session, from):
-                Close("bye", stopping: false);
                 break;
 
             default:
@@ -497,7 +442,7 @@ public sealed class HostEndpoint
         if (SessionOf(connection, message.Session) is { } active)
         {
             active.LastHeard = _clock.Now;
-            ProbeReply(message, _receivedAt, active.Peer, connection);
+            ProbeReply(message, _receivedAt, connection);
         }
     }
 
@@ -512,7 +457,7 @@ public sealed class HostEndpoint
     private HostSession? SessionOf(HostConnection connection, uint id) =>
         _session is { } active && ReferenceEquals(active.Connection, connection) && active.Id == id ? active : null;
 
-    private void Hello(uint id, StreamParameters parameters, SocketAddress from, HostConnection? connection)
+    private void Hello(uint id, StreamParameters parameters, SocketAddress from, HostConnection connection)
     {
         if (_lastClosedPeer is not null && id == _lastClosedId && from.Equals(_lastClosedPeer))
         {
@@ -524,7 +469,7 @@ public sealed class HostEndpoint
             if (active.IsFrom(id, from) && ReferenceEquals(active.Connection, connection))
             {
                 active.LastHeard = _clock.Now;
-                Accept(active.Id, active.Parameters, active.Peer, connection);
+                Accept(active.Id, active.Parameters, connection);
             }
             else
             {
@@ -542,7 +487,7 @@ public sealed class HostEndpoint
 
         IMediaLink link = _links();
         MediaStartStatus status;
-        SocketAddress peer = connection?.Peer ?? Copy(from);
+        SocketAddress peer = connection.Peer!;
         try
         {
             status = link.Start(
@@ -551,7 +496,7 @@ public sealed class HostEndpoint
             );
             if (status == MediaStartStatus.Ok)
             {
-                Accept(id, parameters, peer, connection);
+                Accept(id, parameters, connection);
             }
         }
         catch
@@ -591,10 +536,7 @@ public sealed class HostEndpoint
         }
 
         PollSession();
-        if (!_security.ClearSessions)
-        {
-            PollConnections();
-        }
+        PollConnections();
 
         _pairing.Poll();
     }
@@ -869,36 +811,24 @@ public sealed class HostEndpoint
             _ => "expired",
         };
 
-    private void Send(ReadOnlySpan<byte> plaintext, SocketAddress to, HostConnection? connection)
-    {
-        if (connection is null)
-        {
-            _socket.Send(plaintext, to);
-        }
-        else
-        {
-            connection.Send(plaintext);
-        }
-    }
-
-    private void Accept(uint id, StreamParameters parameters, SocketAddress to, HostConnection? connection)
+    private void Accept(uint id, StreamParameters parameters, HostConnection connection)
     {
         int n = SkeletonWriter.WriteAccept(_control, id, parameters);
-        Send(_control.AsSpan(0, n), to, connection);
+        connection.Send(_control.AsSpan(0, n));
     }
 
-    private void ProbeReply(in SkeletonMessage probe, long receivedAt, SocketAddress to, HostConnection? connection)
+    private void ProbeReply(in SkeletonMessage probe, long receivedAt, HostConnection connection)
     {
         ulong t2 = (ulong)Nanoseconds.FromTicks(receivedAt, _clock.Frequency);
         ulong t3 = (ulong)Nanoseconds.FromTicks(_clock.Now, _clock.Frequency);
         int n = SkeletonWriter.WriteProbeReply(_control, probe.Session, probe.ProbeSequence, probe.T1, t2, t3);
-        Send(_control.AsSpan(0, n), to, connection);
+        connection.Send(_control.AsSpan(0, n));
     }
 
-    private void Busy(uint id, BusyReason reason, SocketAddress to, HostConnection? connection)
+    private void Busy(uint id, BusyReason reason, SocketAddress to, HostConnection connection)
     {
         int n = SkeletonWriter.WriteBusy(_control, id, reason);
-        Send(_control.AsSpan(0, n), to, connection);
+        connection.Send(_control.AsSpan(0, n));
         _log.WriteLine(string.Create(CultureInfo.InvariantCulture, $"busy {(int)reason} peer {HostSession.Format(to)}"));
     }
 

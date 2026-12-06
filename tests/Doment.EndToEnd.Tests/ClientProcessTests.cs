@@ -2,15 +2,18 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Doment.Core.Transport;
+using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.EndToEnd.Tests;
 
 [Collection(EndToEndGroup.Name)]
-public sealed partial class ClientProcessTests(SimulationBuild build)
+[UnsupportedOSPlatform("windows")]
+public sealed partial class ClientProcessTests : IClassFixture<PairedState>, IDisposable
 {
     private const string Usage =
         "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]] [--host <id>] [--state-dir <dir>]\n"
@@ -20,13 +23,28 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
+    private readonly SimulationBuild _build;
+    private readonly string _root = Directory.CreateTempSubdirectory("doment-client-process-").FullName;
+    private readonly string _agentState;
+    private readonly string _clientState;
+    private readonly string _agentId;
+
+    public ClientProcessTests(SimulationBuild build, PairedState paired)
+    {
+        _build = build;
+        (_agentState, _clientState) = paired.CopyTo(_root);
+        _agentId = StateKey.Display(_agentState);
+    }
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
     [Fact]
     public void StreamsOverLoopback()
     {
         using RunningProcess agent = StartAgent(out string address);
         for (int run = 0; run < 2; run++)
         {
-            ProcessResult result = SimulationBuild.Run("doment", ["connect", address, "--frames", "120"], Generous);
+            ProcessResult result = SimulationBuild.Run("doment", Connect(address, "--frames", "120"), Generous);
 
             Assert.True(result.ExitCode == 0, $"run {run} exited {result.ExitCode}: {result.Error}");
             JsonElement json = JsonLine(result.Output);
@@ -44,10 +62,10 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     public void SecondClientGetsBusy()
     {
         using RunningProcess agent = StartAgent(out string address);
-        using RunningProcess first = RunningProcess.Start("doment", ["connect", address, "--frames", "600"]);
-        agent.WaitForLine(l => l.Contains(" open peer ", StringComparison.Ordinal), Wait);
+        using RunningProcess first = RunningProcess.Start("doment", Connect(address, "--frames", "600"));
+        agent.WaitForLine(IsSessionOpen, Wait);
 
-        ProcessResult second = SimulationBuild.Run("doment", ["connect", address, "--frames", "30"], Generous);
+        ProcessResult second = SimulationBuild.Run("doment", Connect(address, "--frames", "30"), Generous);
 
         Assert.Equal(5, second.ExitCode);
         Assert.Contains("busy 1", second.Error, StringComparison.Ordinal);
@@ -67,7 +85,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     {
         using UdpDatagramSocket sink = OpenSink(out string address);
         var watch = Stopwatch.StartNew();
-        using RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--frames", "30"]);
+        using RunningProcess client = RunningProcess.Start("doment", Connect(address, "--frames", "30"));
 
         int exitCode = client.WaitForExit(TimeSpan.FromSeconds(20));
         TimeSpan elapsed = watch.Elapsed;
@@ -75,8 +93,8 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         Assert.Equal(4, exitCode);
         Assert.InRange(elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(7));
         Assert.False(JsonLine(client.Output()).GetProperty("accepted").GetBoolean());
-        // The client has exited, so every Hello it sent is already queued on the sink.
-        Assert.Equal(25, Drain(sink, MessageType.Hello));
+        // The client has exited, so every ClientHello it sent is already queued on the sink.
+        Assert.Equal(25, Drain(sink, SecureType.ClientHello));
     }
 
     [Theory]
@@ -105,8 +123,8 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     public void InterruptSendsBye()
     {
         using RunningProcess agent = StartAgent(out string address);
-        using RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--frames", "600"]);
-        agent.WaitForLine(l => l.Contains(" open peer ", StringComparison.Ordinal), Wait);
+        using RunningProcess client = RunningProcess.Start("doment", Connect(address, "--frames", "600"));
+        agent.WaitForLine(IsSessionOpen, Wait);
         Thread.Sleep(500);
 
         client.Signal("INT");
@@ -123,22 +141,25 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     public void KilledClientIsLost()
     {
         using RunningProcess agent = StartAgent(out string address);
-        using (RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--frames", "600"]))
+        using (RunningProcess client = RunningProcess.Start("doment", Connect(address, "--frames", "600")))
         {
-            agent.WaitForLine(l => l.Contains(" open peer ", StringComparison.Ordinal), Wait);
+            agent.WaitForLine(IsSessionOpen, Wait);
             Thread.Sleep(500);
 
             var watch = Stopwatch.StartNew();
             client.Signal("KILL");
             agent.WaitForLine(
-                l => l.Contains(" close ", StringComparison.Ordinal) && l.Contains(" end client-lost ", StringComparison.Ordinal),
+                l =>
+                    l.StartsWith("session ", StringComparison.Ordinal)
+                    && l.Contains(" close ", StringComparison.Ordinal)
+                    && l.Contains(" end client-lost ", StringComparison.Ordinal),
                 Wait
             );
             Assert.InRange(watch.Elapsed, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4));
             client.WaitForExit(Wait);
         }
 
-        ProcessResult next = SimulationBuild.Run("doment", ["connect", address, "--frames", "30"], Generous);
+        ProcessResult next = SimulationBuild.Run("doment", Connect(address, "--frames", "30"), Generous);
         Assert.True(next.ExitCode == 0, $"exited {next.ExitCode}: {next.Error}");
         Assert.True(JsonLine(next.Output).GetProperty("ended").GetBoolean());
 
@@ -184,12 +205,16 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     [Fact]
     public void DurationAndDefaults()
     {
-        using (UdpDatagramSocket sink = OpenSink(out string sinkAddress))
-        using (RunningProcess client = RunningProcess.Start("doment", ["connect", sinkAddress, "--duration", "5", "--fps", "60"]))
+        using (var host = new SecureUdpHost(_agentState))
+        using (
+            RunningProcess client = RunningProcess.Start(
+                "doment",
+                Connect($"127.0.0.1:{host.Port}", "--duration", "5", "--fps", "60")
+            )
+        )
         {
-            var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
-            var from = new SocketAddress(AddressFamily.InterNetwork);
-            Assert.True(sink.TryReceive(buffer, from, Wait, out int length), "no Hello");
+            var buffer = new byte[SecureLimits.MaxDatagram];
+            Assert.True(host.TryReceive(buffer, Wait, out int length), "no Hello");
             Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage hello));
             Assert.Equal(MessageType.Hello, hello.Type);
             Assert.Equal(300u, hello.Parameters.Frames);
@@ -202,7 +227,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         string path = Path.Combine(directory.Path, "r.json");
         ProcessResult result = SimulationBuild.Run(
             "doment",
-            ["connect", address, "--frames", "20", "--fps", "10", "--report", path],
+            Connect(address, "--frames", "20", "--fps", "10", "--report", path),
             Generous
         );
 
@@ -226,7 +251,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         string path = Path.Combine(directory.Path, "r.json");
         Directory.CreateDirectory(path);
 
-        ProcessResult result = SimulationBuild.Run("doment", ["connect", address, "--frames", "20", "--report", path], Generous);
+        ProcessResult result = SimulationBuild.Run("doment", Connect(address, "--frames", "20", "--report", path), Generous);
 
         Assert.True(result.ExitCode == 0, $"exited {result.ExitCode}: {result.Error}");
         Assert.Contains("report " + path + ": ", result.Error, StringComparison.Ordinal);
@@ -241,7 +266,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         using var directory = new TemporaryDirectory();
         string path = Path.Combine(directory.Path, "r.json");
 
-        ProcessResult result = SimulationBuild.Run("doment", ["connect", address, "--frames", "60", "--report", path], Generous);
+        ProcessResult result = SimulationBuild.Run("doment", Connect(address, "--frames", "60", "--report", path), Generous);
 
         Assert.True(result.ExitCode == 0, $"exited {result.ExitCode}: {result.Error}");
         Assert.Equal(13, JsonLine(result.Output).EnumerateObject().Count());
@@ -254,15 +279,13 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
 
         // The client inherits this process's working directory.
         string[] before = Directory.GetFileSystemEntries(Environment.CurrentDirectory);
-        ProcessResult plain = SimulationBuild.Run("doment", ["connect", address, "--frames", "30"], Generous);
+        ProcessResult plain = SimulationBuild.Run("doment", Connect(address, "--frames", "30"), Generous);
         Assert.True(plain.ExitCode == 0, $"exited {plain.ExitCode}: {plain.Error}");
         Assert.Equal(before.Order(), Directory.GetFileSystemEntries(Environment.CurrentDirectory).Order());
 
         string killed = Path.Combine(directory.Path, "killed.json");
         int opens = Count(agent, " open peer ");
-        using (
-            RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--frames", "600", "--report", killed])
-        )
+        using (RunningProcess client = RunningProcess.Start("doment", Connect(address, "--frames", "600", "--report", killed)))
         {
             WaitForCount(agent, " open peer ", opens + 1);
             Thread.Sleep(500);
@@ -276,10 +299,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         string interrupted = Path.Combine(directory.Path, "interrupted.json");
         opens = Count(agent, " open peer ");
         using (
-            RunningProcess client = RunningProcess.Start(
-                "doment",
-                ["connect", address, "--frames", "600", "--report", interrupted]
-            )
+            RunningProcess client = RunningProcess.Start("doment", Connect(address, "--frames", "600", "--report", interrupted))
         )
         {
             WaitForCount(agent, " open peer ", opens + 1);
@@ -296,8 +316,19 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
         StopAgent(agent);
     }
 
+    // Session lines only: each connection also prints its own open and close lines.
     private static int Count(RunningProcess agent, string text) =>
-        agent.ErrorLines().Count(l => l.Contains(text, StringComparison.Ordinal));
+        agent
+            .ErrorLines()
+            .Count(l => l.StartsWith("session ", StringComparison.Ordinal) && l.Contains(text, StringComparison.Ordinal));
+
+    private static bool IsSessionOpen(string line) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(" open peer ", StringComparison.Ordinal);
+
+    // The paired client state, pinning the agent by its id: the agent listens on a port of its own, not the address
+    // recorded at pairing.
+    private string[] Connect(string address, params string[] options) =>
+        ["connect", address, .. options, "--state-dir", _clientState, "--host", _agentId];
 
     private static void WaitForCount(RunningProcess agent, string text, int count)
     {
@@ -345,7 +376,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
     }
 
     // Counts the datagrams already queued on the socket (of one type, or all when type is null).
-    private static int Drain(UdpDatagramSocket socket, MessageType? type)
+    private static int Drain(UdpDatagramSocket socket, SecureType? type)
     {
         var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
         var from = new SocketAddress(AddressFamily.InterNetwork);
@@ -355,7 +386,7 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
             if (
                 type is null
                 || (
-                    SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message) == Rejection.None
+                    SecureParser.Parse(buffer.AsSpan(0, length), out SecureMessage message) == SecureRejection.None
                     && message.Type == type
                 )
             )
@@ -376,8 +407,11 @@ public sealed partial class ClientProcessTests(SimulationBuild build)
 
     private RunningProcess StartAgent(out string address)
     {
-        Assert.NotNull(build.Directory);
-        RunningProcess agent = RunningProcess.Start("doment-agent", ["listen", "--port", "0", "--bind", "127.0.0.1"]);
+        Assert.NotNull(_build.Directory);
+        RunningProcess agent = RunningProcess.Start(
+            "doment-agent",
+            ["listen", "--port", "0", "--bind", "127.0.0.1", "--state-dir", _agentState]
+        );
         try
         {
             string line = agent.WaitForLine(l => l.StartsWith("listening ", StringComparison.Ordinal), Wait);

@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Doment.Bench.Tests;
+using Doment.Protocol.Secure;
 
 namespace Doment.EndToEnd.Tests;
 
@@ -14,11 +16,23 @@ namespace Doment.EndToEnd.Tests;
 /// the spec's own.
 /// </summary>
 [Collection(EndToEndGroup.Name)]
-public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) : IDisposable
+[UnsupportedOSPlatform("windows")]
+public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedState>, IDisposable
 {
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
+    private readonly SimulationBuild _build;
     private readonly string _dir = Directory.CreateTempSubdirectory("harness-e2e-acc-").FullName;
+    private readonly string _agentState;
+    private readonly string _clientState;
+    private readonly string _agentId;
+
+    public MeasurementHarnessAcceptance(SimulationBuild build, PairedState paired)
+    {
+        _build = build;
+        (_agentState, _clientState) = paired.CopyTo(Path.Combine(_dir, "state"));
+        _agentId = StateKey.Display(_agentState);
+    }
 
     [GeneratedRegex(@"^listening (\S+):(\d+)$")]
     private static partial Regex ListeningLine();
@@ -31,9 +45,9 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     // ---------------------------------------------------------------------------------------------------------
     // Bench scenarios
 
-    private static string ClientShell(string connectArguments) =>
-        "i=0; until grep -q '^listening ' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; sleep 0.05; done; "
-        + $"exec doment connect {connectArguments}";
+    // connectArguments: the destination's address with port 9300 implied, then the options.
+    private static string ClientShell(string agentAddress, string connectArguments) =>
+        PairedNodes.ClientShell(agentAddress, connectArguments);
 
     private static JsonObject Node(
         string name,
@@ -70,7 +84,7 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
 
     private (BenchResult Result, string Out) RunBench(string scenarioPath, string name)
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
         string output = Path.Combine(_dir, name + "-out");
         BenchResult result = BenchProcess.Run(
             ["run", scenarioPath, "--out", output, "--seed", "1"],
@@ -108,19 +122,12 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
             ["seed"] = 1,
             ["networks"] = new JsonArray(Network("lan", "10.0.0.0/24")),
             ["nodes"] = new JsonArray(
-                Node(
-                    "agent",
-                    "lan",
-                    "10.0.0.1",
-                    ["doment-agent", "listen", "--port", "9300", "--encode-ms", "4"],
-                    up: delayed(),
-                    down: delayed()
-                ),
+                Node("agent", "lan", "10.0.0.1", PairedNodes.Agent("--encode-ms", "4"), up: delayed(), down: delayed()),
                 Node(
                     "client",
                     "lan",
                     "10.0.0.2",
-                    ["sh", "-c", ClientShell("10.0.0.1:9300 --frames 600 --fps 60 --decode-ms 2 --report report.json")],
+                    ["sh", "-c", ClientShell("10.0.0.1", "--frames 600 --fps 60 --decode-ms 2 --report report.json")],
                     wait: true
                 )
             ),
@@ -152,7 +159,7 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     [Fact]
     public void a3_the_offset_scenario_estimates_minus_1000_seconds_within_its_bound_and_receive_p50_is_near_zero()
     {
-        string scenario = Path.Combine(build.Root, "tools", "harness", "offset.json");
+        string scenario = Path.Combine(_build.Root, "tools", "harness", "offset.json");
 
         (BenchResult result, string output) = RunBench(scenario, "a3");
 
@@ -197,12 +204,12 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
             ["seed"] = 1,
             ["networks"] = new JsonArray(Network("lan", "10.0.0.0/24")),
             ["nodes"] = new JsonArray(
-                Node("agent", "lan", "10.0.0.1", ["doment-agent", "listen", "--port", "9300"]),
+                Node("agent", "lan", "10.0.0.1", PairedNodes.Agent()),
                 Node(
                     "client",
                     "lan",
                     "10.0.0.2",
-                    ["sh", "-c", ClientShell("10.0.0.1:9300 --frames 300 --report report.json")],
+                    ["sh", "-c", ClientShell("10.0.0.1", "--frames 300 --report report.json")],
                     wait: true
                 )
             ),
@@ -243,12 +250,12 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
                 }
             ),
             ["nodes"] = new JsonArray(
-                Node("agent", "internet", "203.0.113.10", ["doment-agent", "listen", "--port", "9300"], up: Impaired()),
+                Node("agent", "internet", "203.0.113.10", PairedNodes.Agent(), up: Impaired()),
                 Node(
                     "client",
                     "home",
                     "192.168.1.2",
-                    ["sh", "-c", ClientShell("203.0.113.10:9300 --frames 300 --report report.json")],
+                    ["sh", "-c", ClientShell("203.0.113.10", "--frames 300 --report report.json")],
                     wait: true,
                     up: Impaired()
                 )
@@ -271,7 +278,7 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     [Fact]
     public void a18_the_clean_scenarios_delivery_is_on_time_with_few_replaced_frames_and_almost_no_losses()
     {
-        string scenario = Path.Combine(build.Root, "tools", "harness", "clean.json");
+        string scenario = Path.Combine(_build.Root, "tools", "harness", "clean.json");
 
         (BenchResult result, string output) = RunBench(scenario, "a18");
 
@@ -297,8 +304,11 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
 
     private RunningProcess StartAgent(out string address, params string[] extra)
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
-        RunningProcess agent = RunningProcess.Start("doment-agent", ["listen", "--port", "0", "--bind", "127.0.0.1", .. extra]);
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
+        RunningProcess agent = RunningProcess.Start(
+            "doment-agent",
+            ["listen", "--port", "0", "--bind", "127.0.0.1", "--state-dir", _agentState, .. extra]
+        );
         try
         {
             string line = agent.WaitForLine(l => l.StartsWith("listening ", StringComparison.Ordinal), Wait);
@@ -314,8 +324,11 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
         }
     }
 
-    private static ProcessResult Connect(string[] arguments, string? workingDirectory = null)
+    // The paired client state, pinning the agent by its id: the agent listens on a port of its own, not the address
+    // recorded at pairing.
+    private ProcessResult Connect(string[] arguments, string? workingDirectory = null)
     {
+        arguments = [.. arguments, "--state-dir", _clientState, "--host", _agentId];
         if (workingDirectory is null)
         {
             return SimulationBuild.Run("doment", ["connect", .. arguments], Generous);
@@ -388,16 +401,26 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     [Fact]
     public void a14_duration_5_at_60_fps_sends_a_hello_for_300_frames()
     {
-        using var sink = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        int port = ((IPEndPoint)sink.Client.LocalEndPoint!).Port;
+        using var host = new SecureUdpHost(_agentState);
         using RunningProcess client = RunningProcess.Start(
             "doment",
-            ["connect", $"127.0.0.1:{port}", "--duration", "5", "--fps", "60"]
+            [
+                "connect",
+                $"127.0.0.1:{host.Port}",
+                "--duration",
+                "5",
+                "--fps",
+                "60",
+                "--state-dir",
+                _clientState,
+                "--host",
+                _agentId,
+            ]
         );
 
-        sink.Client.ReceiveTimeout = (int)Wait.TotalMilliseconds;
-        var from = new IPEndPoint(IPAddress.Any, 0);
-        byte[] hello = sink.Receive(ref from);
+        var buffer = new byte[SecureLimits.MaxDatagram];
+        Assert.True(host.TryReceive(buffer, Wait, out int length), "no Hello");
+        byte[] hello = buffer[..length];
 
         Assert.Equal(18, hello.Length);
         Assert.Equal(1, hello[3]);
@@ -460,7 +483,7 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     [Fact]
     public void a14_listen_with_encode_ms_101_exits_2()
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
 
         ProcessResult result = SimulationBuild.Run(
             "doment-agent",
@@ -486,8 +509,14 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     {
         using RunningProcess agent = StartAgent(out string address);
         string path = Path.Combine(_dir, "killed.json");
-        using RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--duration", "30", "--report", path]);
-        agent.WaitForLine(l => l.Contains(" open peer ", StringComparison.Ordinal), Wait);
+        using RunningProcess client = RunningProcess.Start(
+            "doment",
+            ["connect", address, "--duration", "30", "--report", path, "--state-dir", _clientState, "--host", _agentId]
+        );
+        agent.WaitForLine(
+            l => l.StartsWith("session ", StringComparison.Ordinal) && l.Contains(" open peer ", StringComparison.Ordinal),
+            Wait
+        );
         Thread.Sleep(1500);
 
         client.Signal("KILL");
@@ -501,8 +530,14 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     {
         using RunningProcess agent = StartAgent(out string address);
         string path = Path.Combine(_dir, "interrupted.json");
-        using RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--duration", "30", "--report", path]);
-        agent.WaitForLine(l => l.Contains(" open peer ", StringComparison.Ordinal), Wait);
+        using RunningProcess client = RunningProcess.Start(
+            "doment",
+            ["connect", address, "--duration", "30", "--report", path, "--state-dir", _clientState, "--host", _agentId]
+        );
+        agent.WaitForLine(
+            l => l.StartsWith("session ", StringComparison.Ordinal) && l.Contains(" open peer ", StringComparison.Ordinal),
+            Wait
+        );
         Thread.Sleep(1500);
 
         client.Signal("INT");
@@ -558,21 +593,25 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
     {
         foreach ((byte reply, string name, int exit) in new[] { ((byte)3, "busy", 5), ((byte)2, "stall", 3) })
         {
-            using var host = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            int port = ((IPEndPoint)host.Client.LocalEndPoint!).Port;
+            using var host = new SecureUdpHost(_agentState);
             string path = Path.Combine(_dir, name + ".json");
             using var cancel = new CancellationTokenSource();
-            Task script = Task.Run(async () =>
+            Task script = Task.Run(() =>
             {
+                var buffer = new byte[SecureLimits.MaxDatagram];
                 while (!cancel.IsCancellationRequested)
                 {
-                    UdpReceiveResult received = await host.ReceiveAsync(cancel.Token);
-                    byte[] hello = received.Buffer;
+                    if (!host.TryReceive(buffer, TimeSpan.FromMilliseconds(100), out int length))
+                    {
+                        continue;
+                    }
+
+                    byte[] hello = buffer[..length];
                     if (hello.Length == 18 && hello[3] == 1)
                     {
                         byte[] answer = reply == 3 ? [.. hello[..8], 1] : ControlDatagram(2, hello);
                         answer[3] = reply;
-                        await host.SendAsync(answer, received.RemoteEndPoint, cancel.Token);
+                        host.Send(answer);
                         if (reply == 3)
                         {
                             return;
@@ -581,13 +620,9 @@ public sealed partial class MeasurementHarnessAcceptance(SimulationBuild build) 
                 }
             });
 
-            ProcessResult result = Connect([$"127.0.0.1:{port}", "--frames", "100", "--timeout", "2", "--report", path]);
+            ProcessResult result = Connect([$"127.0.0.1:{host.Port}", "--frames", "100", "--timeout", "2", "--report", path]);
             cancel.Cancel();
-            try
-            {
-                await script;
-            }
-            catch (OperationCanceledException) { }
+            await script;
 
             Assert.True(result.ExitCode == exit, $"{name}: exit {result.ExitCode}: {result.Error}");
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));

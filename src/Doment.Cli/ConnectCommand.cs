@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using Doment.Client;
 using Doment.Core;
+using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
@@ -43,10 +44,33 @@ internal static class ConnectCommand
             }
         }
 
+        int opened = ClientState.Open(options.StateDir, withKey: true, stderr, out ClientState? state);
+        if (opened != 0)
+        {
+            if (report is not null)
+            {
+                report.Dispose();
+                File.Delete(temporary!);
+            }
+
+            return opened;
+        }
+
+        using (state)
         using (report)
         {
-            ClientResult result = Connect(options);
+            ClientResult result = Connect(options, new ClientSecurity(state!.Key!, PinnedKey(options, state.Hosts.Entries)));
             stdout.Write(result.ToJson() + "\n");
+            if (result.ExitCode == 7)
+            {
+                stderr.Write($"untrusted host {options.Host} key {result.UntrustedKey ?? "-"}\n");
+            }
+
+            if (result.NoCommonSuite)
+            {
+                stderr.Write("no common suite\n");
+            }
+
             if (result.Busy is { } reason)
             {
                 stderr.Write(string.Create(CultureInfo.InvariantCulture, $"busy {(int)reason}\n"));
@@ -66,7 +90,23 @@ internal static class ConnectCommand
         }
     }
 
-    private static ClientResult Connect(Options options)
+    // Spec section 6: the entry --host names, else the one entry recorded at this destination. None, several or an
+    // unknown --host give no pin, so any HostHello that opens ends the connection with exit 7.
+    private static ReadOnlyMemory<byte> PinnedKey(Options options, IReadOnlyList<PairedEntry> entries)
+    {
+        if (options.HostId is { } typed)
+        {
+            return DeviceId.Match(typed, [.. entries.Select(e => e.Id)], out int index) == IdMatch.One
+                ? entries[index].PublicKey
+                : default;
+        }
+
+        string destination = options.Host.ToString();
+        PairedEntry[] recorded = [.. entries.Where(e => e.Address == destination)];
+        return recorded.Length == 1 ? recorded[0].PublicKey : default;
+    }
+
+    private static ClientResult Connect(Options options, ClientSecurity security)
     {
         using UdpDatagramSocket socket = UdpDatagramSocket.Open(null);
         using var interrupt = new CancellationTokenSource();
@@ -91,7 +131,8 @@ internal static class ConnectCommand
                 () => new SimulatedPresenter(SystemClock.Instance, family, anchor),
                 new PresentOptions(options.RefreshHz, options.DeadlineMs),
                 SystemClock.Instance,
-                options.Timeout
+                options.Timeout,
+                security
             );
             return session.Run(interrupt.Token);
         }
@@ -156,6 +197,8 @@ internal static class ConnectCommand
         int? decode = null;
         string? report = null;
         bool reportFrames = false;
+        string? hostId = null;
+        string? stateDir = null;
         for (int i = 1; i < arguments.Length; i += 2)
         {
             if (arguments[i] == "--report-frames" && !reportFrames)
@@ -214,6 +257,14 @@ internal static class ConnectCommand
                     report = value;
                     break;
 
+                case "--host" when hostId is null && DeviceId.Match(value, [], out _) != IdMatch.Malformed:
+                    hostId = value;
+                    break;
+
+                case "--state-dir" when stateDir is null && value.Length > 0:
+                    stateDir = value;
+                    break;
+
                 default:
                     return false;
             }
@@ -248,7 +299,9 @@ internal static class ConnectCommand
             deadline ?? 33,
             decode ?? 0,
             report,
-            reportFrames
+            reportFrames,
+            hostId,
+            stateDir
         );
         return true;
     }
@@ -325,7 +378,9 @@ internal static class ConnectCommand
         int DeadlineMs,
         int DecodeMs,
         string? Report,
-        bool ReportFrames
+        bool ReportFrames,
+        string? HostId,
+        string? StateDir
     );
 }
 #endif

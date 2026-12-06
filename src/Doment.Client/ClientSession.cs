@@ -25,7 +25,7 @@ public sealed class ClientSession(
     PresentOptions present,
     IMonotonicClock clock,
     TimeSpan timeout,
-    ClientSecurity? security = null
+    ClientSecurity security
 )
 {
     private const int Hellos = 25;
@@ -62,8 +62,8 @@ public sealed class ClientSession(
     private uint _highestReply;
     private ulong _seenReplies;
 
-    // Wire format 1 (spec sections 6 and 7); all null on the clear path. The main and receive threads each seal with their
-    // own sealer; only the receive thread opens.
+    // Wire format 1 (spec sections 6 and 7), set by the handshake. The main and receive threads each seal with their own
+    // sealer; only the receive thread opens.
     private readonly byte[] _sealed = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _replySealed = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _plaintext = new byte[SecureLimits.MaxDatagram];
@@ -135,19 +135,16 @@ public sealed class ClientSession(
         long deadline = start + (long)(timeout.TotalSeconds * frequency);
         var control = new byte[SkeletonLimits.MaxDatagram];
 
-        if (security is not null)
+        Handshaken handshaken = Handshake(deadline, interrupt);
+        if (handshaken != Handshaken.Accepted)
         {
-            Handshaken handshaken = Handshake(deadline, interrupt);
-            if (handshaken != Handshaken.Accepted)
-            {
-                _media.Finish();
-                return Result(noAnswer: handshaken == Handshaken.NoAnswer, ended: false);
-            }
-
-            _mainSealer = _keys!.Send.NewSealer();
-            _receiveSealer = _keys.Send.NewSealer();
-            socket.Send(_clientFinish, _host);
+            _media.Finish();
+            return Result(noAnswer: handshaken == Handshaken.NoAnswer, ended: false);
         }
+
+        _mainSealer = _keys!.Send.NewSealer();
+        _receiveSealer = _keys.Send.NewSealer();
+        socket.Send(_clientFinish, _host);
 
         Send(control, SkeletonWriter.WriteHello(control, _session, requested));
         int hellos = 1;
@@ -191,9 +188,9 @@ public sealed class ClientSession(
                         }
 
                         // ClientFinish goes with each Hello until the host's first sealed datagram (spec section 6).
-                        if (_clientFinish is not null && !_sealedHeard)
+                        if (!_sealedHeard)
                         {
-                            socket.Send(_clientFinish, _host);
+                            socket.Send(_clientFinish!, _host);
                         }
 
                         Send(control, SkeletonWriter.WriteHello(control, _session, requested));
@@ -351,7 +348,7 @@ public sealed class ClientSession(
     // that opens and verifies accepted, one that does not open dropped and counted.
     private Handshaken Handshake(long deadline, CancellationToken interrupt)
     {
-        _handshake = new ClientHandshake(security!.Key, security.HostKey);
+        _handshake = new ClientHandshake(security.Key, security.HostKey);
         var hello = new byte[SecureLimits.MaxDatagram];
         var finish = new byte[SecureLimits.MaxDatagram];
         var from = new SocketAddress(_host.Family);
@@ -456,26 +453,14 @@ public sealed class ClientSession(
     // On the main thread only; seals with the main thread's own sealer once the handshake is done.
     private void Send(byte[] buffer, int length)
     {
-        if (_mainSealer is null)
-        {
-            socket.Send(buffer.AsSpan(0, length), _host);
-            return;
-        }
-
-        int sealedLength = _mainSealer.Seal(_keys!.ConnectionId, buffer.AsSpan(0, length), _sealed);
+        int sealedLength = _mainSealer!.Seal(_keys!.ConnectionId, buffer.AsSpan(0, length), _sealed);
         socket.Send(_sealed.AsSpan(0, sealedLength), _host);
     }
 
     // On the receive thread only, with its own sealer.
     private void Reply(int length)
     {
-        if (_receiveSealer is null)
-        {
-            socket.Send(_replyBuffer.AsSpan(0, length), _host);
-            return;
-        }
-
-        int sealedLength = _receiveSealer.Seal(_keys!.ConnectionId, _replyBuffer.AsSpan(0, length), _replySealed);
+        int sealedLength = _receiveSealer!.Seal(_keys!.ConnectionId, _replyBuffer.AsSpan(0, length), _replySealed);
         socket.Send(_replySealed.AsSpan(0, sealedLength), _host);
     }
 
@@ -542,16 +527,12 @@ public sealed class ClientSession(
                 continue;
             }
 
-            ReadOnlySpan<byte> datagram = _receiveBuffer.AsSpan(0, length);
-            if (_keys is not null)
+            if (!Unseal(_receiveBuffer.AsSpan(0, length), out length))
             {
-                if (!Unseal(datagram, out length))
-                {
-                    continue;
-                }
-
-                datagram = _plaintext.AsSpan(0, length);
+                continue;
             }
+
+            ReadOnlySpan<byte> datagram = _plaintext.AsSpan(0, length);
 
             Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
             if (rejection != Rejection.None)

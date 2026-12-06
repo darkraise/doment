@@ -11,7 +11,7 @@ public sealed partial class BenchScenarioTests(SimulationBuild build)
 {
     private const string Agent = "agent";
     private const string Client = "client";
-    private static readonly string[] AgentCommand = ["doment-agent", "listen", "--port", "9300"];
+    private static readonly string[] AgentCommand = PairedNodes.Agent();
 
     [Fact]
     public void CleanPath()
@@ -50,9 +50,9 @@ public sealed partial class BenchScenarioTests(SimulationBuild build)
 
         string[] log = AgentLines(run);
         Assert.Contains("listening 0.0.0.0:9300", log);
-        string open = Assert.Single(log, l => l.Contains(" open peer ", StringComparison.Ordinal));
+        string open = Assert.Single(log, l => IsSession(l, " open peer "));
         Assert.Matches(@" open peer 10\.0\.0\.2:\d+ 64x64 fps 60 frames 300$", open);
-        string close = Assert.Single(log, l => l.Contains(" close peer ", StringComparison.Ordinal));
+        string close = Assert.Single(log, l => IsSession(l, " close peer "));
         Assert.Contains(" end bye ", close, StringComparison.Ordinal);
         Assert.EndsWith(" worker done", close, StringComparison.Ordinal);
         Assert.Equal(FramesSent(close), complete);
@@ -100,8 +100,8 @@ public sealed partial class BenchScenarioTests(SimulationBuild build)
         long complete = json.GetProperty("complete").GetInt64();
         long incomplete = json.GetProperty("incomplete").GetInt64();
         string[] log = AgentLines(run);
-        string open = Assert.Single(log, l => l.Contains(" open peer ", StringComparison.Ordinal));
-        string close = Assert.Single(log, l => l.Contains(" close peer ", StringComparison.Ordinal));
+        string open = Assert.Single(log, l => IsSession(l, " open peer "));
+        string close = Assert.Single(log, l => IsSession(l, " close peer "));
         Assert.True(complete + incomplete <= FramesSent(close), $"complete {complete} + incomplete {incomplete}; {close}");
         Assert.InRange(complete, 90, 210);
         Assert.NotEmpty(run.Packets("agent/up", "loss"));
@@ -112,14 +112,13 @@ public sealed partial class BenchScenarioTests(SimulationBuild build)
     [GeneratedRegex(@" frames (\d+) ")]
     private static partial Regex FramesField();
 
-    // The bench starts every node at once, so the client waits for the agent's listening line before connecting.
-    private static string[] ClientCommand(string agentAddress) =>
-        [
-            "sh",
-            "-c",
-            "i=0; until grep -q '^listening ' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; "
-                + $"sleep 0.05; done; exec doment connect {agentAddress}:9300 --frames 300",
-        ];
+    // The bench starts every node at once, so the client waits for the agent's pairing window before pairing and
+    // connecting.
+    private static string[] ClientCommand(string agentAddress) => PairedNodes.Client(agentAddress, "--frames 300");
+
+    // Each connection also prints its own open and close lines.
+    private static bool IsSession(string line, string text) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(text, StringComparison.Ordinal);
 
     private BenchRun Execute(JsonObject scenario, string[] provoked)
     {

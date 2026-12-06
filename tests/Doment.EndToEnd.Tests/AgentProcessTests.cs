@@ -2,14 +2,17 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using Doment.Core.Transport;
+using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.EndToEnd.Tests;
 
 [Collection(EndToEndGroup.Name)]
-public sealed partial class AgentProcessTests(SimulationBuild build)
+[UnsupportedOSPlatform("windows")]
+public sealed partial class AgentProcessTests(SimulationBuild build, PairedState paired) : IClassFixture<PairedState>, IDisposable
 {
     private const string Usage =
         "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>] [--state-dir <dir>]\n"
@@ -18,13 +21,19 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
+    private readonly string _root = Directory.CreateTempSubdirectory("doment-agent-process-").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
     [Theory]
     [InlineData("TERM")]
     [InlineData("INT")]
     public void StopsOnSignal(string signal)
     {
-        using RunningProcess agent = StartAgent(out int port);
-        using var client = new ScriptedClient(port, 0x0b0b0002);
+        (string agentState, string clientState) = paired.CopyTo(_root);
+        using RunningProcess agent = StartAgent(agentState, out int port);
+        using var client = new ScriptedClient(new SecureUdpClient(clientState, agentState, port), 0x0b0b0002);
+        client.Connect(Wait);
         client.Hello(new StreamParameters(SkeletonLimits.MaxFrames, 60, 64, 64));
         client.Await(MessageType.Accept, Wait);
         client.Await(MessageType.Fragment, Wait);
@@ -81,10 +90,13 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
     [GeneratedRegex(@"^listening 127\.0\.0\.1:(\d+)$")]
     private static partial Regex ListeningLine();
 
-    private RunningProcess StartAgent(out int port)
+    private RunningProcess StartAgent(string agentState, out int port)
     {
         Assert.NotNull(build.Directory);
-        RunningProcess agent = RunningProcess.Start("doment-agent", ["listen", "--port", "0", "--bind", "127.0.0.1"]);
+        RunningProcess agent = RunningProcess.Start(
+            "doment-agent",
+            ["listen", "--port", "0", "--bind", "127.0.0.1", "--state-dir", agentState]
+        );
         try
         {
             string line = agent.WaitForLine(l => l.StartsWith("listening ", StringComparison.Ordinal), Wait);
@@ -101,17 +113,16 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
         }
     }
 
-    // A client scripted datagram by datagram over a real UDP socket on loopback.
-    private sealed class ScriptedClient(int port, uint session) : IDisposable
+    // A client scripted datagram by datagram over a sealed connection on loopback, with the paired client's key.
+    private sealed class ScriptedClient(SecureUdpClient secure, uint session) : IDisposable
     {
-        private readonly UdpDatagramSocket _socket = UdpDatagramSocket.Open(null);
-        private readonly SocketAddress _host = new IPEndPoint(IPAddress.Loopback, port).Serialize();
-        private readonly SocketAddress _from = new(AddressFamily.InterNetwork);
         private readonly byte[] _send = new byte[SkeletonLimits.MaxDatagram];
-        private readonly byte[] _receive = new byte[SkeletonLimits.MaxDatagram * 2];
+        private readonly byte[] _receive = new byte[SecureLimits.MaxDatagram];
+
+        public void Connect(TimeSpan timeout) => secure.Connect(timeout);
 
         public void Hello(StreamParameters parameters) =>
-            _socket.Send(_send.AsSpan(0, SkeletonWriter.WriteHello(_send, session, parameters)), _host);
+            secure.Send(_send.AsSpan(0, SkeletonWriter.WriteHello(_send, session, parameters)));
 
         // Receives until a datagram of this session and type arrives and returns its end reason (End only).
         public EndReason Await(MessageType type, TimeSpan timeout)
@@ -122,7 +133,7 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
                 TimeSpan left = timeout - watch.Elapsed;
                 Assert.True(left > TimeSpan.Zero, $"no {type} of session {session:x8} within {timeout}");
                 if (
-                    _socket.TryReceive(_receive, _from, left, out int length)
+                    secure.TryReceive(_receive, left, out int length)
                     && SkeletonParser.Parse(_receive.AsSpan(0, length), out SkeletonMessage message) == Rejection.None
                     && message.Session == session
                     && message.Type == type
@@ -133,6 +144,6 @@ public sealed partial class AgentProcessTests(SimulationBuild build)
             }
         }
 
-        public void Dispose() => _socket.Dispose();
+        public void Dispose() => secure.Dispose();
     }
 }

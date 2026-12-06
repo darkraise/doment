@@ -135,6 +135,13 @@ public sealed class PairedListFileTests : IDisposable
         Assert.False(string.IsNullOrEmpty(result.Detail));
         AssertEntries([first], list.Entries);
         Assert.False(File.Exists(path + ".tmp"));
+
+        // A directory does not read as an empty list, from which a removal would write nothing and succeed.
+        KeyStoreResult removed = list.Remove(first.Id);
+
+        Assert.Equal(KeyStoreStatus.Failed, removed.Status);
+        Assert.Equal(path, removed.Path);
+        AssertEntries([first], list.Entries);
     }
 
     [Fact]

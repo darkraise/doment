@@ -42,7 +42,7 @@ internal sealed class HostSession : IDisposable
         IMediaLink link,
         IDatagramSocket socket,
         IMonotonicClock clock,
-        HostConnection? connection
+        HostConnection connection
     )
     {
         Id = id;
@@ -59,7 +59,7 @@ internal sealed class HostSession : IDisposable
 
     public uint Id { get; }
 
-    public HostConnection? Connection { get; }
+    public HostConnection Connection { get; }
 
     public SocketAddress Peer { get; }
 
@@ -90,7 +90,7 @@ internal sealed class HostSession : IDisposable
         IMediaLink link,
         IDatagramSocket socket,
         IMonotonicClock clock,
-        HostConnection? connection
+        HostConnection connection
     )
     {
         var session = new HostSession(id, peer, parameters, link, socket, clock, connection);
@@ -152,14 +152,7 @@ internal sealed class HostSession : IDisposable
                 (uint)_link.EncodeFailures,
                 EndReason.Stopped
             );
-            if (Connection is { } connection)
-            {
-                connection.Send(buffer[..n]);
-            }
-            else
-            {
-                _socket.Send(buffer[..n], Peer);
-            }
+            Connection.Send(buffer[..n]);
         }
 
         ReportWorker(log);
@@ -198,7 +191,7 @@ internal sealed class HostSession : IDisposable
     {
         try
         {
-            using RecordSealer? sealer = Connection?.SendDirection.NewSealer();
+            using RecordSealer sealer = Connection.SendDirection.NewSealer();
             Stream(sealer);
         }
 #pragma warning disable CA1031 // Handed to the receive thread, which closes the session and rethrows it from Run.
@@ -209,7 +202,7 @@ internal sealed class HostSession : IDisposable
         }
     }
 
-    private void Stream(RecordSealer? sealer)
+    private void Stream(RecordSealer sealer)
     {
         CancellationToken stop = _senderStop.Token;
         int sent = 0;
@@ -293,15 +286,9 @@ internal sealed class HostSession : IDisposable
         }
     }
 
-    private void Transmit(RecordSealer? sealer, int length)
+    private void Transmit(RecordSealer sealer, int length)
     {
-        if (sealer is null)
-        {
-            _socket.Send(_senderBuffer.AsSpan(0, length), Peer);
-            return;
-        }
-
-        int sealedLength = sealer.Seal(Connection!.Id, _senderBuffer.AsSpan(0, length), _sealedBuffer);
+        int sealedLength = sealer.Seal(Connection.Id, _senderBuffer.AsSpan(0, length), _sealedBuffer);
         _socket.Send(_sealedBuffer.AsSpan(0, sealedLength), Peer);
     }
 }

@@ -47,7 +47,7 @@ public sealed class PairedState : IDisposable
     }
 
     // Regular files only: the lock files are recreated on use and control.sock belongs to a running agent.
-    private static void Copy(string from, string to)
+    internal static void Copy(string from, string to)
     {
         Directory.CreateDirectory(to, Mode0700);
         foreach (string file in Directory.EnumerateFiles(from))

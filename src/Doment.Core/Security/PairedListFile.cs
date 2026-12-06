@@ -181,6 +181,12 @@ public sealed class PairedListFile : IPairedDeviceStore
     private static KeyStoreResult Load(string path, out PairedEntry[] loaded)
     {
         loaded = [];
+        // File.Exists is false for a directory, which would read as an empty list and let a revoke report success.
+        if (Directory.Exists(path))
+        {
+            return new(KeyStoreStatus.Failed, path, "the path is a directory");
+        }
+
         if (!File.Exists(path))
         {
             return new(KeyStoreStatus.Ok, null, null);

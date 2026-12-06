@@ -52,8 +52,7 @@ internal static class ListenCommand
                 return 1;
             }
 
-            // Sessions stay in the clear, as before the handshake, until connect pins the host's key.
-            var security = new HostSecurity(state.Key, name, state.Devices) { ClearSessions = true };
+            var security = new HostSecurity(state.Key, name, state.Devices);
             TimeSpan encode = TimeSpan.FromMilliseconds(encodeMs);
             var endpoint = new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr, security);
             string controlPath = state.ControlSocketPath;

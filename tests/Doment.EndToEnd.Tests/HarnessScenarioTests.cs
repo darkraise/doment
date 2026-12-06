@@ -15,13 +15,7 @@ public sealed class HarnessScenarioTests(SimulationBuild build)
     public void Attribution()
     {
         JsonObject delayed = S.Profile(delayMs: 10);
-        string[] client =
-        [
-            "sh",
-            "-c",
-            "i=0; until grep -q '^listening ' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; "
-                + "sleep 0.05; done; exec doment connect 10.0.0.1:9300 --frames 600 --fps 60 --decode-ms 2 --report report.json",
-        ];
+        string[] client = PairedNodes.Client("10.0.0.1", "--frames 600 --fps 60 --decode-ms 2 --report report.json");
         JsonObject scenario = S.Scenario(
             [S.Net("lan", "10.0.0.0/24")],
             [
@@ -29,7 +23,7 @@ public sealed class HarnessScenarioTests(SimulationBuild build)
                     "agent",
                     "lan",
                     "10.0.0.1",
-                    ["doment-agent", "listen", "--port", "9300", "--encode-ms", "4"],
+                    PairedNodes.Agent("--encode-ms", "4"),
                     up: delayed,
                     down: delayed.DeepClone().AsObject()
                 ),

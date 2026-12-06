@@ -17,7 +17,4 @@ public sealed class HostSecurity(
     public IPairedDeviceStore Devices { get; } = devices ?? throw new ArgumentNullException(nameof(devices));
 
     public Func<DeviceId, Channel, bool> Capabilities { get; } = capabilities ?? PolicyDecisionPoint.AllChannels;
-
-    // Sessions run in wire format 0 in the clear, with no handshake, as before sealed connections existed.
-    public bool ClearSessions { get; init; }
 }

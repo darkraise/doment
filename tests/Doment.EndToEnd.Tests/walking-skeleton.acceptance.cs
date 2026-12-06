@@ -2,10 +2,12 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Doment.Bench.Tests;
+using Doment.Protocol.Secure;
 
 namespace Doment.EndToEnd.Tests;
 
@@ -15,10 +17,26 @@ namespace Doment.EndToEnd.Tests;
 /// see or withhold datagrams.
 /// </summary>
 [Collection(EndToEndGroup.Name)]
-public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
+[UnsupportedOSPlatform("windows")]
+public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedState>, IDisposable
 {
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
-    private static readonly string[] AgentCommand = ["doment-agent", "listen", "--port", "9300"];
+    private static readonly string[] AgentCommand = PairedNodes.Agent();
+
+    private readonly SimulationBuild _build;
+    private readonly string _root = Directory.CreateTempSubdirectory("doment-walking-skeleton-").FullName;
+    private readonly string _agentState;
+    private readonly string _clientState;
+    private readonly string _agentId;
+
+    public WalkingSkeletonAcceptance(SimulationBuild build, PairedState paired)
+    {
+        _build = build;
+        (_agentState, _clientState) = paired.CopyTo(_root);
+        _agentId = StateKey.Display(_agentState);
+    }
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
 
     [GeneratedRegex(@" frames (\d+) ringDrops")]
     private static partial Regex FramesField();
@@ -33,16 +51,11 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
     // Bench scenarios
 
     private static string[] ClientCommand(string agentAddress, int frames) =>
-        [
-            "sh",
-            "-c",
-            "i=0; until grep -q '^listening ' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; "
-                + $"sleep 0.05; done; exec doment connect {agentAddress}:9300 --frames {frames} --report report.json",
-        ];
+        PairedNodes.Client(agentAddress, $"--frames {frames} --report report.json");
 
     private BenchRun RunClean()
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
         JsonObject scenario = S.Scenario(
             [S.Net("lan", "10.0.0.0/24")],
             [
@@ -101,7 +114,10 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
         Assert.True(summary.GetProperty("ended").GetBoolean());
         long complete = summary.GetProperty("complete").GetInt64();
         string[] agent = run.Log("agent").Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        string close = Assert.Single(agent, l => l.Contains(" close ", StringComparison.Ordinal));
+        string close = Assert.Single(
+            agent,
+            l => l.StartsWith("session ", StringComparison.Ordinal) && l.Contains(" close ", StringComparison.Ordinal)
+        );
         Assert.Equal(FramesOf(close), complete);
         Assert.True(complete >= 270, $"complete {complete}");
         foreach (string counter in new[] { "incomplete", "late", "corrupt", "outOfOrder" })
@@ -231,8 +247,11 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
 
     private Agent StartAgent(params string[] extra)
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
-        RunningProcess process = RunningProcess.Start("doment-agent", ["listen", "--port", "0", .. extra]);
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
+        RunningProcess process = RunningProcess.Start(
+            "doment-agent",
+            ["listen", "--port", "0", "--state-dir", _agentState, .. extra]
+        );
         try
         {
             string line = process.WaitForLine(l => l.StartsWith("listening ", StringComparison.Ordinal), Generous);
@@ -247,8 +266,12 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
         }
     }
 
-    private static RunningProcess StartClient(int port, params string[] extra) =>
-        RunningProcess.Start("doment", ["connect", $"127.0.0.1:{port}", .. extra]);
+    // The agent listens on a port of its own, not the address recorded at pairing, so the client names it.
+    private RunningProcess StartClient(int port, params string[] extra) =>
+        RunningProcess.Start(
+            "doment",
+            ["connect", $"127.0.0.1:{port}", .. extra, "--state-dir", _clientState, "--host", _agentId]
+        );
 
     private static JsonElement ClientSummary(RunningProcess client)
     {
@@ -329,8 +352,8 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
             silent.Received,
             d =>
             {
-                Assert.Equal(18, d.Length);
-                Assert.Equal(new byte[] { 0x44, 0x4D, 0x00, 0x01 }, d[..4]);
+                Assert.Equal(SecureLimits.PaddedBytes, d.Length);
+                Assert.Equal(new byte[] { 0x44, 0x4D, 0x01, (byte)SecureType.ClientHello }, d[..4]);
             }
         );
         JsonElement summary = ClientSummary(client);
@@ -377,7 +400,7 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
     [InlineData(":9300")]
     public void a7_a_malformed_address_exits_2(string address)
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
         using RunningProcess client = RunningProcess.Start("doment", ["connect", address, "--frames", "10"]);
 
         Assert.Equal(2, client.WaitForExit(Generous));
@@ -389,9 +412,8 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
     public void a20_a_signal_mid_session_exits_0_within_a_second_with_end_stopped_and_the_client_gets_end_stopped(string signal)
     {
         using Agent agent = StartAgent();
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var target = new IPEndPoint(IPAddress.Loopback, agent.Port);
+        using var client = new SecureUdpClient(_clientState, _agentState, agent.Port);
+        client.Connect(Generous);
         byte[] hello =
         [
             0x44,
@@ -413,30 +435,24 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
             0x00,
             0x40,
         ];
-        socket.SendTo(hello, target);
-        var buffer = new byte[2048];
-        socket.ReceiveTimeout = 10_000;
-        int length = socket.Receive(buffer);
+        client.Send(hello);
+        var buffer = new byte[SecureLimits.MaxDatagram];
+        Assert.True(client.TryReceive(buffer, TimeSpan.FromSeconds(10), out int length), "no Accept");
         Assert.Equal(2, buffer[3]);
         Assert.Equal(18, length);
         int reason = -1;
         var reader = new Thread(() =>
         {
-            var inbox = new byte[2048];
-            try
+            var inbox = new byte[SecureLimits.MaxDatagram];
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed < TimeSpan.FromSeconds(15))
             {
-                while (true)
+                if (client.TryReceive(inbox, TimeSpan.FromMilliseconds(100), out int n) && n == 21 && inbox[3] == 5)
                 {
-                    int n = socket.Receive(inbox);
-                    if (n == 21 && inbox[3] == 5)
-                    {
-                        Volatile.Write(ref reason, inbox[20]);
-                        return;
-                    }
+                    Volatile.Write(ref reason, inbox[20]);
+                    return;
                 }
             }
-            catch (SocketException) { }
-            catch (ObjectDisposedException) { }
         })
         {
             IsBackground = true,
@@ -502,7 +518,7 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
     [InlineData("listen", "--port", "9300", "--bind", "1.2.3")]
     public void a20_listen_with_no_port_or_a_malformed_bind_exits_2(params string[] arguments)
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
         using RunningProcess agent = RunningProcess.Start("doment-agent", arguments);
 
         Assert.Equal(2, agent.WaitForExit(Generous));
@@ -511,7 +527,7 @@ public sealed partial class WalkingSkeletonAcceptance(SimulationBuild build)
     [Fact]
     public void a20_listen_on_a_port_already_bound_exits_1_naming_the_socket_error()
     {
-        Assert.False(string.IsNullOrEmpty(build.Directory));
+        Assert.False(string.IsNullOrEmpty(_build.Directory));
         using var taken = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         taken.Bind(new IPEndPoint(IPAddress.Any, 0));
         int port = ((IPEndPoint)taken.LocalEndPoint!).Port;
