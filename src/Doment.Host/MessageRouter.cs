@@ -45,8 +45,8 @@ public sealed class MessageRouter(PolicyDecisionPoint policy)
         handlers[(byte)type] = handler;
     }
 
-    // A type that is not an entry point, or one with no handler registered, is ignored as Handled
-    // with channel 0: it reaches no handler, so there is nothing to authorise.
+    // A type that is not an entry point is ignored as Handled with channel 0: it reaches no handler, so there is
+    // nothing to authorise. An entry point is authorised whether or not a handler is registered for it.
     public RouteOutcome Route(in SkeletonMessage message, HostConnection connection, out Channel channel)
     {
         ArgumentNullException.ThrowIfNull(connection);

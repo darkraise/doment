@@ -731,8 +731,8 @@ Like the walking skeleton, its commands exist only in simulation builds.
   HKDF-SHA256, AES-256-GCM). The client pins one paired-hosts entry per connection (`--host`, else the entry recorded
   at the destination address) and exits 7 on any other key; the host admits a client through the policy decision
   point's `Control` check, else HandshakeRefused. A pending handshake becomes at most one connection. Limits: 64
-  pending, 4 per source address, 64 new per second, 64 live connections; with 16 or more pending, a ClientHello
-  without a valid token gets an HMAC `Retry` token and no key work.
+  pending, 4 per source address (the address with its port), 64 new per second, 64 live connections; with 16 or
+  more pending, a ClientHello without a valid token gets an HMAC `Retry` token and no key work.
 - **Record layer** (R16, type 23). A sealed datagram is the 16-byte header (connection id, packet number) as
   associated data, then the AES-256-GCM ciphertext of one wire-format-0 datagram or an inner message (`Closed`,
   `Denied`) and its tag: at most 1,232 bytes. Each direction moves to the next epoch secret every 4,194,304 packets;
