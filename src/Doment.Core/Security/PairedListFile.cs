@@ -73,7 +73,23 @@ public sealed class PairedListFile : IPairedDeviceStore
         }
     }
 
-    public KeyStoreResult Put(PairedEntry entry) =>
+    // An entry the next Open would refuse as corrupt is never written: that refusal unpairs every device.
+    public KeyStoreResult Put(PairedEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (
+            !P256.IsIdentityKey(entry.PublicKey)
+            || DeviceId.FromPublicKey(entry.PublicKey) != entry.Id
+            || !DeviceName.IsValid(Encoding.UTF8.GetBytes(entry.Name))
+        )
+        {
+            throw new ArgumentException("the entry's id is not the hash of its key, or its name breaks the rules", nameof(entry));
+        }
+
+        return PutChecked(entry);
+    }
+
+    private KeyStoreResult PutChecked(PairedEntry entry) =>
         Change(current =>
         {
             var next = new List<PairedEntry>(current);

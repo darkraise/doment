@@ -34,6 +34,20 @@ public sealed class PairedListFileTests : IDisposable
     public void Dispose() => Directory.Delete(root, recursive: true);
 
     [Fact]
+    public void PutRefusesAnEntryOpenWouldRefuse()
+    {
+        SkipOnWindows();
+
+        PairedListFile list = OpenOk(AgentList, AgentLock, null);
+        PairedEntry laptop = Entry("laptop", null);
+        PairedEntry phone = Entry("phone", null);
+
+        Assert.Throws<ArgumentException>(() => list.Put(phone with { Id = laptop.Id }));
+        Assert.Throws<ArgumentException>(() => list.Put(laptop with { Name = "bad\u0007" }));
+        Assert.Empty(list.Entries);
+    }
+
+    [Fact]
     public void RoundTrips()
     {
         SkipOnWindows();
