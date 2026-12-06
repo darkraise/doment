@@ -85,10 +85,10 @@ public sealed class SessionPairTests
                 IsType(d, MessageType.Keepalive) && Interlocked.Increment(ref seen) % 2 == 0,
             _ => null,
         };
-        if (drop is not null)
-        {
-            network.Drop(ClientAddress, HostAddress, drop);
-        }
+        // A drop rule reads plaintext, so the client then reaches the host through a relay that opens both directions.
+        var keys = new PairedKeys();
+        using SecureRelay? relay = drop is null ? null : new SecureRelay(network, ClientAddress, HostAddress, keys);
+        relay?.Drop(fromHost: false, drop!);
 
         var parameters = rule switch
         {
@@ -98,21 +98,22 @@ public sealed class SessionPairTests
         };
 
         using var stop = new CancellationTokenSource();
-        var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, ClearHost.Security());
+        var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, keys.HostSecurity());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
-        using IDatagramSocket clientSocket = network.Open(ClientAddress);
+        using IDatagramSocket clientSocket = network.Open(relay is null ? ClientAddress : SecureRelay.ClientAddress);
         var media = new SimulatedMedia(parameters);
         var session = new ClientSession(
             clientSocket,
-            HostAddress,
+            relay is null ? HostAddress : SecureRelay.Address,
             parameters,
             new VerifyingSink(parameters),
             media.Decoder,
             media.Presenter,
             media.Options,
             SystemClock.Instance,
-            TimeSpan.FromSeconds(30)
+            TimeSpan.FromSeconds(30),
+            keys.ClientSecurity()
         );
 
         ClientResult result = session.Run(CancellationToken.None);
@@ -153,7 +154,7 @@ public sealed class SessionPairTests
                 Assert.Equal(0, result.ExitCode);
                 // Under load the simulated capture skips frames and the ring drops some: both are gaps the spec
                 // counts as missing, so only frames that were sent are owed, and every one of them is.
-                string close = Assert.Single(lines, l => l.Contains(" close ", StringComparison.Ordinal));
+                string close = Assert.Single(lines, IsSessionClose);
                 Assert.Equal(FramesSent(close), result.Complete);
                 Assert.True(result.Complete >= parameters.Frames / 2, $"complete {result.Complete}; {close}");
                 // The rule fired: two Hellos dropped, or a later Bye or Keepalive sent after the one dropped.
@@ -163,10 +164,7 @@ public sealed class SessionPairTests
                 );
                 Assert.Equal(0, result.Corrupt);
                 Assert.Equal(0, result.Incomplete);
-                Assert.Single(
-                    lines,
-                    l => l.Contains(" close ", StringComparison.Ordinal) && l.Contains(" end bye ", StringComparison.Ordinal)
-                );
+                Assert.Single(lines, l => IsSessionClose(l) && l.Contains(" end bye ", StringComparison.Ordinal));
                 Assert.DoesNotContain(lines, l => l.Contains("client-lost", StringComparison.Ordinal));
                 break;
         }
@@ -377,6 +375,7 @@ public sealed class SessionPairTests
     {
         var hostSocket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
         var hostAddress = (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(hostSocket.LocalAddress);
+        var keys = new PairedKeys();
         var log = new LockedLog();
         using var stop = new CancellationTokenSource();
         var endpoint = new HostEndpoint(
@@ -392,7 +391,7 @@ public sealed class SessionPairTests
             },
             SystemClock.Instance,
             log,
-            ClearHost.Security()
+            keys.HostSecurity()
         );
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
@@ -409,7 +408,8 @@ public sealed class SessionPairTests
             media.Presenter,
             media.Options,
             SystemClock.Instance,
-            TimeSpan.FromSeconds(30)
+            TimeSpan.FromSeconds(30),
+            keys.ClientSecurity()
         );
         using var interrupt = new CancellationTokenSource();
         ClientResult? result = null;
@@ -470,6 +470,7 @@ public sealed class SessionPairTests
     )
     {
         network ??= new SimulatedDatagramNetwork();
+        var keys = new PairedKeys();
         var log = new LockedLog();
         using var stop = new CancellationTokenSource();
         var endpoint = new HostEndpoint(
@@ -485,7 +486,7 @@ public sealed class SessionPairTests
             },
             SystemClock.Instance,
             log,
-            hostSecurity ?? ClearHost.Security()
+            hostSecurity ?? keys.HostSecurity()
         );
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
@@ -500,7 +501,7 @@ public sealed class SessionPairTests
             media.Options,
             SystemClock.Instance,
             TimeSpan.FromSeconds(30),
-            clientSecurity
+            clientSecurity ?? keys.ClientSecurity()
         );
 
         ClientResult result = session.Run(CancellationToken.None);
@@ -519,6 +520,10 @@ public sealed class SessionPairTests
     private static bool IsType(ReadOnlySpan<byte> datagram, MessageType type) =>
         SkeletonParser.Parse(datagram, out SkeletonMessage message) == Rejection.None && message.Type == type;
 
+    // Connections log close lines too; these tests read the session's.
+    private static bool IsSessionClose(string line) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(" close ", StringComparison.Ordinal);
+
     private static void WaitForLine(LockedLog log, Func<string, bool> match)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -530,12 +535,210 @@ public sealed class SessionPairTests
     }
 }
 
-// Sessions in wire format 0 in the clear, as before sealed connections existed.
-internal static class ClearHost
+// A host key and a client key paired with it, so that a real host and a real client run over a real handshake with
+// simulated keys (spec section 12).
+internal sealed class PairedKeys
 {
-    public static HostSecurity Security()
+    public PairedKeys()
     {
-        new SimulatedKeyStore().Open(out IDeviceKey? key);
-        return new HostSecurity(key!, DeviceName.FromText("host"), new SimulatedPairedDevices()) { ClearSessions = true };
+        new SimulatedKeyStore().Open(out IDeviceKey? host);
+        new SimulatedKeyStore().Open(out IDeviceKey? client);
+        Host = host!;
+        Client = client!;
+    }
+
+    public IDeviceKey Host { get; }
+
+    public IDeviceKey Client { get; }
+
+    public HostSecurity HostSecurity()
+    {
+        var devices = new SimulatedPairedDevices();
+        devices.Put(new PairedEntry(Client.Id, "client", Client.PublicKey.ToArray(), DateTimeOffset.UnixEpoch, null));
+        return new HostSecurity(Host, DeviceName.FromText("host"), devices);
+    }
+
+    public ClientSecurity ClientSecurity() => new(Client, Host.PublicKey);
+}
+
+// Sits between a real client and a real host and ends both handshakes with the test's keys: toward the client it is
+// the host (SecureRawHost with the host's key), toward the host it is the paired client (ClientHandshake and the record layer). It
+// opens what each side seals, gives the plaintext and its ordinal in that direction to the direction's drop rule, as
+// SimulatedDatagramNetwork.Drop did with clear datagrams, and seals what passes for the other side. The client talks to
+// Address from ClientAddress; the relay reaches the host from the address the client would have used, so the host's
+// log names the same peer.
+internal sealed class SecureRelay : IDisposable
+{
+    public static readonly IPEndPoint Address = new(IPAddress.Parse("10.0.0.250"), 7100);
+    public static readonly IPEndPoint ClientAddress = new(IPAddress.Parse("10.0.0.251"), 40100);
+
+    private readonly PairedKeys _keys;
+    private readonly SecureRawHost _towardClient;
+    private readonly IDatagramSocket _hostSide;
+    private readonly SocketAddress _host;
+    private readonly Lock _gate = new();
+    private readonly List<byte[]> _queued = [];
+    private readonly Thread _fromHost;
+    private HostLeg? _connecting;
+    private HostLeg? _towardHost;
+    private DropRule? _clientToHost;
+    private DropRule? _hostToClient;
+    private long _clientOrdinal;
+    private long _hostOrdinal;
+    private volatile bool _disposed;
+
+    public SecureRelay(SimulatedDatagramNetwork network, IPEndPoint hostSide, IPEndPoint host, PairedKeys keys)
+    {
+        _keys = keys;
+        _hostSide = network.Open(hostSide);
+        _host = host.Serialize();
+        _fromHost = new Thread(FromHost) { IsBackground = true };
+        _fromHost.Start();
+        _towardClient = new SecureRawHost(network.Open(Address), ClientAddress.Serialize(), keys.Host) { Serve = FromClient };
+    }
+
+    public void Drop(bool fromHost, DropRule rule)
+    {
+        if (fromHost)
+        {
+            _hostToClient = rule;
+        }
+        else
+        {
+            _clientToHost = rule;
+        }
+    }
+
+    public void Dispose()
+    {
+        _towardClient.Dispose();
+        _disposed = true;
+        _fromHost.Join();
+        _connecting?.Dispose();
+        _towardHost?.Dispose();
+        _hostSide.Dispose();
+    }
+
+    // On the SecureRawHost's receive thread. The first plaintext opens the connection to the host, and waits in the
+    // queue until its HostHello arrives.
+    private void FromClient(ReadOnlySpan<byte> plaintext, long at)
+    {
+        if (_clientToHost?.Invoke(plaintext, _clientOrdinal++) == true)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_towardHost is not null)
+            {
+                Send(_towardHost, plaintext);
+                return;
+            }
+
+            _queued.Add(plaintext.ToArray());
+            if (_connecting is null)
+            {
+                _connecting = new HostLeg(_keys.Client, _keys.Host.PublicKey);
+                var hello = new byte[SecureLimits.MaxDatagram];
+                _hostSide.Send(hello.AsSpan(0, _connecting.ClientHello(hello)), _host);
+            }
+        }
+    }
+
+    private void FromHost()
+    {
+        var buffer = new byte[SecureLimits.MaxDatagram * 2];
+        var plaintext = new byte[SecureLimits.MaxDatagram];
+        var from = new SocketAddress(_host.Family);
+        while (!_disposed)
+        {
+            if (!_hostSide.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int length) || !from.Equals(_host))
+            {
+                continue;
+            }
+
+            byte[] datagram = buffer[..length];
+            if (SecureRawHost.IsType(datagram, SecureType.HostHello))
+            {
+                Connected(datagram);
+                continue;
+            }
+
+            HostLeg? towardHost = Volatile.Read(ref _towardHost);
+            if (towardHost is null || towardHost.Open(datagram, plaintext, out int opened) != OpenStatus.Opened)
+            {
+                continue;
+            }
+
+            if (_hostToClient?.Invoke(plaintext.AsSpan(0, opened), _hostOrdinal++) != true)
+            {
+                _towardClient.Sealed(plaintext.AsSpan(0, opened));
+            }
+        }
+    }
+
+    private void Connected(byte[] hostHello)
+    {
+        lock (_gate)
+        {
+            var finish = new byte[SecureLimits.MaxDatagram];
+            if (_connecting?.Finish(hostHello, finish) is not int length)
+            {
+                return;
+            }
+
+            _hostSide.Send(finish.AsSpan(0, length), _host);
+            Volatile.Write(ref _towardHost, _connecting);
+            _connecting = null;
+            foreach (byte[] queued in _queued)
+            {
+                Send(_towardHost, queued);
+            }
+
+            _queued.Clear();
+        }
+    }
+
+    private void Send(HostLeg leg, ReadOnlySpan<byte> plaintext)
+    {
+        var datagram = new byte[SecureLimits.MaxDatagram];
+        _hostSide.Send(datagram.AsSpan(0, leg.Seal(plaintext, datagram)), _host);
+    }
+
+    // The relay's client side toward the host.
+    private sealed class HostLeg(IDeviceKey key, ReadOnlyMemory<byte> hostKey) : IDisposable
+    {
+        private readonly ClientHandshake _handshake = new(key, hostKey);
+        private SessionKeys? _keys;
+        private RecordSealer? _sealer;
+
+        public int ClientHello(Span<byte> datagram) => _handshake.WriteClientHello(datagram, default);
+
+        // The ClientFinish's length, or null when the HostHello does not open and verify.
+        public int? Finish(ReadOnlySpan<byte> hostHello, Span<byte> finish)
+        {
+            if (_handshake.OnHostHello(hostHello, finish, out int length, out _) != HostHelloResult.Accepted)
+            {
+                return null;
+            }
+
+            _keys = _handshake.Keys;
+            _sealer = _keys.Send.NewSealer();
+            return length;
+        }
+
+        public int Seal(ReadOnlySpan<byte> plaintext, Span<byte> datagram) =>
+            _sealer!.Seal(_keys!.ConnectionId, plaintext, datagram);
+
+        public OpenStatus Open(ReadOnlySpan<byte> datagram, Span<byte> plaintext, out int length) =>
+            _keys!.Receive.Open(datagram, plaintext, out length);
+
+        public void Dispose()
+        {
+            _sealer?.Dispose();
+            _keys?.Dispose();
+            _handshake.Dispose();
+        }
     }
 }

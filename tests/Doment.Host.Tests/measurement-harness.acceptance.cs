@@ -6,6 +6,7 @@ using System.Reflection.PortableExecutable;
 using System.Text;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Skeleton;
@@ -85,17 +86,46 @@ public sealed class MeasurementHarnessAcceptance
         }
     }
 
-    private sealed class Peer(SimulatedDatagramNetwork network, IPEndPoint address) : IDisposable
+    // Writes and reads the plaintext of sealed datagrams over a connection SecureRawClient opens with a paired key.
+    private sealed class Peer(SimulatedDatagramNetwork network, IPEndPoint address, Running host) : IDisposable
     {
         private readonly IDatagramSocket _socket = network.Open(address);
         private readonly SocketAddress _host = HostAddress.Serialize();
         private readonly SocketAddress _from = new(AddressFamily.InterNetwork);
         private readonly byte[] _buffer = new byte[4096];
+        private readonly byte[] _plaintext = new byte[4096];
+        private readonly IDeviceKey _key = host.NextClientKey();
+        private SecureRawClient? _raw;
 
-        public void Send(byte[] datagram) => _socket.Send(datagram, _host);
+        public void Send(byte[] datagram)
+        {
+            if (_raw is null)
+            {
+                _raw = new SecureRawClient(_socket, _host, host.Security.Key.PublicKey, _key, ownsSocket: false);
+                Assert.Equal(HostHelloResult.Accepted, _raw.Connect(Generous));
+            }
 
-        public byte[]? Receive(TimeSpan timeout) =>
-            _socket.TryReceive(_buffer, _from, timeout, out int length) ? _buffer[..length] : null;
+            _raw.Send(datagram);
+        }
+
+        public byte[]? Receive(TimeSpan timeout)
+        {
+            var watch = Stopwatch.StartNew();
+            while (timeout - watch.Elapsed is { Ticks: > 0 } remaining)
+            {
+                if (!_socket.TryReceive(_buffer, _from, remaining, out int length))
+                {
+                    return null;
+                }
+
+                if (_raw?.Open(_buffer.AsSpan(0, length), _plaintext, out int opened) == OpenStatus.Opened)
+                {
+                    return _plaintext[..opened];
+                }
+            }
+
+            return null;
+        }
 
         public byte[] WaitType(byte type, TimeSpan timeout)
         {
@@ -112,13 +142,18 @@ public sealed class MeasurementHarnessAcceptance
             throw new TimeoutException($"no datagram of type {type} within {timeout}");
         }
 
-        public void Dispose() => _socket.Dispose();
+        public void Dispose()
+        {
+            _raw?.Dispose();
+            _socket.Dispose();
+        }
     }
 
     private sealed class Running : IDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread _thread;
+        private int _clients;
 
         public Running(SimulatedDatagramNetwork network, Log log, Func<IMediaLink>? links = null)
         {
@@ -131,10 +166,14 @@ public sealed class MeasurementHarnessAcceptance
                     screen.Clock
                 );
             };
-            var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, ClearHost.Security());
+            var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, Security);
             _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
             _thread.Start();
         }
+
+        public HostSecurity Security { get; } = SecureHost.Security();
+
+        public IDeviceKey NextClientKey() => SecureHost.ClientKey(_clients++);
 
         public void Dispose()
         {
@@ -207,7 +246,7 @@ public sealed class MeasurementHarnessAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new Log();
         using var host = new Running(network, log);
-        using var peer = new Peer(network, PeerAddress);
+        using var peer = new Peer(network, PeerAddress, host);
         const uint session = 0x0A0B0C0D;
         peer.Send(HelloOf(session, 600, 60));
         peer.WaitType(Accept, Generous);
@@ -252,8 +291,8 @@ public sealed class MeasurementHarnessAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new Log();
         using var host = new Running(network, log);
-        using var peer = new Peer(network, PeerAddress);
-        using var stranger = new Peer(network, OtherAddress);
+        using var peer = new Peer(network, PeerAddress, host);
+        using var stranger = new Peer(network, OtherAddress, host);
         const uint session = 0x01020304;
         peer.Send(HelloOf(session, 600, 60));
         peer.WaitType(Accept, Generous);
@@ -278,7 +317,7 @@ public sealed class MeasurementHarnessAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new Log();
         using var host = new Running(network, log);
-        using var peer = new Peer(network, PeerAddress);
+        using var peer = new Peer(network, PeerAddress, host);
         const uint session = 0x7A7B7C7D;
         // 300 frames at 60 per second: the stream outlasts the 3-second client-lost limit.
         peer.Send(HelloOf(session, 300, 60));
@@ -355,7 +394,7 @@ public sealed class MeasurementHarnessAcceptance
             );
         };
         using var host = new Running(network, log, links);
-        using var peer = new Peer(network, PeerAddress);
+        using var peer = new Peer(network, PeerAddress, host);
         const uint session = 0x11112222;
         peer.Send(HelloOf(session, 120, 60));
         peer.WaitType(Accept, Generous);

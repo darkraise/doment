@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Secure;
@@ -206,7 +207,7 @@ public sealed class HostEndpointTests
                 a.WaitFor(r => r.Type == MessageType.Accept, Generous);
                 a.Hello(Long);
                 a.WaitFor(r => r.Type == MessageType.Accept, Generous, nth: 2);
-                Assert.Single(host.Log.Texts(), l => l.Contains(" open ", StringComparison.Ordinal));
+                Assert.Single(host.Log.Texts(), IsSessionOpen);
                 Assert.Equal(1, host.LinksCreated);
                 break;
 
@@ -218,7 +219,7 @@ public sealed class HostEndpointTests
                 b.Hello(Long);
                 Assert.Equal(BusyReason.Busy, b.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 1 peer 10.0.0.3:40000", Generous);
-                Assert.Single(host.Log.Texts(), l => l.Contains(" open ", StringComparison.Ordinal));
+                Assert.Single(host.Log.Texts(), IsSessionOpen);
                 break;
             }
 
@@ -240,7 +241,7 @@ public sealed class HostEndpointTests
                 Assert.Equal(BusyReason.OutOfRange, a.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 2 peer 10.0.0.2:40000", Generous);
                 Assert.Equal(0, host.LinksCreated);
-                Assert.DoesNotContain(host.Log.Texts(), l => l.Contains(" open ", StringComparison.Ordinal));
+                Assert.DoesNotContain(host.Log.Texts(), IsSessionOpen);
                 break;
 
             case HelloRule.UnavailableGetsBusy3:
@@ -304,12 +305,13 @@ public sealed class HostEndpointTests
             case EndingRule.FiveEndsDropped:
             {
                 int dropped = 0;
+                using var a = host.Client(ClientA, 1);
                 host.Network.Drop(
                     HostHarness.HostAddress,
                     ClientA,
-                    (d, _) => IsType(d, MessageType.End) && Interlocked.Increment(ref dropped) <= 5
+                    (d, _) =>
+                        a.TryPeek(d, out MessageType type) && type == MessageType.End && Interlocked.Increment(ref dropped) <= 5
                 );
-                using var a = host.Client(ClientA, 1);
                 a.Hello(Short);
                 Assert.EndsWith("end bye worker done", CloseLine(host).Text, StringComparison.Ordinal);
                 Assert.True(a.Count(MessageType.End) >= 1);
@@ -453,12 +455,10 @@ public sealed class HostEndpointTests
     {
         var fakes = new List<FakeMediaLink>();
         var network = new SimulatedDatagramNetwork();
-        using var host = new HostHarness(
-            Track(fakes, MediaStartStatus.Ok, publish: 30),
-            new FailingSocket(network.Open(HostHarness.HostAddress), failOn, nth),
-            network
-        );
+        var failing = new FailingSocket(network.Open(HostHarness.HostAddress), failOn, nth);
+        using var host = new HostHarness(Track(fakes, MediaStartStatus.Ok, publish: 30), failing, network);
         using var a = host.Client(ClientA, 1, keepalive: true);
+        failing.Classify = a.TryPeek;
         a.Hello(Short);
         if (failOn == MessageType.Accept)
         {
@@ -479,12 +479,10 @@ public sealed class HostEndpointTests
     {
         var network = new SimulatedDatagramNetwork();
         var link = new FakeMediaLink(publish: 30, stopThrows: true);
-        using var host = new HostHarness(
-            () => link,
-            new FailingSocket(network.Open(HostHarness.HostAddress), MessageType.Fragment, 20),
-            network
-        );
+        var failing = new FailingSocket(network.Open(HostHarness.HostAddress), MessageType.Fragment, 20);
+        using var host = new HostHarness(() => link, failing, network);
         using var a = host.Client(ClientA, 1, keepalive: true);
+        failing.Classify = a.TryPeek;
         a.Hello(Short);
 
         Assert.True(host.WaitEnded(Generous), "Run did not return");
@@ -510,7 +508,7 @@ public sealed class HostEndpointTests
         var socket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
         SocketAddress hostAddress = socket.LocalAddress;
         using var host = new HostHarness(HostHarness.Simulated(), socket);
-        using var client = new ScriptedClient(
+        using ScriptedClient client = host.Client(
             UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0)),
             hostAddress,
             7,
@@ -549,8 +547,9 @@ public sealed class HostEndpointTests
         return [.. lines.Skip(lines.IndexOf(line.Text) + 1).TakeWhile(l => l.StartsWith("rejected ", StringComparison.Ordinal))];
     }
 
-    private static bool IsType(ReadOnlySpan<byte> datagram, MessageType type) =>
-        SkeletonParser.Parse(datagram, out SkeletonMessage message) == Rejection.None && message.Type == type;
+    // Connections log open lines too; these suites count sessions.
+    private static bool IsSessionOpen(string line) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(" open ", StringComparison.Ordinal);
 
     private static double Seconds(long from, long to) => (double)(to - from) / Stopwatch.Frequency;
 
@@ -653,6 +652,7 @@ internal sealed class HostHarness : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Thread _thread;
     private int _linksCreated;
+    private int _clients;
     private Exception? _runFailure;
 
     public HostHarness(
@@ -664,6 +664,7 @@ internal sealed class HostHarness : IDisposable
     )
     {
         Network = network ?? new SimulatedDatagramNetwork();
+        Security = security ?? SecureHost.Security();
         Endpoint = new HostEndpoint(
             socket ?? Network.Open(HostAddress),
             () =>
@@ -673,7 +674,7 @@ internal sealed class HostHarness : IDisposable
             },
             clock ?? SystemClock.Instance,
             Log,
-            security ?? ClearHost.Security()
+            Security
         );
         _thread = new Thread(() =>
         {
@@ -696,6 +697,9 @@ internal sealed class HostHarness : IDisposable
 
     public SimulatedDatagramNetwork Network { get; }
 
+    // Clients from Client connect only when this holds their keys, as SecureHost.Security's list does.
+    public HostSecurity Security { get; }
+
     // Taking the failure marks it as expected; Dispose fails the test on any failure left untaken.
     public Exception? TakeRunFailure() => Interlocked.Exchange(ref _runFailure, null);
 
@@ -717,7 +721,28 @@ internal sealed class HostHarness : IDisposable
         };
 
     public ScriptedClient Client(IPEndPoint address, uint session, bool autoBye = true, bool keepalive = false) =>
-        new(Network.Open(address), HostAddress.Serialize(), session, autoBye, keepalive);
+        Client(Network.Open(address), HostAddress.Serialize(), session, autoBye, keepalive);
+
+    public ScriptedClient Client(
+        IDatagramSocket socket,
+        SocketAddress host,
+        uint session,
+        bool autoBye = true,
+        bool keepalive = false
+    )
+    {
+        string peer = SecureHost.PeerText(socket.LocalAddress);
+        return new ScriptedClient(
+            socket,
+            host,
+            session,
+            autoBye,
+            keepalive,
+            Security.Key.PublicKey,
+            SecureHost.ClientKey(_clients++),
+            id => SecureHost.Closed(Log.Texts(), id, peer)
+        );
+    }
 
     public bool WaitEnded(TimeSpan within) => _thread.Join(within);
 
@@ -737,30 +762,54 @@ internal sealed class HostHarness : IDisposable
     }
 }
 
-// A client scripted from SkeletonWriter: records what the host sends, optionally answers each End with a Bye and
-// sends a Keepalive every 500 ms.
+// A client scripted from SkeletonWriter over a real handshake: it connects through SecureRawClient with a paired key
+// on its first send from the test, and again once the host has closed that connection; it seals what it sends, opens
+// what the host sends, records it, optionally answers each End with a Bye and sends a Keepalive every 500 ms.
 internal sealed class ScriptedClient : IDisposable
 {
+    private static readonly TimeSpan HandshakeWithin = TimeSpan.FromSeconds(10);
+
     private readonly IDatagramSocket _socket;
     private readonly SocketAddress _host;
+    private readonly ReadOnlyMemory<byte> _hostKey;
+    private readonly IDeviceKey _key;
+    private readonly Func<uint, bool> _closed;
     private readonly bool _autoBye;
     private readonly bool _keepalive;
     private readonly Lock _gate = new();
+    private readonly Lock _crypto = new();
     private readonly List<Received> _received = [];
     private readonly Dictionary<uint, int> _fragments = [];
     private readonly Dictionary<uint, SortedDictionary<ushort, byte[]>> _payloads = [];
     private readonly Dictionary<uint, ushort> _fragmentCounts = [];
     private readonly List<TimingSeen> _timings = [];
     private readonly List<ReplySeen> _replies = [];
+    private readonly Dictionary<string, byte[]> _peeked = [];
     private readonly Thread _receiver;
+    private SecureRawClient? _raw;
+    private byte[]? _hostHello;
+    private volatile bool _handshaking;
     private volatile bool _disposed;
     private int _maxFragmentLength;
     private long _lastSent;
 
-    public ScriptedClient(IDatagramSocket socket, SocketAddress host, uint session, bool autoBye, bool keepalive)
+    // closed tells, from the host's log, whether the host has closed the connection with this id.
+    public ScriptedClient(
+        IDatagramSocket socket,
+        SocketAddress host,
+        uint session,
+        bool autoBye,
+        bool keepalive,
+        ReadOnlyMemory<byte> hostKey,
+        IDeviceKey key,
+        Func<uint, bool> closed
+    )
     {
         _socket = socket;
         _host = host;
+        _hostKey = hostKey;
+        _key = key;
+        _closed = closed;
         Session = session;
         _autoBye = autoBye;
         _keepalive = keepalive;
@@ -795,10 +844,47 @@ internal sealed class ScriptedClient : IDisposable
         SendRaw(datagram.AsSpan(0, SkeletonWriter.WriteBye(datagram, Session)));
     }
 
-    public void SendRaw(ReadOnlySpan<byte> datagram)
+    // Seals plaintext on this client's connection, connecting first when it has none or the host closed it.
+    public void SendRaw(ReadOnlySpan<byte> plaintext)
     {
-        _socket.Send(datagram, _host);
-        Volatile.Write(ref _lastSent, Stopwatch.GetTimestamp());
+        lock (_crypto)
+        {
+            if (_raw is not null && !_closed(_raw.ConnectionId))
+            {
+                Seal(plaintext);
+                return;
+            }
+        }
+
+        Connect();
+        lock (_crypto)
+        {
+            Seal(plaintext);
+        }
+    }
+
+    // The type of a datagram the host sends to this client, read by opening it under the connection's keys; the
+    // receive thread takes the plaintext from here, since the record layer opens each datagram only once.
+    public bool TryPeek(ReadOnlySpan<byte> datagram, out MessageType type)
+    {
+        type = default;
+        lock (_crypto)
+        {
+            var plaintext = new byte[SkeletonLimits.MaxDatagram];
+            if (_raw is null || _raw.Open(datagram, plaintext, out int length) != OpenStatus.Opened)
+            {
+                return false;
+            }
+
+            _peeked[Convert.ToHexString(datagram)] = plaintext[..length];
+            if (SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
+            {
+                return false;
+            }
+
+            type = message.Type;
+            return true;
+        }
     }
 
     public int Count(MessageType type)
@@ -877,12 +963,72 @@ internal sealed class ScriptedClient : IDisposable
     {
         _disposed = true;
         _receiver.Join();
+        _raw?.Dispose();
         _socket.Dispose();
+    }
+
+    // Runs a handshake on the test's thread; the receive thread hands over the HostHello.
+    private void Connect()
+    {
+        var raw = new SecureRawClient(_socket, _host, _hostKey, _key, ownsSocket: false);
+        Volatile.Write(ref _hostHello, null);
+        _handshaking = true;
+        raw.SendClientHello();
+        var watch = Stopwatch.StartNew();
+        byte[]? hostHello;
+        while ((hostHello = Volatile.Read(ref _hostHello)) is null)
+        {
+            Assert.True(watch.Elapsed < HandshakeWithin, "the host sent no HostHello");
+            Thread.Sleep(1);
+        }
+
+        _handshaking = false;
+        Assert.Equal(HostHelloResult.Accepted, raw.Finish(hostHello));
+        lock (_crypto)
+        {
+            _raw?.Dispose();
+            _raw = raw;
+        }
+    }
+
+    private void Seal(ReadOnlySpan<byte> plaintext)
+    {
+        _raw!.Send(plaintext);
+        Volatile.Write(ref _lastSent, Stopwatch.GetTimestamp());
+    }
+
+    // The receive thread sends only on a connection the test opened, and never connects.
+    private void SendIfConnected(ReadOnlySpan<byte> plaintext)
+    {
+        lock (_crypto)
+        {
+            if (_raw is not null)
+            {
+                Seal(plaintext);
+            }
+        }
+    }
+
+    private bool TryOpen(ReadOnlySpan<byte> datagram, Span<byte> plaintext, out int length)
+    {
+        lock (_crypto)
+        {
+            if (_peeked.Count > 0 && _peeked.Remove(Convert.ToHexString(datagram), out byte[]? peeked))
+            {
+                peeked.CopyTo(plaintext);
+                length = peeked.Length;
+                return true;
+            }
+
+            length = 0;
+            return _raw is not null && _raw.Open(datagram, plaintext, out length) == OpenStatus.Opened;
+        }
     }
 
     private void Receive()
     {
         var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
+        var plaintext = new byte[SkeletonLimits.MaxDatagram * 2];
         var from = new SocketAddress(_host.Family);
         var keepalive = new byte[SkeletonLimits.HeaderBytes];
         long lastKeepalive = Stopwatch.GetTimestamp();
@@ -890,16 +1036,32 @@ internal sealed class ScriptedClient : IDisposable
         {
             if (_keepalive && Stopwatch.GetElapsedTime(lastKeepalive) >= TimeSpan.FromMilliseconds(500))
             {
-                SendRaw(keepalive.AsSpan(0, SkeletonWriter.WriteKeepalive(keepalive, Session)));
+                SendIfConnected(keepalive.AsSpan(0, SkeletonWriter.WriteKeepalive(keepalive, Session)));
                 lastKeepalive = Stopwatch.GetTimestamp();
             }
 
-            if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int length))
+            if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int received))
             {
                 continue;
             }
 
-            if (SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
+            ReadOnlySpan<byte> datagram = buffer.AsSpan(0, received);
+            if (
+                _handshaking
+                && SecureParser.Parse(datagram, out SecureMessage secure) == SecureRejection.None
+                && secure.Type == SecureType.HostHello
+            )
+            {
+                Volatile.Write(ref _hostHello, datagram.ToArray());
+                continue;
+            }
+
+            if (!TryOpen(datagram, plaintext, out int length))
+            {
+                continue;
+            }
+
+            if (SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
             {
                 continue;
             }
@@ -952,18 +1114,75 @@ internal sealed class ScriptedClient : IDisposable
 
             if (message.Type == MessageType.End && _autoBye)
             {
-                Bye();
+                var bye = new byte[SkeletonLimits.MaxDatagram];
+                SendIfConnected(bye.AsSpan(0, SkeletonWriter.WriteBye(bye, Session)));
             }
         }
     }
 }
 
-// Sessions in wire format 0 in the clear, as before sealed connections existed.
-internal static class ClearHost
+// A host with a key and a paired list holding every client key below, so that the M1 suites' scripted clients run
+// over a real handshake with simulated keys (spec section 12).
+internal static class SecureHost
 {
+    private const int ClientKeys = 8;
+
+    private static readonly Lazy<IDeviceKey[]> Keys = new(() =>
+        [
+            .. Enumerable
+                .Range(1, ClientKeys)
+                .Select(seed =>
+                {
+                    new SimulatedKeyStore(seed).Open(out IDeviceKey? key);
+                    return key!;
+                }),
+        ]
+    );
+
+    public static IDeviceKey ClientKey(int index) =>
+        index < ClientKeys ? Keys.Value[index] : throw new InvalidOperationException($"no more than {ClientKeys} clients");
+
     public static HostSecurity Security()
     {
         new SimulatedKeyStore().Open(out IDeviceKey? key);
-        return new HostSecurity(key!, DeviceName.FromText("host"), new SimulatedPairedDevices()) { ClearSessions = true };
+        var devices = new SimulatedPairedDevices();
+        foreach (IDeviceKey client in Keys.Value)
+        {
+            devices.Put(new PairedEntry(client.Id, "client", client.PublicKey.ToArray(), DateTimeOffset.UnixEpoch, null));
+        }
+
+        return new HostSecurity(key!, DeviceName.FromText("host"), devices);
     }
+
+    // True once the log shows the connection closed, or a session of its peer closed after the connection opened: the
+    // host closes a connection with its session, writing the session's line first.
+    public static bool Closed(IReadOnlyList<string> log, uint connectionId, string peer)
+    {
+        string connection = $"connection {connectionId:x8} ";
+        bool opened = false;
+        foreach (string line in log)
+        {
+            if (line.StartsWith(connection + "open ", StringComparison.Ordinal))
+            {
+                opened = true;
+            }
+            else if (
+                opened
+                && (
+                    line.StartsWith(connection + "close ", StringComparison.Ordinal)
+                    || (
+                        line.StartsWith("session ", StringComparison.Ordinal)
+                        && line.Contains($" close peer {peer} ", StringComparison.Ordinal)
+                    )
+                )
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static string PeerText(SocketAddress address) => new IPEndPoint(IPAddress.Any, 0).Create(address).ToString()!;
 }

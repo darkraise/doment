@@ -5,6 +5,8 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using Doment.Core;
+using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Core.Transport;
 using Doment.Simulation;
 using Doment.Worker;
@@ -90,34 +92,60 @@ public sealed class WalkingSkeletonAcceptance
         }
     }
 
+    // Writes and reads the plaintext of sealed datagrams: it connects through SecureRawClient with a paired key on its
+    // first send, and again once the host has closed that connection.
     private sealed class Peer : IDisposable
     {
         private readonly IDatagramSocket _socket;
         private readonly SocketAddress _host = HostAddress.Serialize();
         private readonly SocketAddress _from = new(AddressFamily.InterNetwork);
         private readonly byte[] _buffer = new byte[4096];
+        private readonly byte[] _plaintext = new byte[4096];
+        private readonly Running _running;
+        private readonly IDeviceKey _key;
+        private readonly string _peer;
+        private SecureRawClient? _raw;
 
-        public Peer(SimulatedDatagramNetwork network, IPEndPoint address)
+        public Peer(SimulatedDatagramNetwork network, IPEndPoint address, Running host)
         {
             _socket = network.Open(address);
+            _running = host;
+            _key = host.NextClientKey();
+            _peer = address.ToString();
         }
 
         public long LastSent { get; private set; }
 
         public void Send(byte[] datagram)
         {
-            _socket.Send(datagram, _host);
+            if (_raw is null || SecureHost.Closed(_running.Log.Lines(), _raw.ConnectionId, _peer))
+            {
+                _raw?.Dispose();
+                _raw = new SecureRawClient(_socket, _host, _running.Security.Key.PublicKey, _key, ownsSocket: false);
+                Assert.Equal(HostHelloResult.Accepted, _raw.Connect(Generous));
+            }
+
+            _raw.Send(datagram);
             LastSent = Stopwatch.GetTimestamp();
         }
 
         public (byte[] Datagram, long At)? Receive(TimeSpan timeout)
         {
-            if (!_socket.TryReceive(_buffer, _from, timeout, out int length))
+            var watch = Stopwatch.StartNew();
+            while (timeout - watch.Elapsed is { Ticks: > 0 } remaining)
             {
-                return null;
+                if (!_socket.TryReceive(_buffer, _from, remaining, out int length))
+                {
+                    return null;
+                }
+
+                if (_raw?.Open(_buffer.AsSpan(0, length), _plaintext, out int opened) == OpenStatus.Opened)
+                {
+                    return (_plaintext[..opened], Stopwatch.GetTimestamp());
+                }
             }
 
-            return (_buffer[..length], Stopwatch.GetTimestamp());
+            return null;
         }
 
         public (byte[] Datagram, long At) WaitType(byte type, TimeSpan timeout)
@@ -141,16 +169,22 @@ public sealed class WalkingSkeletonAcceptance
             return received?.Datagram;
         }
 
-        public void Dispose() => _socket.Dispose();
+        public void Dispose()
+        {
+            _raw?.Dispose();
+            _socket.Dispose();
+        }
     }
 
     private sealed class Running : IDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread _thread;
+        private int _clients;
 
         public Running(SimulatedDatagramNetwork network, TimedLog log, ScreenFaults? faults = null)
         {
+            Log = log;
             Func<IMediaLink> links = () =>
             {
                 var screen = new SimulatedScreen(SystemClock.Instance, faults);
@@ -160,10 +194,16 @@ public sealed class WalkingSkeletonAcceptance
                     screen.Clock
                 );
             };
-            var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, ClearHost.Security());
+            var endpoint = new HostEndpoint(network.Open(HostAddress), links, SystemClock.Instance, log, Security);
             _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
             _thread.Start();
         }
+
+        public TimedLog Log { get; }
+
+        public HostSecurity Security { get; } = SecureHost.Security();
+
+        public IDeviceKey NextClientKey() => SecureHost.ClientKey(_clients++);
 
         public void Dispose()
         {
@@ -225,13 +265,23 @@ public sealed class WalkingSkeletonAcceptance
         return d;
     }
 
-    private static bool IsClose(string line) => line.Contains(" close peer ", StringComparison.Ordinal);
+    // Connections log open and close lines too; these tests read the session's.
+    private static bool IsClose(string line) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(" close peer ", StringComparison.Ordinal);
 
-    private static bool IsOpen(string line) => line.Contains(" open peer ", StringComparison.Ordinal);
+    private static bool IsOpen(string line) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(" open peer ", StringComparison.Ordinal);
 
-    private static Peer OpenSession(SimulatedDatagramNetwork network, IPEndPoint address, uint session, uint frames, int fps = 60)
+    private static Peer OpenSession(
+        SimulatedDatagramNetwork network,
+        Running host,
+        IPEndPoint address,
+        uint session,
+        uint frames,
+        int fps = 60
+    )
     {
-        var peer = new Peer(network, address);
+        var peer = new Peer(network, address, host);
         peer.Send(HelloOf(session, frames, fps, 64, 64));
         peer.WaitType(Accept, Generous);
         return peer;
@@ -247,7 +297,7 @@ public sealed class WalkingSkeletonAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new TimedLog();
         using var host = new Running(network, log);
-        using var peer = new Peer(network, PeerAddress);
+        using var peer = new Peer(network, PeerAddress, host);
         byte[] hello = which switch
         {
             "frames 0" => HelloOf(0x11223344, 0, 60, 64, 64),
@@ -292,7 +342,7 @@ public sealed class WalkingSkeletonAcceptance
                 (byte)(session >> 8),
                 (byte)session,
             ],
-            "version" => Header(Keepalive, session, 8, version: 1),
+            "version" => Header(Keepalive, session, 8, version: 2),
             "type" => Header(11, session, 8),
             "length" => Header(Keepalive, session, 9),
             "accept-bounds" => HelloOf(session, 0, 60, 64, 64, type: Accept),
@@ -328,7 +378,7 @@ public sealed class WalkingSkeletonAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new TimedLog();
         using var host = new Running(network, log);
-        using Peer peer = OpenSession(network, PeerAddress, 0x0A0B0C0D, 30);
+        using Peer peer = OpenSession(network, host, PeerAddress, 0x0A0B0C0D, 30);
 
         peer.Send(BadDatagram(identifier, 0x0A0B0C0D));
         peer.WaitType(End, Generous);
@@ -349,7 +399,7 @@ public sealed class WalkingSkeletonAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new TimedLog();
         using var host = new Running(network, log, new ScreenFaults(LoseDeviceOnceAt: 10));
-        using Peer peer = OpenSession(network, PeerAddress, 0x01010101, 30);
+        using Peer peer = OpenSession(network, host, PeerAddress, 0x01010101, 30);
 
         peer.WaitType(End, Generous);
         peer.Send(Header(Bye, 0x01010101, 8));
@@ -392,7 +442,7 @@ public sealed class WalkingSkeletonAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new TimedLog();
         using var host = new Running(network, log);
-        using Peer silent = OpenSession(network, PeerAddress, 0x0000A001, 600);
+        using Peer silent = OpenSession(network, host, PeerAddress, 0x0000A001, 600);
         for (int i = 0; i < 3; i++)
         {
             Thread.Sleep(400);
@@ -406,7 +456,7 @@ public sealed class WalkingSkeletonAcceptance
         Assert.InRange(seconds, 3.0, 4.0);
         Assert.Contains(" end client-lost ", close, StringComparison.Ordinal);
 
-        using Peer fresh = OpenSession(network, OtherPeerAddress, 0x0000B002, 5);
+        using Peer fresh = OpenSession(network, host, OtherPeerAddress, 0x0000B002, 5);
         fresh.WaitType(End, Generous);
         fresh.Send(Header(Bye, 0x0000B002, 8));
         log.WaitFor(l => IsClose(l) && l.Contains("b002", StringComparison.OrdinalIgnoreCase), Generous);
@@ -418,7 +468,7 @@ public sealed class WalkingSkeletonAcceptance
         var network = new SimulatedDatagramNetwork();
         var log = new TimedLog();
         using var host = new Running(network, log);
-        using Peer first = OpenSession(network, PeerAddress, 0x0000C003, 5);
+        using Peer first = OpenSession(network, host, PeerAddress, 0x0000C003, 5);
         first.WaitType(End, Generous);
         first.Send(Header(Bye, 0x0000C003, 8));
         log.WaitFor(IsClose, Generous);
@@ -429,7 +479,7 @@ public sealed class WalkingSkeletonAcceptance
         Assert.Equal(opens, log.Lines().Count(IsOpen));
         Assert.DoesNotContain(log.Lines(), l => l.StartsWith("busy ", StringComparison.Ordinal));
 
-        using Peer second = OpenSession(network, OtherPeerAddress, 0x0000D004, 600);
+        using Peer second = OpenSession(network, host, OtherPeerAddress, 0x0000D004, 600);
         log.WaitFor(l => IsOpen(l) && l.Contains("d004", StringComparison.OrdinalIgnoreCase), Generous);
         int linesBefore = log.Lines().Count;
         first.Send(HelloOf(0x0000C003, 5, 60, 64, 64));

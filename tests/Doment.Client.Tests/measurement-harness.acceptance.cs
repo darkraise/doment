@@ -183,18 +183,13 @@ public sealed class MeasurementHarnessAcceptance
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread? _thread;
+        private SecureRelay? _relay;
 
         public Pair(Func<IMediaLink>? links)
         {
             if (links is not null)
             {
-                var endpoint = new HostEndpoint(
-                    Network.Open(HostAddress),
-                    links,
-                    SystemClock.Instance,
-                    Log,
-                    ClearHost.Security()
-                );
+                var endpoint = new HostEndpoint(Network.Open(HostAddress), links, SystemClock.Instance, Log, Keys.HostSecurity());
                 _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
                 _thread.Start();
             }
@@ -204,25 +199,38 @@ public sealed class MeasurementHarnessAcceptance
 
         public Log Log { get; } = new();
 
+        public PairedKeys Keys { get; } = new();
+
+        // A drop rule that reads plaintext or counts it: the client then reaches the host through a relay that opens
+        // both directions.
+        public void Drop(IPEndPoint from, IPEndPoint to, DropRule rule)
+        {
+            Assert.Equal(from.Equals(HostAddress) ? ClientAddress : HostAddress, to);
+            _relay ??= new SecureRelay(Network, ClientAddress, HostAddress, Keys);
+            _relay.Drop(from.Equals(HostAddress), rule);
+        }
+
         public ClientResult RunClient(StreamParameters parameters, Media media, IFrameSink? sink = null, TimeSpan? timeout = null)
         {
-            using IDatagramSocket socket = Network.Open(ClientAddress);
+            using IDatagramSocket socket = Network.Open(_relay is null ? ClientAddress : SecureRelay.ClientAddress);
             var session = new ClientSession(
                 socket,
-                HostAddress,
+                _relay is null ? HostAddress : SecureRelay.Address,
                 parameters,
                 sink ?? new VerifyingSink(parameters),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
                 SystemClock.Instance,
-                timeout ?? TimeSpan.FromSeconds(60)
+                timeout ?? TimeSpan.FromSeconds(60),
+                Keys.ClientSecurity()
             );
             return session.Run(CancellationToken.None);
         }
 
         public void Dispose()
         {
+            _relay?.Dispose();
             _stop.Cancel();
             if (_thread is not null)
             {
@@ -468,7 +476,7 @@ public sealed class MeasurementHarnessAcceptance
             case 3:
             {
                 using var pair = new Pair(Links());
-                pair.Network.Drop(HostAddress, ClientAddress, (_, ordinal) => ordinal >= 60);
+                pair.Drop(HostAddress, ClientAddress, (_, ordinal) => ordinal >= 60);
                 var media = new Media(parameters);
                 return (pair.RunClient(parameters, media, timeout: TimeSpan.FromSeconds(2)), media);
             }
@@ -556,7 +564,7 @@ public sealed class MeasurementHarnessAcceptance
         var parameters = new StreamParameters(150, 60, 64, 64);
         using var pair = new Pair(Links());
         // Frame 12 loses every fragment but keeps its Timing; frames 20 to 25 lose their Timing; frame 7 fails to decode.
-        pair.Network.Drop(
+        pair.Drop(
             HostAddress,
             ClientAddress,
             (d, _) =>
@@ -1050,7 +1058,13 @@ public sealed class MeasurementHarnessAcceptance
 
         public ScriptedRun(StreamParameters parameters, long probeOffsetNs, bool forge)
         {
-            Host = new ScriptedHost(_network.Open(HostAddress), parameters, probeOffsetNs, forge);
+            var keys = new PairedKeys();
+            Host = new ScriptedHost(
+                new SealedHostSocket(_network.Open(HostAddress), ClientAddress.Serialize(), keys.Host),
+                parameters,
+                probeOffsetNs,
+                forge
+            );
             _clientSocket = _network.Open(ClientAddress);
             var media = new Media(parameters);
             var client = new ClientSession(
@@ -1062,7 +1076,8 @@ public sealed class MeasurementHarnessAcceptance
                 media.Presenter,
                 media.Options,
                 SystemClock.Instance,
-                TimeSpan.FromSeconds(20)
+                TimeSpan.FromSeconds(20),
+                keys.ClientSecurity()
             );
             _thread = new Thread(() => Volatile.Write(ref _result, client.Run(_interrupt.Token))) { IsBackground = true };
             _thread.Start();
@@ -1189,7 +1204,8 @@ public sealed class MeasurementHarnessAcceptance
         var hostAddress = (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(hostSocket.LocalAddress);
         var log = new Log();
         using var stop = new CancellationTokenSource();
-        var endpoint = new HostEndpoint(hostSocket, Links(), SystemClock.Instance, log, ClearHost.Security());
+        var keys = new PairedKeys();
+        var endpoint = new HostEndpoint(hostSocket, Links(), SystemClock.Instance, log, keys.HostSecurity());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
         var parameters = new StreamParameters(1500, 120, 64, 64);
@@ -1204,7 +1220,8 @@ public sealed class MeasurementHarnessAcceptance
             media.Presenter,
             media.Options,
             SystemClock.Instance,
-            TimeSpan.FromSeconds(60)
+            TimeSpan.FromSeconds(60),
+            keys.ClientSecurity()
         );
 
         ClientResult result = session.Run(CancellationToken.None);

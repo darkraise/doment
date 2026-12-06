@@ -346,39 +346,6 @@ public sealed class HostPairingTests
     }
 
     [Fact]
-    public void PairsUnderClearSessions()
-    {
-        var network = new SimulatedDatagramNetwork();
-        using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
-        var devices = new SimulatedPairedDevices();
-        var observer = new RecordingObserver();
-        using var client = new PairingRawClient(network.Open(ClientA), HostAddress);
-        using var host = new HostHarness(
-            HostHarness.Simulated(),
-            network: network,
-            security: new HostSecurity(hostKey, DeviceName.FromText("host"), devices) { ClearSessions = true }
-        );
-
-        client.SendHello();
-        Assert.Equal(1, client.ExpectRefused());
-
-        host.Endpoint.Requests.OpenPairing(Window, observer);
-        observer.Wait<WaitingSeen>(Generous);
-        using var paired = new PairingRawClient(network.Open(ClientB), HostAddress);
-        paired.ToCode();
-        observer.Wait<RequestSeen>(Generous);
-        host.Endpoint.Requests.AnswerPairing(observer, accept: true);
-        paired.Confirm();
-        Assert.Equal(PairStep.Done, paired.Initiator.OnDone(paired.Expect(SecureType.PairDone), out _));
-        Assert.Equal(PairingOutcome.Paired, observer.Wait<ResultSeen>(Generous).Outcome);
-        Assert.Equal(paired.Key.Id, Assert.Single(devices.Entries).Id);
-
-        using ScriptedClient clear = host.Client(ClientC, 0x0a0b0c0d);
-        clear.Hello(new StreamParameters(30, 60, 64, 64));
-        clear.WaitFor(r => r.Type == MessageType.Accept, Generous);
-    }
-
-    [Fact]
     public void CallbackFailuresKeepTheEndpoint()
     {
         var network = new SimulatedDatagramNetwork();

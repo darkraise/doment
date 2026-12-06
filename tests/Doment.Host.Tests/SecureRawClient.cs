@@ -16,13 +16,22 @@ internal sealed class SecureRawClient : IDisposable
     private readonly SocketAddress _host;
     private readonly SocketAddress _from;
     private readonly ClientHandshake _handshake;
+    private readonly bool _ownsSocket;
     private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram * 2];
     private SessionKeys? _keys;
     private RecordSealer? _sealer;
 
-    public SecureRawClient(IDatagramSocket socket, SocketAddress host, ReadOnlyMemory<byte> hostKey, IDeviceKey? key = null)
+    // With ownsSocket false, Dispose leaves the socket open, so that a new connection can follow on the same address.
+    public SecureRawClient(
+        IDatagramSocket socket,
+        SocketAddress host,
+        ReadOnlyMemory<byte> hostKey,
+        IDeviceKey? key = null,
+        bool ownsSocket = true
+    )
     {
         _socket = socket;
+        _ownsSocket = ownsSocket;
         _host = host;
         _from = new SocketAddress(socket.LocalAddress.Family);
         if (key is null)
@@ -77,6 +86,26 @@ internal sealed class SecureRawClient : IDisposable
         return Finish(hostHello!);
     }
 
+    // As Handshake, but skips datagrams left over from an earlier connection on the same socket until a HostHello.
+    public HostHelloResult Connect(TimeSpan timeout)
+    {
+        SendClientHello();
+        var watch = Stopwatch.StartNew();
+        while (TryReceiveRaw(timeout - watch.Elapsed, out byte[]? datagram))
+        {
+            if (
+                SecureParser.Parse(datagram, out SecureMessage message) == SecureRejection.None
+                && message.Type == SecureType.HostHello
+            )
+            {
+                HostHello = datagram;
+                return Finish(datagram!);
+            }
+        }
+
+        return HostHelloResult.NotOpened;
+    }
+
     public HostHelloResult Finish(byte[] hostHello)
     {
         var finish = new byte[SecureLimits.MaxDatagram];
@@ -102,6 +131,17 @@ internal sealed class SecureRawClient : IDisposable
     }
 
     public void Send(ReadOnlySpan<byte> plaintext) => SendRaw(Seal(plaintext));
+
+    public OpenStatus Open(ReadOnlySpan<byte> datagram, Span<byte> plaintext, out int length)
+    {
+        if (_keys is null)
+        {
+            length = 0;
+            return OpenStatus.Failed;
+        }
+
+        return _keys.Receive.Open(datagram, plaintext, out length);
+    }
 
     public void SendRaw(ReadOnlySpan<byte> datagram)
     {
@@ -147,6 +187,9 @@ internal sealed class SecureRawClient : IDisposable
         _sealer?.Dispose();
         _keys?.Dispose();
         _handshake.Dispose();
-        _socket.Dispose();
+        if (_ownsSocket)
+        {
+            _socket.Dispose();
+        }
     }
 }

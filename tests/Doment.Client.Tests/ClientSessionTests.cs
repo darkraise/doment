@@ -567,7 +567,9 @@ internal sealed class ScriptedPair : IDisposable
     public ScriptedPair(StreamParameters parameters, TimeSpan? timeout = null, SimulatedMedia? media = null)
     {
         media ??= new SimulatedMedia(parameters);
-        Host = new ScriptedHost(_network.Open(HostAddress), ClientAddress);
+        new SimulatedKeyStore().Open(out IDeviceKey? hostKey);
+        new SimulatedKeyStore().Open(out IDeviceKey? clientKey);
+        Host = new ScriptedHost(_network.Open(HostAddress), ClientAddress, hostKey!);
         Rogue = _network.Open(RogueEndpoint);
         _clientSocket = _network.Open(ClientEndpoint);
         Session = new ClientSession(
@@ -579,7 +581,8 @@ internal sealed class ScriptedPair : IDisposable
             media.Presenter,
             media.Options,
             SystemClock.Instance,
-            timeout ?? TimeSpan.FromSeconds(30)
+            timeout ?? TimeSpan.FromSeconds(30),
+            new ClientSecurity(clientKey!, hostKey!.PublicKey)
         );
         _thread = new Thread(() => Volatile.Write(ref _result, Session.Run(_interrupt.Token))) { IsBackground = true };
         _thread.Start();
@@ -614,35 +617,31 @@ internal sealed class ScriptedPair : IDisposable
     }
 }
 
+// A host scripted from SkeletonWriter over a real handshake: SecureRawHost answers the client's handshake with the
+// host's key and opens what the client seals; this seals what it sends and records the plaintext it receives.
 internal sealed class ScriptedHost : IDisposable
 {
-    private readonly IDatagramSocket _socket;
-    private readonly SocketAddress _client;
+    private readonly SecureRawHost _raw;
     private readonly Lock _gate = new();
     private readonly List<Received> _received = [];
-    private readonly Thread _receiver;
     private const long Silent = long.MinValue;
 
     private readonly byte[] _buffer = new byte[SkeletonLimits.MaxDatagram];
     private readonly byte[] _replyBuffer = new byte[SkeletonLimits.MaxDatagram];
-    private volatile bool _disposed;
     private long _probeOffsetNs = Silent;
-    private int _datagrams;
 
-    public ScriptedHost(IDatagramSocket socket, SocketAddress client)
+    public ScriptedHost(IDatagramSocket socket, SocketAddress client, IDeviceKey key)
     {
-        _socket = socket;
-        _client = client;
-        _receiver = new Thread(Receive) { IsBackground = true };
-        _receiver.Start();
+        _raw = new SecureRawHost(socket, client, key) { Serve = Handle };
     }
 
     // Every datagram that reached the socket, parsed or not.
-    public int Datagrams => Volatile.Read(ref _datagrams);
+    public int Datagrams => _raw.Received().Count;
 
     public static double Seconds(long from, long to) => (double)(to - from) / Stopwatch.Frequency;
 
-    public void Raw(ReadOnlySpan<byte> datagram) => _socket.Send(datagram, _client);
+    // Seals plaintext on the connection the client opened.
+    public void Raw(ReadOnlySpan<byte> plaintext) => _raw.Sealed(plaintext);
 
     public void Accept(uint id, StreamParameters parameters) =>
         Raw(_buffer.AsSpan(0, SkeletonWriter.WriteAccept(_buffer, id, parameters)));
@@ -723,44 +722,31 @@ internal sealed class ScriptedHost : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        _disposed = true;
-        _receiver.Join();
-        _socket.Dispose();
-    }
+    public void Dispose() => _raw.Dispose();
 
-    private void Receive()
+    private void Handle(ReadOnlySpan<byte> plaintext, long at)
     {
-        var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
-        var from = new SocketAddress(_client.Family);
-        while (!_disposed)
+        if (SkeletonParser.Parse(plaintext, out SkeletonMessage message) != Rejection.None)
         {
-            if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int length))
-            {
-                continue;
-            }
+            return;
+        }
 
-            long at = Stopwatch.GetTimestamp();
-            Interlocked.Increment(ref _datagrams);
-            if (SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
-            {
-                continue;
-            }
+        // Answered before it is recorded, so a test that saw the Probe knows its reply is already sent.
+        long offset = Volatile.Read(ref _probeOffsetNs);
+        if (message.Type == MessageType.Probe && offset != Silent)
+        {
+            ulong t = message.T1 + (ulong)offset;
+            Raw(
+                _replyBuffer.AsSpan(
+                    0,
+                    SkeletonWriter.WriteProbeReply(_replyBuffer, message.Session, message.ProbeSequence, message.T1, t, t)
+                )
+            );
+        }
 
-            // Answered before it is recorded, so a test that saw the Probe knows its reply is already sent.
-            long offset = Volatile.Read(ref _probeOffsetNs);
-            if (message.Type == MessageType.Probe && offset != Silent)
-            {
-                ulong t = message.T1 + (ulong)offset;
-                int n = SkeletonWriter.WriteProbeReply(_replyBuffer, message.Session, message.ProbeSequence, message.T1, t, t);
-                _socket.Send(_replyBuffer.AsSpan(0, n), _client);
-            }
-
-            lock (_gate)
-            {
-                _received.Add(new Received(message.Type, message.Session, at, message.ProbeSequence, message.T1));
-            }
+        lock (_gate)
+        {
+            _received.Add(new Received(message.Type, message.Session, at, message.ProbeSequence, message.T1));
         }
     }
 }

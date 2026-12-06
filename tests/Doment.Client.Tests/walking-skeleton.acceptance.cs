@@ -95,7 +95,9 @@ public sealed class WalkingSkeletonAcceptance
         }
     }
 
-    private static bool IsClose(string line) => line.Contains(" close peer ", StringComparison.Ordinal);
+    // Connections log close lines too; these tests read the session's.
+    private static bool IsClose(string line) =>
+        line.StartsWith("session ", StringComparison.Ordinal) && line.Contains(" close peer ", StringComparison.Ordinal);
 
     private static Func<IMediaLink> SimulatedLinks(ScreenFaults? faults = null) =>
         () =>
@@ -112,10 +114,11 @@ public sealed class WalkingSkeletonAcceptance
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread _thread;
+        private SecureRelay? _relay;
 
         public Pair(Func<IMediaLink> links)
         {
-            var endpoint = new HostEndpoint(Network.Open(HostAddress), links, SystemClock.Instance, Log, ClearHost.Security());
+            var endpoint = new HostEndpoint(Network.Open(HostAddress), links, SystemClock.Instance, Log, Keys.HostSecurity());
             _thread = new Thread(() => endpoint.Run(_stop.Token)) { IsBackground = true };
             _thread.Start();
         }
@@ -124,26 +127,38 @@ public sealed class WalkingSkeletonAcceptance
 
         public TimedLog Log { get; } = new();
 
+        public PairedKeys Keys { get; } = new();
+
+        // A drop rule reads plaintext, so the client then reaches the host through a relay that opens both directions.
+        public void Drop(IPEndPoint from, IPEndPoint to, DropRule rule)
+        {
+            Assert.Equal(from.Equals(HostAddress) ? ClientAddress : HostAddress, to);
+            _relay ??= new SecureRelay(Network, ClientAddress, HostAddress, Keys);
+            _relay.Drop(from.Equals(HostAddress), rule);
+        }
+
         public ClientResult RunClient(StreamParameters parameters, IFrameSink? sink = null, TimeSpan? timeout = null)
         {
-            using IDatagramSocket socket = Network.Open(ClientAddress);
+            using IDatagramSocket socket = Network.Open(_relay is null ? ClientAddress : SecureRelay.ClientAddress);
             var media = new SimulatedMedia(parameters);
             var session = new ClientSession(
                 socket,
-                HostAddress,
+                _relay is null ? HostAddress : SecureRelay.Address,
                 parameters,
                 sink ?? new VerifyingSink(parameters),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
                 SystemClock.Instance,
-                timeout ?? TimeSpan.FromSeconds(60)
+                timeout ?? TimeSpan.FromSeconds(60),
+                Keys.ClientSecurity()
             );
             return session.Run(CancellationToken.None);
         }
 
         public void Dispose()
         {
+            _relay?.Dispose();
             _stop.Cancel();
             Assert.True(_thread.Join(TimeSpan.FromSeconds(10)), "the host did not return after its stop token was cancelled");
             _stop.Dispose();
@@ -160,7 +175,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int hellos = 0;
-        pair.Network.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Hello && Interlocked.Increment(ref hellos) <= 2);
+        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Hello && Interlocked.Increment(ref hellos) <= 2);
         var parameters = new StreamParameters(30, 60, 64, 64);
 
         ClientResult result = pair.RunClient(parameters);
@@ -178,7 +193,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int ends = 0;
-        pair.Network.Drop(HostAddress, ClientAddress, (d, _) => TypeOf(d) == End && Interlocked.Increment(ref ends) <= 5);
+        pair.Drop(HostAddress, ClientAddress, (d, _) => TypeOf(d) == End && Interlocked.Increment(ref ends) <= 5);
 
         ClientResult result = pair.RunClient(new StreamParameters(30, 60, 64, 64));
 
@@ -194,7 +209,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int byes = 0;
-        pair.Network.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Bye && Interlocked.Increment(ref byes) == 1);
+        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Bye && Interlocked.Increment(ref byes) == 1);
 
         ClientResult result = pair.RunClient(new StreamParameters(30, 60, 64, 64));
 
@@ -210,11 +225,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int keepalives = 0;
-        pair.Network.Drop(
-            ClientAddress,
-            HostAddress,
-            (d, _) => TypeOf(d) == Keepalive && Interlocked.Increment(ref keepalives) % 2 == 0
-        );
+        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Keepalive && Interlocked.Increment(ref keepalives) % 2 == 0);
 
         ClientResult result = pair.RunClient(new StreamParameters(300, 60, 64, 64));
 
@@ -230,7 +241,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         long firstEnd = 0;
-        pair.Network.Drop(
+        pair.Drop(
             HostAddress,
             ClientAddress,
             (d, _) =>
@@ -243,7 +254,7 @@ public sealed class WalkingSkeletonAcceptance
                 return false;
             }
         );
-        pair.Network.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Bye);
+        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Bye);
 
         ClientResult result = pair.RunClient(new StreamParameters(10, 60, 64, 64));
 
@@ -344,7 +355,7 @@ public sealed class WalkingSkeletonAcceptance
         {
             "short" => [0x44, 0x4D, 0, Fragment, 0, 0, 0],
             "magic" => [0x44, 0x4E, 0, End, (byte)(session >> 24), (byte)(session >> 16), (byte)(session >> 8), (byte)session],
-            "version" => Header(End, session, 17, version: 1),
+            "version" => Header(End, session, 17, version: 2),
             "type" => Header(11, session, 8),
             "length" => Header(End, session, 18),
             "accept-bounds" => ControlOf(Accept, session, 0, 60, 64, 64),
@@ -364,10 +375,11 @@ public sealed class WalkingSkeletonAcceptance
     public void a8_a_client_fed_one_rejected_datagram_mid_session_counts_it_and_ends_normally(string identifier)
     {
         var network = new SimulatedDatagramNetwork();
-        using IDatagramSocket host = network.Open(HostAddress);
+        var keys = new PairedKeys();
+        using var host = new SealedHostSocket(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
         var parameters = new StreamParameters(3, 60, 64, 64);
         ClientResult? result = null;
-        var client = new Thread(() => result = new ClientRunner(network).Run(parameters)) { IsBackground = true };
+        var client = new Thread(() => result = new ClientRunner(network, keys).Run(parameters)) { IsBackground = true };
         client.Start();
 
         var buffer = new byte[2048];
@@ -413,7 +425,7 @@ public sealed class WalkingSkeletonAcceptance
         Assert.Equal(1, json.RootElement.GetProperty("rejected").GetProperty(identifier).GetInt64());
     }
 
-    private sealed class ClientRunner(SimulatedDatagramNetwork network)
+    private sealed class ClientRunner(SimulatedDatagramNetwork network, PairedKeys keys)
     {
         public ClientResult Run(StreamParameters parameters)
         {
@@ -428,7 +440,8 @@ public sealed class WalkingSkeletonAcceptance
                 media.Presenter,
                 media.Options,
                 SystemClock.Instance,
-                TimeSpan.FromSeconds(60)
+                TimeSpan.FromSeconds(60),
+                keys.ClientSecurity()
             ).Run(CancellationToken.None);
         }
     }
@@ -440,13 +453,14 @@ public sealed class WalkingSkeletonAcceptance
     public void a11_when_the_host_stops_sending_mid_stream_the_client_sends_a_bye_and_exits_3_3_to_4_seconds_later()
     {
         var network = new SimulatedDatagramNetwork();
-        using IDatagramSocket host = network.Open(HostAddress);
+        var keys = new PairedKeys();
+        using var host = new SealedHostSocket(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
         var parameters = new StreamParameters(600, 60, 64, 64);
         ClientResult? result = null;
         long returnedAt = 0;
         var client = new Thread(() =>
         {
-            result = new ClientRunner(network).Run(parameters);
+            result = new ClientRunner(network, keys).Run(parameters);
             returnedAt = Stopwatch.GetTimestamp();
         })
         {
@@ -502,7 +516,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int byes = 0;
-        pair.Network.Drop(
+        pair.Drop(
             ClientAddress,
             HostAddress,
             (d, _) =>
@@ -617,8 +631,9 @@ public sealed class WalkingSkeletonAcceptance
         UdpDatagramSocket hostSocket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
         var hostAddress = (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(hostSocket.LocalAddress);
         var log = new TimedLog();
+        var keys = new PairedKeys();
         using var stop = new CancellationTokenSource();
-        var endpoint = new HostEndpoint(hostSocket, SimulatedLinks(), SystemClock.Instance, log, ClearHost.Security());
+        var endpoint = new HostEndpoint(hostSocket, SimulatedLinks(), SystemClock.Instance, log, keys.HostSecurity());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
         var parameters = new StreamParameters(SteadyWindowFrameBudget, 120, 64, 64);
@@ -633,7 +648,8 @@ public sealed class WalkingSkeletonAcceptance
             media.Presenter,
             media.Options,
             SystemClock.Instance,
-            TimeSpan.FromSeconds(60)
+            TimeSpan.FromSeconds(60),
+            keys.ClientSecurity()
         );
 
         using var windowsClosed = new CancellationTokenSource();
@@ -793,10 +809,11 @@ public sealed class WalkingSkeletonAcceptance
     public void a24_a_stall_exits_3_and_prints_the_summary()
     {
         var network = new SimulatedDatagramNetwork();
-        using IDatagramSocket host = network.Open(HostAddress);
+        var keys = new PairedKeys();
+        using var host = new SealedHostSocket(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
         var parameters = new StreamParameters(10, 60, 64, 64);
         ClientResult? result = null;
-        var client = new Thread(() => result = new ClientRunner(network).Run(parameters)) { IsBackground = true };
+        var client = new Thread(() => result = new ClientRunner(network, keys).Run(parameters)) { IsBackground = true };
         client.Start();
         var buffer = new byte[2048];
         var from = new SocketAddress(AddressFamily.InterNetwork);
@@ -815,10 +832,11 @@ public sealed class WalkingSkeletonAcceptance
     public void a24_no_answer_exits_4_with_accepted_false_and_prints_the_summary()
     {
         var network = new SimulatedDatagramNetwork();
+        var keys = new PairedKeys();
         using IDatagramSocket host = network.Open(HostAddress);
         var parameters = new StreamParameters(10, 60, 64, 64);
 
-        ClientResult result = new ClientRunner(network).Run(parameters);
+        ClientResult result = new ClientRunner(network, keys).Run(parameters);
 
         Assert.Equal(4, result.ExitCode);
         Assert.False(result.Accepted);
@@ -945,7 +963,10 @@ public sealed class WalkingSkeletonAcceptance
         Assert.False(result.Ended);
         Assert.Equal((BusyReason)expectedReason, result.Busy);
         pair.Log.WaitFor(l => l.StartsWith($"busy {busy} peer 10.0.0.2:40001", StringComparison.Ordinal), Generous);
-        Assert.DoesNotContain(pair.Log.Lines(), l => l.Contains(" open peer ", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            pair.Log.Lines(),
+            l => l.StartsWith("session ", StringComparison.Ordinal) && l.Contains(" open peer ", StringComparison.Ordinal)
+        );
     }
 
     [Theory]
@@ -967,7 +988,7 @@ public sealed class WalkingSkeletonAcceptance
         long acceptAt = 0;
         long endAt = 0;
         int endReasonByte = -1;
-        pair.Network.Drop(
+        pair.Drop(
             HostAddress,
             ClientAddress,
             (d, _) =>

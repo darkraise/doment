@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using Doment.Core;
@@ -10,6 +11,9 @@ using Doment.Simulation;
 
 namespace Doment.Client.Tests;
 
+// Receives the plaintext of one sealed datagram from the client and the Stopwatch timestamp it arrived at.
+internal delegate void PlaintextHandler(ReadOnlySpan<byte> plaintext, long at);
+
 // A host written from HostHandshake and the record layer, with no HostEndpoint: tests drive each step, so that they
 // can answer, drop, change or forge what a host sends. A receive thread records every datagram from the client.
 internal sealed class SecureRawHost : IDisposable
@@ -19,11 +23,15 @@ internal sealed class SecureRawHost : IDisposable
     private readonly IDatagramSocket _socket;
     private readonly SocketAddress _client;
     private readonly Lock _gate = new();
+    private readonly Lock _crypto = new();
     private readonly List<byte[]> _received = [];
     private readonly Thread _receiver;
     private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram * 2];
     private readonly byte[] _plaintext = new byte[SecureLimits.MaxDatagram];
     private HostHandshake? _pending;
+    private PlaintextHandler? _serve;
+    private byte[]? _clientHello;
+    private byte[]? _hostHello;
     private SessionKeys? _keys;
     private RecordSealer? _sealer;
     private int _opened;
@@ -45,6 +53,14 @@ internal sealed class SecureRawHost : IDisposable
     public bool RefuseHellos
     {
         set => _refuseHellos = value;
+    }
+
+    // When set, the receive thread runs the handshake itself (a HostHello for each new ClientHello, the same one again for
+    // a repeat, the keys at the first ClientFinish that finishes) and hands it the plaintext of each sealed datagram it
+    // opens; SealedHello, which opens the same datagrams, is then not used.
+    public PlaintextHandler Serve
+    {
+        set => Volatile.Write(ref _serve, value);
     }
 
     public List<byte[]> Received()
@@ -155,8 +171,11 @@ internal sealed class SecureRawHost : IDisposable
     public void Sealed(ReadOnlySpan<byte> plaintext)
     {
         var datagram = new byte[SecureLimits.MaxDatagram];
-        int length = _sealer!.Seal(ConnectionId, plaintext, datagram);
-        Raw(datagram.AsSpan(0, length));
+        lock (_crypto)
+        {
+            int length = _sealer!.Seal(ConnectionId, plaintext, datagram);
+            Raw(datagram.AsSpan(0, length));
+        }
     }
 
     public void Accept(uint session, StreamParameters parameters)
@@ -219,9 +238,68 @@ internal sealed class SecureRawHost : IDisposable
                 _socket.Send(reply.AsSpan(0, SecureWriter.WriteHelloRefused(reply, 1)), _client);
             }
 
+            long at = Stopwatch.GetTimestamp();
             lock (_gate)
             {
                 _received.Add(datagram);
+            }
+
+            if (Volatile.Read(ref _serve) is { } serve)
+            {
+                ServeOne(datagram, at, serve);
+            }
+        }
+    }
+
+    // On the receive thread, so it asserts nothing: a failed step leaves the client's own timers to report it.
+    private void ServeOne(byte[] datagram, long at, PlaintextHandler serve)
+    {
+        lock (_crypto)
+        {
+            if (IsType(datagram, SecureType.ClientHello))
+            {
+                if (_clientHello is null || !datagram.AsSpan().SequenceEqual(_clientHello))
+                {
+                    // A new ClientHello is a new connection: the client's earlier one is over.
+                    _sealer?.Dispose();
+                    _sealer = null;
+                    _keys?.Dispose();
+                    _keys = null;
+                    _pending?.Dispose();
+                    _pending = null;
+                    if (
+                        HostHandshake.Start(Key, datagram, ConnectionId, _buffer, out int length, out _pending)
+                        != HandshakeStatus.Ok
+                    )
+                    {
+                        return;
+                    }
+
+                    _clientHello = datagram;
+                    _hostHello = _buffer[..length];
+                }
+
+                Raw(_hostHello);
+                return;
+            }
+
+            if (IsType(datagram, SecureType.ClientFinish))
+            {
+                if (_keys is null && _pending is not null && _pending.Finish(datagram, out _) == HandshakeStatus.Ok)
+                {
+                    TakeKeys();
+                }
+
+                return;
+            }
+
+            if (
+                _keys is not null
+                && IsType(datagram, SecureType.Sealed)
+                && _keys.Receive.Open(datagram, _plaintext, out int opened) == OpenStatus.Opened
+            )
+            {
+                serve(_plaintext.AsSpan(0, opened), at);
             }
         }
     }
@@ -242,4 +320,50 @@ internal sealed class TamperingKey(IDeviceKey inner, int changedByte) : IDeviceK
     }
 
     public void Dispose() { }
+}
+
+// The socket of a raw host that seals: a test's Send is sealed on the connection the client opened, and TryReceive
+// gives the plaintext the client sealed (SecureRawHost answers the handshake), so a test written against clear
+// datagrams keeps its bytes.
+internal sealed class SealedHostSocket : IDatagramSocket
+{
+    private readonly SecureRawHost _raw;
+    private readonly SocketAddress _client;
+    private readonly BlockingCollection<byte[]> _plaintexts = [];
+
+    public SealedHostSocket(IDatagramSocket socket, SocketAddress client, IDeviceKey key)
+    {
+        LocalAddress = socket.LocalAddress;
+        _client = client;
+        _raw = new SecureRawHost(socket, client, key) { Serve = (plaintext, _) => _plaintexts.Add(plaintext.ToArray()) };
+    }
+
+    public SocketAddress LocalAddress { get; }
+
+    public void Send(ReadOnlySpan<byte> datagram, SocketAddress to)
+    {
+        Assert.Equal(_client, to);
+        _raw.Sealed(datagram);
+    }
+
+    public bool TryReceive(Span<byte> buffer, SocketAddress from, TimeSpan timeout, out int length)
+    {
+        if (!_plaintexts.TryTake(out byte[]? plaintext, timeout))
+        {
+            length = 0;
+            return false;
+        }
+
+        plaintext.CopyTo(buffer);
+        length = plaintext.Length;
+        from.Size = _client.Size;
+        _client.Buffer.CopyTo(from.Buffer);
+        return true;
+    }
+
+    public void Dispose()
+    {
+        _raw.Dispose();
+        _plaintexts.Dispose();
+    }
 }

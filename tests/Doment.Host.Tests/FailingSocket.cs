@@ -7,17 +7,23 @@ namespace Doment.Host.Tests;
 
 // Passes everything through to `inner`, except that the nth sent datagram of type `failOn` throws a socket error that
 // is not a loss, as UdpDatagramSocket.Send does.
+internal delegate bool DatagramType(ReadOnlySpan<byte> datagram, out MessageType type);
+
 internal sealed class FailingSocket(IDatagramSocket inner, MessageType failOn, int nth) : IDatagramSocket
 {
     private int _seen;
+
+    // Reads the type of a sealed datagram the host sends, such as ScriptedClient.TryPeek of its client.
+    public DatagramType? Classify { get; set; }
 
     public SocketAddress LocalAddress => inner.LocalAddress;
 
     public void Send(ReadOnlySpan<byte> datagram, SocketAddress to)
     {
         if (
-            SkeletonParser.Parse(datagram, out SkeletonMessage message) == Rejection.None
-            && message.Type == failOn
+            Classify is { } classify
+            && classify(datagram, out MessageType type)
+            && type == failOn
             && Interlocked.Increment(ref _seen) == nth
         )
         {
