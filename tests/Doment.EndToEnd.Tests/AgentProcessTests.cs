@@ -12,7 +12,8 @@ namespace Doment.EndToEnd.Tests;
 public sealed partial class AgentProcessTests(SimulationBuild build)
 {
     private const string Usage =
-        "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>]\n";
+        "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>] [--state-dir <dir>]\n"
+        + "       | pair [--timeout <s>] [--yes] [--state-dir <dir>] | devices [revoke <id>] [--state-dir <dir>]\n";
     private const string HeldPort = "{held}";
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);

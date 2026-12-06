@@ -10,18 +10,26 @@ FILTER=${1:-}
 unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
   DOMENT_GATE_PIN_ON_MASTER DOMENT_GATE_NO_FETCH GITHUB_ACTIONS
 
+# The agents these suites start keep their state out of $HOME until each passes its own --state-dir.
+export XDG_DATA_HOME="$(mktemp -d)"
+[[ -n $XDG_DATA_HOME ]] || {
+  echo "cannot create a temporary directory" >&2
+  exit 1
+}
+
 OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-skeleton-qa.XXXXXX") && [[ -n $OUTSIDE ]] || {
   echo "cannot create a temporary directory" >&2
   exit 1
 }
-trap 'rm -rf "$OUTSIDE"' EXIT
+trap 'rm -rf "$OUTSIDE" "$XDG_DATA_HOME"' EXIT
 trap 'exit 143' TERM INT
 
 # The apphosts run here start on the runtime of the dotnet on PATH, as build/check.sh's do.
 DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")")
 export DOTNET_ROOT
 
-AGENT_USAGE='usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>]'
+AGENT_USAGE='usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>] [--state-dir <dir>]
+       | pair [--timeout <s>] [--yes] [--state-dir <dir>] | devices [revoke <id>] [--state-dir <dir>]'
 CLI_USAGE='usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--report <path> [--report-frames]] [--host <id>] [--state-dir <dir>]
        | pair <ipv4>:<port> [--name <text>] [--yes] [--state-dir <dir>] | hosts [remove <id>] [--state-dir <dir>]'
 

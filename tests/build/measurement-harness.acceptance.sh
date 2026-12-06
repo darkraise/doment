@@ -10,11 +10,18 @@ FILTER=${1:-}
 unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
   DOMENT_GATE_PIN_ON_MASTER DOMENT_GATE_NO_FETCH GITHUB_ACTIONS
 
+# The agents these suites start keep their state out of $HOME until each passes its own --state-dir.
+export XDG_DATA_HOME="$(mktemp -d)"
+[[ -n $XDG_DATA_HOME ]] || {
+  echo "cannot create a temporary directory" >&2
+  exit 1
+}
+
 OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-harness-qa.XXXXXX") && [[ -n $OUTSIDE ]] || {
   echo "cannot create a temporary directory" >&2
   exit 1
 }
-trap 'rm -rf "$OUTSIDE"' EXIT
+trap 'rm -rf "$OUTSIDE" "$XDG_DATA_HOME"' EXIT
 trap 'exit 143' TERM INT
 
 USAGE='usage: tools/harness.sh run <scenario> --out <dir>'

@@ -4,10 +4,11 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using Doment.Core;
-using Doment.Core.Seams;
 using Doment.Core.Transport;
 using Doment.Host;
+using Doment.Platform.Linux;
 using Doment.Protocol.Secure;
 using Doment.Simulation;
 using Doment.Worker;
@@ -17,53 +18,79 @@ namespace Doment.Agent;
 internal static class ListenCommand
 {
     public const string Usage =
-        "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>]\n";
+        "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>] [--state-dir <dir>]\n"
+        + "       | pair [--timeout <s>] [--yes] [--state-dir <dir>] | devices [revoke <id>] [--state-dir <dir>]\n";
 
     // arguments: everything after "listen".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stderr)
     {
-        if (!TryParse(arguments, out IPEndPoint? bind, out int encodeMs))
+        if (!TryParse(arguments, out IPEndPoint? bind, out int encodeMs, out string? stateOption, out byte[] name))
         {
             stderr.Write(Usage);
             return 2;
         }
 
-        UdpDatagramSocket socket;
-        try
+        int opened = AgentState.Open(stateOption, stderr, out AgentState? state);
+        if (opened != 0)
         {
-            socket = UdpDatagramSocket.Open(bind);
-        }
-        catch (SocketException e)
-        {
-            stderr.Write(string.Create(CultureInfo.InvariantCulture, $"bind {bind} failed: {e.SocketErrorCode} ({e.Message})\n"));
-            return 1;
+            return opened;
         }
 
-        var bound = (IPEndPoint)bind.Create(socket.LocalAddress);
-        using var stop = new CancellationTokenSource();
-        // Registered before the listening line, so that a signal sent once the line is seen is always handled.
-        using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Cancel);
-        using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Cancel);
-        stderr.Write(string.Create(CultureInfo.InvariantCulture, $"listening {bound.Address}:{bound.Port}\n"));
-        TimeSpan encode = TimeSpan.FromMilliseconds(encodeMs);
-        new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr, ClearSecurity()).Run(stop.Token);
-        return 0;
-
-        void Cancel(PosixSignalContext context)
+        using (state)
         {
-            context.Cancel = true;
-            stop.Cancel();
+            stderr.Write($"device {state!.Key.Id.Display} {Encoding.UTF8.GetString(name)}\n");
+            UdpDatagramSocket socket;
+            try
+            {
+                socket = UdpDatagramSocket.Open(bind);
+            }
+            catch (SocketException e)
+            {
+                stderr.Write(
+                    string.Create(CultureInfo.InvariantCulture, $"bind {bind} failed: {e.SocketErrorCode} ({e.Message})\n")
+                );
+                return 1;
+            }
+
+            // Sessions stay in the clear, as before the handshake, until connect pins the host's key.
+            var security = new HostSecurity(state.Key, name, state.Devices) { ClearSessions = true };
+            TimeSpan encode = TimeSpan.FromMilliseconds(encodeMs);
+            var endpoint = new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr, security);
+            string controlPath = state.ControlSocketPath;
+            using var control = new HostControl(controlPath, endpoint.Requests, AgentState.Admit, FileModes.OwnerOnly, stderr);
+            switch (control.Start())
+            {
+                case ControlStart.PathTooLong:
+                    socket.Dispose();
+                    stderr.Write(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"control socket path {controlPath} is longer than {HostControl.MaxPathBytes} bytes\n"
+                        )
+                    );
+                    return AgentState.StateError;
+
+                case ControlStart.Failed:
+                    socket.Dispose();
+                    stderr.Write($"{controlPath}: {control.FailureDetail}\n");
+                    return AgentState.StateError;
+            }
+
+            var bound = (IPEndPoint)bind.Create(socket.LocalAddress);
+            using var stop = new CancellationTokenSource();
+            // Registered before the listening line, so that a signal sent once the line is seen is always handled.
+            using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Cancel);
+            using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Cancel);
+            stderr.Write(string.Create(CultureInfo.InvariantCulture, $"listening {bound.Address}:{bound.Port}\n"));
+            endpoint.Run(stop.Token);
+            return 0;
+
+            void Cancel(PosixSignalContext context)
+            {
+                context.Cancel = true;
+                stop.Cancel();
+            }
         }
-    }
-
-    // Sessions stay in the clear, as before the handshake, until listen keeps a device key and a paired list.
-    private static HostSecurity ClearSecurity()
-    {
-        new SimulatedKeyStore().Open(out IDeviceKey? key);
-        return new HostSecurity(key!, DeviceName.FromMachineName(Environment.MachineName), new SimulatedPairedDevices())
-        {
-            ClearSessions = true,
-        };
     }
 
     private static InProcessWorkerLink NewLink(TimeSpan encode)
@@ -76,13 +103,22 @@ internal static class ListenCommand
         );
     }
 
-    private static bool TryParse(ReadOnlySpan<string> arguments, [NotNullWhen(true)] out IPEndPoint? bind, out int encodeMs)
+    private static bool TryParse(
+        ReadOnlySpan<string> arguments,
+        [NotNullWhen(true)] out IPEndPoint? bind,
+        out int encodeMs,
+        out string? stateOption,
+        out byte[] name
+    )
     {
         bind = null;
         encodeMs = 0;
+        stateOption = null;
+        name = [];
         int? port = null;
         int? encode = null;
         IPAddress? address = null;
+        byte[]? named = null;
         for (int i = 0; i < arguments.Length; i += 2)
         {
             if (i + 1 >= arguments.Length)
@@ -107,6 +143,14 @@ internal static class ListenCommand
                     encode = ms;
                     break;
 
+                case "--state-dir" when stateOption is null:
+                    stateOption = arguments[i + 1];
+                    break;
+
+                case "--name" when named is null && DeviceName.FromText(arguments[i + 1]) is { Length: > 0 } text:
+                    named = text;
+                    break;
+
                 default:
                     return false;
             }
@@ -119,6 +163,13 @@ internal static class ListenCommand
 
         bind = new IPEndPoint(address ?? IPAddress.Any, port.Value);
         encodeMs = encode ?? 0;
+        // A default name that the rules leave empty falls back to a fixed one rather than failing the command.
+        name = named ?? DeviceName.FromMachineName(Environment.MachineName);
+        if (name.Length == 0)
+        {
+            name = DeviceName.FromText("doment-agent");
+        }
+
         return true;
     }
 
