@@ -1809,6 +1809,27 @@ CS
       fi
     done
   done
+
+  # The other vector types and StoreUnsafe, in one build. The aligned members take pointers, so calling them needs
+  # unsafe code, which the AllowUnsafeBlocks case covers.
+  write_file "$root/src/Doment.Protocol/Sample.cs" <<'CS'
+namespace Fixture;
+
+public static class Sample
+{
+    public static System.Numerics.Vector<byte> A(ref byte s) => System.Numerics.Vector.LoadUnsafe(ref s);
+    public static void B(System.Runtime.Intrinsics.Vector64<byte> v, ref byte d) => System.Runtime.Intrinsics.Vector64.StoreUnsafe(v, ref d);
+    public static System.Runtime.Intrinsics.Vector256<byte> C(ref byte s) => System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref s);
+    public static void D(System.Runtime.Intrinsics.Vector512<byte> v, ref byte d) => System.Runtime.Intrinsics.Vector512.StoreUnsafe(v, ref d);
+}
+CS
+  dn build "$root/src/Doment.Protocol"
+  expect_rc 1
+  expect_count 'error DOMENT' 4
+  for name in System.Numerics.Vector.LoadUnsafe System.Runtime.Intrinsics.Vector64.StoreUnsafe \
+    System.Runtime.Intrinsics.Vector256.LoadUnsafe System.Runtime.Intrinsics.Vector512.StoreUnsafe; do
+    expect_count "$(protocol_error "$name")" 1
+  done
 }
 
 CASES+=(protocol_allow_unsafe_blocks)
