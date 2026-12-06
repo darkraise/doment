@@ -122,10 +122,15 @@ public sealed class HostControl(
         {
             probe.Connect(endPoint);
         }
-        catch (SocketException)
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused)
         {
             File.Delete(socketPath);
             return true;
+        }
+        catch (SocketException e)
+        {
+            FailureDetail = $"cannot tell whether an agent is listening on it: {e.SocketErrorCode}";
+            return false;
         }
 
         FailureDetail = "another agent is listening on it";
@@ -328,7 +333,11 @@ public sealed class HostControl(
                     }
                 }
             }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException) { }
+            catch (SocketException e)
+            {
+                _owner._log.WriteLine($"control connection closed {e.SocketErrorCode}");
+            }
+            catch (ObjectDisposedException) { }
             finally
             {
                 Socket.Dispose();
