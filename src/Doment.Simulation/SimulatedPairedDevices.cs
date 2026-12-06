@@ -10,6 +10,9 @@ public sealed class SimulatedPairedDevices : IPairedDeviceStore
     // When set, Put and Remove return it and change nothing.
     public KeyStoreResult? FailWrites { get; set; }
 
+    // When set, Put stores the entry and returns it, as a list file whose directory did not sync does.
+    public KeyStoreResult? NotDurable { get; set; }
+
     public IReadOnlyList<PairedEntry> Entries => entries;
 
     public KeyStoreResult Put(PairedEntry entry)
@@ -29,7 +32,7 @@ public sealed class SimulatedPairedDevices : IPairedDeviceStore
             entries.Add(entry);
         }
 
-        return new(KeyStoreStatus.Ok, null, null);
+        return NotDurable ?? new(KeyStoreStatus.Ok, null, null);
     }
 
     public KeyStoreResult Remove(DeviceId id)

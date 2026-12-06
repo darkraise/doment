@@ -34,17 +34,24 @@ public sealed class PairedListFileTests : IDisposable
     public void Dispose() => Directory.Delete(root, recursive: true);
 
     [Fact]
-    public void UnsyncedChangeFails()
+    public void UnsyncedChanges()
     {
         SkipOnWindows();
-
+        string path = Path.Combine(StateDir, AgentList);
         PairedListFile list = OpenOk(AgentList, AgentLock, _ => "fsync failed EIO");
+        PairedEntry laptop = Entry("laptop", null);
 
-        KeyStoreResult result = list.Put(Entry("laptop", null));
+        KeyStoreResult put = list.Put(laptop);
 
-        Assert.Equal(KeyStoreStatus.Failed, result.Status);
-        Assert.Equal(Path.Combine(StateDir, AgentList), result.Path);
-        Assert.Equal("fsync failed EIO", result.Detail);
+        Assert.Equal(new KeyStoreResult(KeyStoreStatus.Ok, path, "fsync failed EIO"), put);
+        AssertEntries([laptop], list.Entries);
+        AssertEntries([laptop], OpenOk(AgentList, AgentLock, null).Entries);
+
+        KeyStoreResult removed = list.Remove(laptop.Id);
+
+        Assert.Equal(new KeyStoreResult(KeyStoreStatus.Failed, path, "fsync failed EIO"), removed);
+        Assert.Empty(list.Entries);
+        Assert.Empty(OpenOk(AgentList, AgentLock, null).Entries);
     }
 
     [Fact]

@@ -313,6 +313,38 @@ public sealed class HostPairingTests
     }
 
     [Fact]
+    public void UnsyncedListStillPairs()
+    {
+        var network = new SimulatedDatagramNetwork();
+        using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
+        var devices = new SimulatedPairedDevices
+        {
+            NotDurable = new KeyStoreResult(KeyStoreStatus.Ok, "/state/paired-devices.json", "fsync failed EIO"),
+        };
+        var observer = new RecordingObserver();
+        using var client = new PairingRawClient(network.Open(ClientA), HostAddress);
+        using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
+        host.Endpoint.Requests.OpenPairing(Window, observer);
+        observer.Wait<WaitingSeen>(Generous);
+
+        client.ToCode();
+        observer.Wait<RequestSeen>(Generous);
+        host.Endpoint.Requests.AnswerPairing(observer, accept: true);
+        client.Confirm();
+
+        byte[] done = client.Expect(SecureType.PairDone);
+        Assert.Equal(PairStep.Done, client.Initiator.OnDone(done, out _));
+        Assert.Equal(new ResultSeen(PairingOutcome.Paired, null, null), observer.Wait<ResultSeen>(Generous));
+        Assert.Equal(client.Key.Id, Assert.Single(devices.Entries).Id);
+        host.Log.WaitLine(l => l == "/state/paired-devices.json: fsync failed EIO", Generous);
+        host.Log.WaitLine(l => l == $"paired {client.Key.Id.Display} laptop", Generous);
+
+        using var session = new SecureRawClient(network.Open(ClientB), HostAddress, hostKey.PublicKey, client.Key);
+        Assert.Equal(HostHelloResult.Accepted, session.Handshake(Generous));
+        host.Log.WaitLine(l => l.StartsWith($"connection {session.ConnectionId:x8} open ", StringComparison.Ordinal), Generous);
+    }
+
+    [Fact]
     public void ListNotWritten()
     {
         var network = new SimulatedDatagramNetwork();

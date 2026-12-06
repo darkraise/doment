@@ -263,6 +263,11 @@ internal sealed class HostPairing(
             return;
         }
 
+        if (written.Detail is not null)
+        {
+            log.WriteLine($"{written.Path}: {written.Detail}");
+        }
+
         policy.Add(client.Id);
         int length = responder.WriteDone(_buffer);
         byte[] done = _buffer.AsSpan(0, length).ToArray();

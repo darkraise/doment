@@ -97,27 +97,35 @@ public sealed class PairedListFile : IPairedDeviceStore
     }
 
     private KeyStoreResult PutChecked(PairedEntry entry) =>
-        Change(current =>
-        {
-            var next = new List<PairedEntry>(current);
-            int index = next.FindIndex(e => e.Id == entry.Id);
-            if (index >= 0)
+        Change(
+            failUnsynced: false,
+            current =>
             {
-                next[index] = entry;
-            }
-            else
-            {
-                next.Add(entry);
-            }
+                var next = new List<PairedEntry>(current);
+                int index = next.FindIndex(e => e.Id == entry.Id);
+                if (index >= 0)
+                {
+                    next[index] = entry;
+                }
+                else
+                {
+                    next.Add(entry);
+                }
 
-            return [.. next];
-        });
+                return [.. next];
+            }
+        );
 
     public KeyStoreResult Remove(DeviceId id) =>
-        Change(current => Array.Exists(current, e => e.Id == id) ? Array.FindAll(current, e => e.Id != id) : null);
+        Change(
+            failUnsynced: true,
+            current => Array.Exists(current, e => e.Id == id) ? Array.FindAll(current, e => e.Id != id) : null
+        );
 
-    // apply returns null when nothing changes, and then nothing is written.
-    private KeyStoreResult Change(Func<PairedEntry[], PairedEntry[]?> apply)
+    // apply returns null when nothing changes, and then nothing is written. Spec section 8 promises durability for a
+    // revocation only, so an unsynced directory fails a removal; an addition is already on disk and returns Ok with
+    // Path and Detail naming the sync failure.
+    private KeyStoreResult Change(bool failUnsynced, Func<PairedEntry[], PairedEntry[]?> apply)
     {
         string temporary = path + ".tmp";
         FileStream? held = null;
@@ -149,7 +157,7 @@ public sealed class PairedListFile : IPairedDeviceStore
             File.Move(temporary, path, overwrite: true);
             entries = next;
             return renamed?.Invoke(directory) is { } notDurable
-                ? new(KeyStoreStatus.Failed, path, notDurable)
+                ? new(failUnsynced ? KeyStoreStatus.Failed : KeyStoreStatus.Ok, path, notDurable)
                 : new(KeyStoreStatus.Ok, null, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

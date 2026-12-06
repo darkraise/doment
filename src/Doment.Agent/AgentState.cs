@@ -103,7 +103,8 @@ internal sealed class AgentState : IDisposable
         _lock.Dispose();
     }
 
-    // Spec section 8: a list change is durable only once the directory is synced, so its failure fails the change.
+    // Spec section 8: a list change is durable only once the directory is synced; its failure fails a removal, and an
+    // addition stays in place and is reported.
     internal static string? SyncError(string directory) =>
         DirectorySync.TrySync(directory, out string? error) ? null : $"fsync failed {error}";
 
