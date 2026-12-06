@@ -132,6 +132,35 @@ public sealed class CongestionControllerTests
         Assert.False(
             new CongestionController(new CongestionSettings(20_000, 100_000, false, 0), Frequency).TryTakeRateChange(out _)
         );
+
+        // Feedback that names no packet that arrived ends no silence and earns no growth.
+        var unheard = new CongestionController(new CongestionSettings(20_000, 100_000, false, 0), Frequency);
+        var lost = new PacketFate[1];
+        for (long t = 20 * Ms; t <= 600 * Ms; t += 20 * Ms)
+        {
+            lost[0] = new PacketFate((ulong)(t / Ms), t - 15 * Ms, 1200, true, 0);
+            unheard.OnFates(t % (40 * Ms) == 0 ? lost : [], 0, t);
+            unheard.OnTick(true, t);
+            Assert.InRange(unheard.SendTargetKbps, 10_000, 20_000);
+        }
+        Assert.Equal(10_000, unheard.SendTargetKbps);
+    }
+
+    [Fact]
+    public void FalseArrivalDoesNotStick()
+    {
+        var controller = new CongestionController(new CongestionSettings(20_000, 100_000, false, 0), Frequency);
+        var feed = new Feed(controller);
+        feed.Run(100 * Ms, 18_000);
+        // One packet reported as arriving far in the future: the trend line is thrown off until it decays.
+        controller.OnFates([new PacketFate(1_000_000, 100 * Ms, 1200, false, long.MaxValue / 4)], 0, 110 * Ms);
+        feed.Run(3000 * Ms, 18_000);
+        Assert.InRange(controller.SendTargetKbps, 20_000, 26_000);
+
+        feed.Run(100 * Ms, 21_600, slope: 0.2);
+
+        // The cut still uses the rate of the packets that really arrived.
+        Assert.InRange(controller.SendTargetKbps, 15_300 * 0.98, 15_300 * 1.02);
     }
 
     [Fact]

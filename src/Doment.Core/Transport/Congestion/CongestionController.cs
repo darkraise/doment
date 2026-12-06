@@ -115,9 +115,9 @@ public sealed class CongestionController
         Start(now);
         double seconds = Math.Min((double)(now - _lastFeedback) / _frequency, 1);
         _lastFeedback = now;
-        _silentFrom = now;
 
         long newestSent = long.MinValue;
+        long newestArrival = long.MinValue;
         foreach (ref readonly PacketFate fate in fates)
         {
             if (fate.Lost)
@@ -125,10 +125,17 @@ public sealed class CongestionController
                 continue;
             }
             newestSent = Math.Max(newestSent, fate.SentAt);
+            newestArrival = Math.Max(newestArrival, fate.ArrivalNs);
             Received(fate);
         }
-        if (newestSent != long.MinValue)
+        // Only a Feedback naming a packet that arrived shows the path carries anything: one that names none ends no
+        // silence and earns no growth.
+        bool delivered = newestSent != long.MinValue;
+        if (delivered)
         {
+            _silentFrom = now;
+            // The rate window ends at this Feedback's newest arrival, so one false arrival time does not outlive it.
+            _lastArrival = newestArrival;
             // Send to Feedback: the round trip plus the wait for the Feedback, smoothed.
             double sample = Math.Max(0, (double)(now - newestSent) / _frequency);
             _roundTripSeconds = _roundTripSeconds == 0 ? sample : 0.875 * _roundTripSeconds + 0.125 * sample;
@@ -144,6 +151,10 @@ public sealed class CongestionController
                     _delayTarget = Math.Max(_floor, Math.Min(_delayTarget, DecreaseFactor * rate));
                     _decreaseRate = rate;
                 }
+                else
+                {
+                    _delayTarget = Math.Max(_floor, DecreaseFactor * _delayTarget);
+                }
                 _increasing = false;
                 break;
             case TrendState.Underuse:
@@ -151,7 +162,7 @@ public sealed class CongestionController
                 break;
             default:
                 // Growth starts with the Feedback after the one that ends a hold.
-                if (_increasing)
+                if (_increasing && delivered)
                 {
                     _delayTarget =
                         _decreaseRate > 0 && _delayTarget <= _decreaseRate
@@ -159,7 +170,7 @@ public sealed class CongestionController
                             : _delayTarget * Math.Pow(GrowthPerSecond, seconds);
                     _delayTarget = Math.Min(_delayTarget, _ceiling);
                 }
-                _increasing = true;
+                _increasing |= delivered;
                 break;
         }
         Moved(before, RateReason.Overuse);
@@ -175,7 +186,7 @@ public sealed class CongestionController
                 _cappedAt = now;
             }
         }
-        else if (lossFraction < LossGrowBelow && _capped)
+        else if (lossFraction < LossGrowBelow && _capped && delivered)
         {
             _lossCap *= Math.Pow(CapGrowthPerSecond, seconds);
             if (_lossCap >= _ceiling)
@@ -259,9 +270,7 @@ public sealed class CongestionController
         {
             _hasArrival = true;
             _firstArrival = fate.ArrivalNs;
-            _lastArrival = fate.ArrivalNs;
         }
-        _lastArrival = Math.Max(_lastArrival, fate.ArrivalNs);
         long index = fate.ArrivalNs / RateBinNs;
         int slot = (int)(index & (RateBins - 1));
         if (_binIndex[slot] != index)
@@ -304,16 +313,18 @@ public sealed class CongestionController
             return 0;
         }
         long current = _lastArrival / RateBinNs;
+        long oldest = current;
         long bytes = 0;
         for (int i = 0; i < RateBins; i++)
         {
             if (_binIndex[i] > current - RateWindowBins && _binIndex[i] <= current)
             {
                 bytes += _binBytes[i];
+                oldest = Math.Min(oldest, _binIndex[i]);
             }
         }
-        long from = Math.Max((current - RateWindowBins + 1) * RateBinNs, _firstArrival);
-        return bytes * 1e9 / Math.Max(_lastArrival - from, RateBinNs);
+        // Before 500 ms of arrivals exist the span starts at the oldest bin that holds any.
+        return bytes * 1e9 / Math.Max(_lastArrival - oldest * RateBinNs, RateBinNs);
     }
 
     private enum TrendState
