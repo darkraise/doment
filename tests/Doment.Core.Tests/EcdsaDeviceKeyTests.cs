@@ -39,6 +39,10 @@ public sealed class EcdsaDeviceKeyTests
         using var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384);
         Assert.Equal(KeyStoreStatus.Corrupt, EcdsaDeviceKey.FromPem(p384.ExportPkcs8PrivateKeyPem(), out var other));
         Assert.Null(other);
+        using var named = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var explicitCurve = ECDsa.Create(named.ExportExplicitParameters(includePrivateParameters: true));
+        Assert.Equal(KeyStoreStatus.Corrupt, EcdsaDeviceKey.FromPem(explicitCurve.ExportPkcs8PrivateKeyPem(), out other));
+        Assert.Null(other);
         Assert.Equal(KeyStoreStatus.Corrupt, EcdsaDeviceKey.FromPem("not a key", out other));
         Assert.Null(other);
     }

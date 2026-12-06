@@ -67,7 +67,7 @@ public sealed class EcdsaDeviceKey : IDeviceKey
             }
 
             ecdsa.ImportPkcs8PrivateKey(der.AsSpan(0, length), out int read);
-            if (read != length || ecdsa.KeySize != 256 || ecdsa.ExportParameters(false).Curve.Oid.Value != P256Oid)
+            if (read != length || ecdsa.KeySize != 256 || ecdsa.ExportParameters(false).Curve.Oid?.Value != P256Oid)
             {
                 ecdsa.Dispose();
                 return KeyStoreStatus.Corrupt;
