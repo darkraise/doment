@@ -29,6 +29,13 @@ Rules:
   agent and the terminal host) accept a link only from the host service, checked by the operating system (socket
   peer credentials, pipe access control), and trust what it sends. The host service reaches them only through the
   worker link (next section).
+- **Control socket.** The agent's operator commands (`pair`, `devices`, `devices revoke`) reach a running `listen`
+  through `control.sock` in its state directory, a Unix-domain socket created with mode 0600 inside the 0700
+  directory. An accepted connection is kept only when its peer's uid (`SO_PEERCRED`, through
+  `Doment.Platform.Linux.PeerCredentials`) is 0 or the agent's own effective uid; any other is closed before a frame
+  is read. At most four control connections are open at once, and their frames are parsed in `Doment.Protocol.Control`.
+  The control socket is not a channel of a paired device: local access gates it, as the operator's window gates
+  pairing.
 - **Terminals outlive the service.** A restart, crash, update or rollback of the host service leaves the terminal
   host and its shells running. When the service starts, it finds the running terminal hosts and lists their sessions
   again (R52, R145). Three rules follow:
@@ -110,15 +117,15 @@ server lives in `Doment.Core`. Executables are composition roots (arguments, con
 | Project | Holds | References | Kind | First built |
 |---|---|---|---|---|
 | `Doment.Protocol` | Wire formats and parsers for everything that can arrive unauthenticated; control message definitions. No unsafe code, no native calls | - | portable | M1 |
-| `Doment.Core` | Session security, transport (`IDatagramSocket`, `IFrameSink`), error correction, congestion control, pacing, bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
+| `Doment.Core` | Session security (`Doment.Core.Security`: device identity, the key schedule, pairing, the handshake, the record layer and the Unix key file store), transport (`IDatagramSocket`, `IFrameSink`), error correction, congestion control, pacing, bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
 | `Doment.Simulation` | A simulated implementation of every seam, synthetic and recorded sources, the verifying sink | Core | portable | M1 |
 | `Doment.Worker` | The worker link contract and its two implementations; the worker side: terminal host logic and the media worker runtime. The shared-memory ring is the only part of this project allowed pointer code | Core | portable | M1 |
 | `Doment.Host` | Network endpoint, policy decision point, session inventory, supervision of workers | Worker | portable | M1 |
 | `Doment.Client` | Device list, connection ladder, session, terminal attach, attention events | Core | portable | M1 |
 | `Doment.Server` | The directory, enrolment, brokering, relay and wake-helper roles and the `doment-server` entry point | Core | portable | M1 |
 | `Doment.Cli` | `doment` | Client; Simulation in simulation builds only | portable | M1 |
-| `Doment.Agent` | `doment-agent` | Host; Platform.Linux from M4; Simulation in simulation builds only | Linux-bound | M1 |
-| `Doment.Platform.Linux` | Linux seam implementations (pseudo-terminal, key file, power, wake readiness) | Core | Linux-bound | M4 |
+| `Doment.Agent` | `doment-agent` | Host; Platform.Linux from M2; Simulation in simulation builds only | Linux-bound | M1 |
+| `Doment.Platform.Linux` | Linux seam implementations: socket peer credentials and directory sync (M2); pseudo-terminal, power and wake readiness later. The key file store lives in `Doment.Core` | Core | Linux-bound | M2 |
 | `Doment.Platform.Windows` | Windows seam implementations | Core, Darkraise.Win32UI | Windows-bound | M7 |
 | `Doment.Service` | `doment-service.exe` | Host, Platform.Windows | Windows-bound | M7 |
 | `Doment.Session` | `doment-session.exe` | Worker, Platform.Windows | Windows-bound | M7 |
@@ -159,11 +166,12 @@ consumes the seam, not before, because a signature with no consumer is a guess.
 | Virtual display | `IVirtualDisplay` | Host service | M6 Display and cursor signalling | M9, exception X1 |
 | Virtual gamepad | `IVirtualGamepad` | Host service | M6 Input protocol and key mapping | M9, exception X2 |
 | Pseudo-terminal | `IPseudoTerminal` | Terminal host | M4 Host terminal service | M4 Linux, M7 Windows pseudo-console |
+| Device key storage | `IDeviceKeyStore` | Host service and client | M2 Device identity, pairing and encrypted sessions (`Doment.Core.Seams`: `IDeviceKeyStore`, `IDeviceKey`, `KeyStoreStatus`, `KeyStoreResult`) | M2 Unix key file store (`KeyFileStore`); M7 a non-exportable CNG key |
 
 Every seam has a simulated implementation in `Doment.Simulation`, written by the epic that declares its signature.
 
 The requirements already imply more platform-bound functions. Each gets a seam in the epic named here, and a row in
-the table above when it does: device key storage (M2, R14), high-resolution timers and thread scheduling (M2),
+the table above when it does: high-resolution timers and thread scheduling (M2),
 packet marking and network interfaces (M2, R24; M5, R66), LAN discovery (M3, R44), power actions and wake readiness
 (M5, R69-R70), session events and worker launch (M7, R83), client input capture (M7, R103), clipboard access (M9,
 R131), on-host prompts (M8, R113).
@@ -189,9 +197,11 @@ Seam rules:
 Build order:
 
 - **Portable projects first, on Linux.** Portable projects target `net10.0`, call no operating-system-specific API,
-  and are built and verified on Linux from M1 to M6. R6 (compile for linux-x64 and win-x64 on Linux) is enforced by
+  and are built and verified on Linux from M1 to M6. One exception: .NET's Unix file-mode APIs (`UnixCreateMode`,
+  `File.GetUnixFileMode`, `File.SetUnixFileMode`), at call sites guarded by `OperatingSystem.IsWindows()`, in the key
+  file store, the state directory and the paired lists (`KeyFileStore`, `StateDirectory`, `PairedListFile`). R6 (compile for linux-x64 and win-x64 on Linux) is enforced by
   the "Repository, build and NativeAOT" epic.
-- **Linux-bound** code lives in `Doment.Platform.Linux`, `Doment.Agent`, the network test bench (`Doment.Bench`
+- **Linux-bound** code lives in `Doment.Platform.Linux` and its tests, `Doment.Agent`, the network test bench (`Doment.Bench`
   and `Doment.Bench.Tests`) and `Doment.EndToEnd.Tests`.
 - **Windows-bound projects from M7**, and Windows-bound code is reached only through an interface declared in a
   portable project.
@@ -434,7 +444,8 @@ checkout and on stand-in trees under `artifacts/acceptance/`, with the user's no
 `doment.slnx` lists the projects of the Module map built so far, under `/src/`, the network test bench
 `tools/Doment.Bench` under `/tools/`, and under `/tests/` `tests/Doment.Core.Tests`, `tests/Doment.Bench.Tests` and
 the walking skeleton's `Doment.Protocol.Tests`, `Doment.Simulation.Tests`, `Doment.Worker.Tests`,
-`Doment.Host.Tests`, `Doment.Client.Tests` and `Doment.EndToEnd.Tests`.
+`Doment.Host.Tests`, `Doment.Client.Tests` and `Doment.EndToEnd.Tests`; M2 adds `src/Doment.Platform.Linux` and
+`tests/Doment.Platform.Linux.Tests`.
 Every project targets `net10.0`; the libraries set `IsAotCompatible`, and `Doment.Server` (`doment-server`),
 `Doment.Cli` (`doment`) and `Doment.Agent` (`doment-agent`) set `PublishAot` and `TrimmerSingleWarn=false`;
 `Doment.Bench` (`doment-bench`) does not. The
@@ -604,8 +615,10 @@ exit 2.
   8-byte header (magic `DM`, version 0, type, a non-zero session id chosen by the client); ten types (Hello,
   Accept, Busy, Fragment, End, Bye, Keepalive, and the Measurement harness's Timing, Probe and ProbeReply), End at 21
   bytes with the worker's encode failures; frames of `width * height * 4` bytes split into fragments of at most
-  1,180 payload bytes, so no datagram exceeds 1,200. The parser never throws: it returns one of fifteen rejection
-  identifiers, which host and client count. Nothing is authenticated.
+  1,180 payload bytes, so no wire-format-0 datagram exceeds 1,200. The parser never throws: it returns one of fifteen
+  rejection identifiers, which host and client count. Since M2 every wire-format-0 datagram travels sealed, after a
+  mutually authenticated handshake, inside a datagram of at most 1,232 bytes (Device identity, pairing and encrypted
+  sessions).
 - **Host session rules** (`Doment.Host.HostEndpoint`): one session at a time; a Hello while idle opens one, any other
   Hello while a session is active gets Busy 1, one out of bounds Busy 2, a capture that cannot start Busy 3; a
   dedicated sender thread sends each ring frame's fragments back to back; when the worker ends, End every 200 ms up
@@ -617,16 +630,20 @@ exit 2.
   once the session starts; reassembly in a 64-frame window; Bye on End, or on a stall of 3 s, `--timeout` or SIGINT
   after the start; one JSON summary line on standard output.
 - **Commands.** `doment-agent listen --port <n> [--bind <ipv4>]`: prints `listening <addr>:<port>`, stops on SIGINT or
-  SIGTERM with End `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage. `doment connect
-  <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`: exit 2 usage, 6 a decoder or presenter
-  that did not start or was lost for good (Measurement harness), 4 no answer, 5 Busy, 3 no End, 1 a corrupt frame, 0
-  otherwise, checked in that order. The Measurement harness section lists the options both commands gained.
+  SIGTERM with End `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage, 3 on a state error (M2).
+  `doment connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`: exit 2 usage, 9 a state
+  error (M2), 6 a decoder or presenter that did not start or was lost for good (Measurement harness), 4 no answer, 7
+  an untrusted host (M2), 8 refused (M2), 5 Busy, 3 no End, 1 a corrupt frame, 0 otherwise, checked in that order.
+  The Measurement harness section lists the options both commands gained; M2 adds `--state-dir` to both and `--host`
+  to `connect` (Device identity, pairing and encrypted sessions, "Commands").
 - **`tools/simulation.sh build`** builds both executables in Debug with `DomentSimulation=true` into
   `artifacts/simulation/bin` and prints that absolute path as its only standard output line (exit 0, 1 build
   failed, 2 usage).
 - **End-to-end tests.** `tests/Doment.EndToEnd.Tests` (linux) builds the simulation executables once per run and puts
   them first on `PATH`; its process tests run agent and client on loopback, and its bench tests run them through the
-  network test bench's clean and impaired (NAT, delay, jitter, 5 % loss) scenarios.
+  network test bench's clean and impaired (NAT, delay, jitter, 5 % loss) scenarios. Since M2 each process test class
+  pairs a template agent and client state directory once and copies them per test, and every process test, bench
+  node and harness node passes a `--state-dir` of its own.
   `tests/build/walking-skeleton.acceptance.sh` checks the release usage lines and the simulation build from outside
   the checkout.
 - **Test time.** With the Measurement harness's tests (its A20, limits 420 s and, after amendment A12, 240 s),
@@ -687,6 +704,60 @@ skeleton, it exists only in simulation builds.
   unknown scenario. The shipped scenarios are `clean` (10 s at 60 frames per second, 64x64, refresh 60) and `offset`
   (`clean` with the client 1,000 s ahead, 5 s); `tests/Doment.EndToEnd.Tests` loads both files, and
   `tests/build/measurement-harness.acceptance.sh` runs the runner.
+
+## Device identity, pairing and encrypted sessions
+
+The M2 epic of that name (`docs/dforge/specs/2026-12-03-device-identity-sessions-design.md`) gives every device a
+P-256 identity, pairs two devices once by comparing a 6-digit code, runs every walking-skeleton session over a
+mutually authenticated handshake with sealed datagrams, and authorises every channel in one policy decision point.
+Like the walking skeleton, its commands exist only in simulation builds.
+
+- **Identity and key storage** (R14). `IDeviceKeyStore` and `IDeviceKey` (Platform seams) never return or write
+  private key material; `Open` and `Sign` return a status, and every status but `Ok` carries the path and the cause.
+  A device id is SHA-256 of the SubjectPublicKeyInfo in RFC 4648 base32 (52 characters); its display form is the
+  first 16 in groups of four. `KeyFileStore` keeps `device-key.pem` (PKCS#8, mode 0600, written to a temporary file
+  and moved into place) in a 0700 state directory, refuses (`Exposed`) a directory or key with any group or other
+  permission bit and never replaces a corrupt or exposed key; secrets live in arrays that are cleared, never in a
+  `string`. The state directory is `--state-dir`, else `$XDG_DATA_HOME/doment/agent` or `.../client`, with
+  `$HOME/.local/share` when `XDG_DATA_HOME` is unset; agent and client have separate identities.
+- **Pairing** (R15, types 30 to 36). Numeric comparison with a commitment: the host commits to its nonce before it
+  sees the client's, so a man in the middle matches the two codes with probability 10^-6 per attempt. Ephemeral P-256
+  key agreement, signatures over the transcript sealed under pairing keys, every host reply cached and resent for a
+  repeated request. The host answers only while `doment-agent pair` holds a pairing window open (`--timeout` 10 to
+  600 s), bound to the first PairHello; both users have 60 s after the code is shown.
+- **Handshake** (R16, types 20 to 26). SIGMA-I: ClientHello (padded to 1,200 bytes, suite list, ephemeral key,
+  optional Retry token), HostHello (connection id, chosen suite, ephemeral key; sealed host identity and signature),
+  ClientFinish (sealed client identity and signature). Suite 1 is the only suite (P-256, ECDSA with SHA-256,
+  HKDF-SHA256, AES-256-GCM). The client pins one paired-hosts entry per connection (`--host`, else the entry recorded
+  at the destination address) and exits 7 on any other key; the host admits a client through the policy decision
+  point's `Control` check, else HandshakeRefused. A pending handshake becomes at most one connection. Limits: 64
+  pending, 4 per source address, 64 new per second, 64 live connections; with 16 or more pending, a ClientHello
+  without a valid token gets an HMAC `Retry` token and no key work.
+- **Record layer** (R16, type 23). A sealed datagram is the 16-byte header (connection id, packet number) as
+  associated data, then the AES-256-GCM ciphertext of one wire-format-0 datagram or an inner message (`Closed`,
+  `Denied`) and its tag: at most 1,232 bytes. Each direction moves to the next epoch secret every 4,194,304 packets;
+  a 1,024-packet replay window; failed opens, replays, other addresses, unknown connections and clear datagrams are
+  dropped and counted. Steady-state sealing and opening allocate nothing (A19).
+- **Paired lists and revocation** (R17). `paired-devices.json` (agent) and `paired-hosts.json` (client, with the
+  address the host was paired at), schema `doment-paired/1`, mode 0600, replaced atomically under `agent.lock` or
+  `client.lock`; the agent fsyncs the directory after each rename. A list that does not parse stops the command; it
+  is never treated as empty. `doment-agent devices revoke` ends the device's connections with `Closed` and end
+  `revoked` within 5 s through the control socket, or edits the file under the lock when no agent runs.
+- **Policy decision point** (R18). `PolicyDecisionPoint.Authorize(DeviceId, Channel)` is the host's only
+  authorisation; its capability source allows every channel to a paired device until M12. `MessageRouter.EntryPoints`
+  maps each message type a client sends to its channel (`Hello` to `Video`; `Keepalive`, `Probe`, `Bye` to
+  `Control`), and the endpoint dispatches only through it; a test fails until a new message type is in the table.
+- **Control socket**: Process model.
+- **Commands.** `doment-agent listen` gains `--state-dir` and `--name`, prints `device <display id> <name>` and per
+  connection and handshake lines, and exits 3 on a state error; `doment-agent pair [--timeout] [--yes]`,
+  `doment-agent devices [revoke <id>]`, `doment pair <ipv4>:<port> [--name] [--yes]`, `doment hosts [remove <id>]`,
+  and `doment connect` with `--host <id>` and exits 9 (state, before anything is sent), 7 (untrusted host) and 8
+  (refused). A release build answers every one of them with its usage line and exit 2 (A31); `--yes` stays
+  simulation-only after Media transport lifts the restriction on the rest.
+- **Build rule.** DOMENT034 keeps `Doment.Protocol` free of pointer-arithmetic library calls that need no `unsafe`
+  keyword (Build properties, diagnostics table). Compiler-generated references count: a `List<T>` collection
+  expression emits `CollectionsMarshal`, and a span collection expression or a `params ReadOnlySpan` call with
+  non-constant elements emits `Unsafe` and `MemoryMarshal`; such code there is written with an array or a loop.
 
 ## CI
 
@@ -814,11 +885,6 @@ variable.
   its `Green`, and removes it from the file's "Applies from M7" paragraph. This subsection stays until that paragraph
   names no measure.
 
-### Device identity, pairing and encrypted sessions
-
-- The build must also reject, inside `Doment.Protocol`, the pointer-arithmetic library calls that need no `unsafe`
-  keyword, without adding an analyzer package or a build-only project reference to it.
-
 ### Clipboard and file transfer protocol
 
 - The path suite (R80) gains a case where a local user plants a link in the destination folder.
@@ -834,6 +900,8 @@ variable.
 ### Host service and session agent (M7)
 
 - The same fault cases for the session agent, and the ring full.
+- A non-exportable CNG key behind `IDeviceKeyStore`, and the control endpoint as a named pipe whose access control
+  admits SYSTEM and administrators only.
 
 ### Windows build and CI
 
@@ -857,8 +925,9 @@ variable.
 
 ### Media transport (M2)
 
-- It replaces wire format version 0 and removes the simulation-only restriction on `listen` and `connect` once
-  sessions are authenticated. Packet marking (R24) builds on `IDatagramSocket`.
+- It replaces wire format version 0, and its format carries the sealed envelope (connection id, packet number, tag)
+  within 1,200 bytes in all (R19). It lifts the simulation-only restriction on `listen`, `connect`, `pair`,
+  `devices` and `hosts` together; `--yes` stays simulation-only. Packet marking (R24) builds on `IDatagramSocket`.
 - It carries Timing and the probe exchange in the format that replaces version 0. Version 0's 100,000-frame bound
   limits a timed run to about 14 minutes at 120 frames per second, short of SM1's 30.
 
@@ -876,6 +945,28 @@ variable.
 ### Statistics and diagnostics (M2, R29)
 
 - It exposes `FrameTimeline` live, during the session, rather than only in the report written at the end.
+- A diagnostic bundle (R30) never includes `device-key.pem` or a paired list's keys.
+
+### The epic that adds a post-quantum suite
+
+- The client lists every suite it supports in ClientHello, and never retries with fewer suites after an
+  unauthenticated refusal.
+- An ML-KEM-768 key share (1,184 bytes) and ciphertext (1,088 bytes) fit neither one-datagram handshake message, so
+  that epic adds handshake fragmentation and limits the host's reply to a multiple of the bytes the client sent.
+
+### Self-hosted server and Encrypted relay (M3)
+
+- The relay routes on the connection id and never sees keys; pairing through the server keeps the code confirmation
+  on a device that is already trusted (R33).
+
+### Linux headless agent (M4)
+
+- Once the service account is fixed, the key file store and the paired lists also check that the state directory and
+  its files are owned by that account, through `Doment.Platform.Linux`.
+
+### Permissions, consent and audit (M12)
+
+- Capabilities are the policy decision point's input and the paired list's next schema version.
 
 ### Video bitstream parsers and Frame pacing logic (M6)
 
