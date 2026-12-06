@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
@@ -405,6 +406,285 @@ public sealed class MediaWorkerTests
     }
 
     // Returns DeviceLost once for each listed capture sequence; the set is shared, so it outlives a recreated instance.
+    [Fact]
+    public void OutcomesInFrameOrder()
+    {
+        // 20,000 kbit/s at 60 frames per second: deltas of 41,666 bytes, key frames four times that.
+        const int Delta = 41_666;
+        using var ring = new MediaRing(8, 4 * Delta);
+        var screen = new SimulatedScreen(new ManualClock());
+        var requests = new EncoderRequests();
+        using var capture = new GatedCapture(new SimulatedCapture(screen));
+        using var worker = new MediaWorker(
+            () => capture,
+            () => new FailingEncoder(new ReferenceEncoder(screen.Clock, TimeSpan.Zero), 20),
+            screen.Clock,
+            ring,
+            Small,
+            41,
+            requests
+        );
+        Assert.Equal(MediaStartStatus.Ok, worker.Start());
+
+        var taken = new List<Taken>();
+        for (uint frame = 0; frame <= 40; frame++)
+        {
+            if (frame == 10)
+            {
+                requests.Merge(new EncoderRequest(1, null, 2, null, false));
+            }
+            else if (frame == 25)
+            {
+                requests.Merge(new EncoderRequest(2, 8000, null, null, false));
+            }
+
+            capture.Step();
+            // The consumer stops taking from frame 22: eight leases fill the ring and frames 30 to 32 find it full.
+            if (frame is < 22 or >= 32)
+            {
+                Take(ring, taken, frame is 32 ? 11 : 1);
+            }
+        }
+
+        Assert.Equal(RingTake.End, ring.Take(Generous, CancellationToken.None, out _));
+        Assert.Equal(EndReason.Done, ring.Ended);
+        Assert.Equal(3, ring.Drops);
+        Assert.Equal(1, worker.EncodeFailures);
+        Assert.Equal(Enumerable.Range(0, 41).Select(n => (uint)n), taken.Select(t => t.Frame));
+        uint previous = 0;
+        foreach (Taken item in taken)
+        {
+            Assert.Equal(capture.TimestampOf(item.Frame), item.CaptureTicks);
+            Assert.Equal(
+                item.Frame < 10 ? 0u
+                    : item.Frame < 25 ? 1u
+                    : 2u,
+                item.RequestNumber
+            );
+            TimingOutcome? outcome = item.Frame switch
+            {
+                10 or 11 => TimingOutcome.Skipped,
+                20 => TimingOutcome.EncodeFailed,
+                >= 30 and <= 32 => TimingOutcome.RingDrop,
+                _ => null,
+            };
+            Assert.Equal(outcome, item.Outcome);
+            Assert.Equal(outcome is null ? RingTake.Lease : RingTake.Outcome, item.Take);
+            if (outcome is not null)
+            {
+                Assert.Equal(0, item.Length);
+                continue;
+            }
+
+            // A delta references the previous encoded frame, whatever was skipped, failed or dropped between.
+            Assert.Equal(item.Frame == 0 ? FrameKind.Key : FrameKind.Delta, item.Kind);
+            Assert.Equal(previous, item.Reference);
+            Assert.Equal(
+                item.Frame == 0 ? 4 * Delta
+                    : item.Frame < 25 ? Delta
+                    : 16_666,
+                item.Length
+            );
+            Assert.True(item.Verified);
+            previous = item.Frame;
+        }
+    }
+
+    [Fact]
+    public void LeasesCarryKind()
+    {
+        using (var ring = new MediaRing(8, 4 * 41_666))
+        {
+            var screen = new SimulatedScreen(new ManualClock());
+            var requests = new EncoderRequests();
+            using var capture = new GatedCapture(new SimulatedCapture(screen));
+            using var worker = new MediaWorker(
+                () => capture,
+                () => new ReferenceEncoder(screen.Clock, TimeSpan.Zero),
+                screen.Clock,
+                ring,
+                Small,
+                8,
+                requests
+            );
+            Assert.Equal(MediaStartStatus.Ok, worker.Start());
+
+            var taken = new List<Taken>();
+            for (uint frame = 0; frame <= 7; frame++)
+            {
+                if (frame == 5)
+                {
+                    requests.Merge(new EncoderRequest(3, null, null, null, true));
+                }
+
+                capture.Step();
+                Take(ring, taken, 1);
+            }
+
+            Assert.Equal(RingTake.End, ring.Take(Generous, CancellationToken.None, out _));
+            Assert.All(taken, t => Assert.Equal(RingTake.Lease, t.Take));
+            Assert.Equal(
+                new[]
+                {
+                    (FrameKind.Key, 0u, 0u),
+                    (FrameKind.Delta, 0u, 0u),
+                    (FrameKind.Delta, 1u, 0u),
+                    (FrameKind.Delta, 2u, 0u),
+                    (FrameKind.Delta, 3u, 0u),
+                    (FrameKind.Key, 5u, 3u),
+                    (FrameKind.Delta, 5u, 3u),
+                    (FrameKind.Delta, 6u, 3u),
+                },
+                taken.Select(t => (t.Kind, t.Reference, t.RequestNumber))
+            );
+            // The key frame used the request.
+            Assert.False(requests.Directive(out _).KeyFrame);
+        }
+
+        // An encoder that takes no directive reports no kind: every lease is a key frame referencing itself.
+        using var plainRing = new MediaRing(8, Small.Width * Small.Height * 4);
+        var plainScreen = new SimulatedScreen(new ManualClock());
+        using var plainCapture = new GatedCapture(new SimulatedCapture(plainScreen));
+        using var plain = new MediaWorker(
+            () => plainCapture,
+            () => new SimulatedEncoder(plainScreen.Clock, TimeSpan.Zero),
+            plainScreen.Clock,
+            plainRing,
+            Small,
+            4,
+            new EncoderRequests()
+        );
+        Assert.Equal(MediaStartStatus.Ok, plain.Start());
+        var plainTaken = new List<Taken>();
+        for (uint frame = 0; frame <= 3; frame++)
+        {
+            plainCapture.Step();
+            Take(plainRing, plainTaken, 1);
+        }
+
+        Assert.Equal(
+            Enumerable.Range(0, 4).Select(n => (RingTake.Lease, FrameKind.Key, (uint)n, (uint)n)),
+            plainTaken.Select(t => (t.Take, t.Kind, t.Frame, t.Reference))
+        );
+    }
+
+    private readonly record struct Taken(
+        RingTake Take,
+        uint Frame,
+        FrameKind Kind,
+        uint Reference,
+        uint RequestNumber,
+        TimingOutcome? Outcome,
+        long CaptureTicks,
+        int Length,
+        bool Verified
+    );
+
+    private static void Take(MediaRing ring, List<Taken> taken, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            RingTake take = ring.Take(Generous, CancellationToken.None, out RingLease lease);
+            Assert.True(take is RingTake.Lease or RingTake.Outcome, $"take {taken.Count} was {take}");
+            taken.Add(
+                new Taken(
+                    take,
+                    lease.FrameNumber,
+                    lease.Kind,
+                    lease.Reference,
+                    lease.RequestNumber,
+                    lease.Outcome,
+                    lease.CaptureTicks,
+                    lease.Bytes.Length,
+                    ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes)
+                )
+            );
+            ring.Release(lease);
+        }
+    }
+
+    // Hands the worker one frame per Step and returns from Step once the worker has finished with that frame.
+    private sealed class GatedCapture(IFrameCapture inner) : IFrameCapture
+    {
+        private readonly SemaphoreSlim _allowed = new(0);
+        private readonly SemaphoreSlim _finished = new(0);
+        private readonly long[] _timestamps = new long[64];
+
+        public CaptureCapabilities Capabilities => inner.Capabilities;
+
+        public long TimestampOf(uint frame) => Volatile.Read(ref _timestamps[frame]);
+
+        public void Step()
+        {
+            _allowed.Release();
+            Assert.True(_finished.Wait(Generous), "the worker did not finish the frame");
+        }
+
+        public CaptureStatus Start(CaptureFormat format) => inner.Start(format);
+
+        public CaptureStatus WaitFrame(TimeSpan timeout, CancellationToken stop, out CapturedFrame frame)
+        {
+            frame = default;
+            try
+            {
+                _allowed.Wait(stop);
+            }
+            catch (OperationCanceledException)
+            {
+                return CaptureStatus.Stopped;
+            }
+
+            CaptureStatus status = inner.WaitFrame(timeout, stop, out frame);
+            if (status == CaptureStatus.Ok)
+            {
+                Volatile.Write(ref _timestamps[frame.Sequence], frame.Timestamp);
+            }
+
+            return status;
+        }
+
+        public void Release(in CapturedFrame frame)
+        {
+            inner.Release(frame);
+            _finished.Release();
+        }
+
+        public void Stop() => inner.Stop();
+
+        public void Dispose()
+        {
+            inner.Dispose();
+        }
+    }
+
+    private sealed class FailingEncoder(ReferenceEncoder inner, long failing) : IRequestEncoder
+    {
+        public EncoderCapabilities Capabilities => inner.Capabilities;
+
+        public CodecStatus Start(VideoFormat format) => inner.Start(format);
+
+        public CodecStatus Encode(in CapturedFrame frame, Span<byte> destination, out int written)
+        {
+            written = 0;
+            return frame.Sequence == failing ? CodecStatus.InvalidData : inner.Encode(frame, destination, out written);
+        }
+
+        public CodecStatus Encode(
+            in CapturedFrame frame,
+            in FrameDirective directive,
+            Span<byte> destination,
+            out EncodedFrame encoded
+        )
+        {
+            encoded = default;
+            return frame.Sequence == failing ? CodecStatus.InvalidData : inner.Encode(frame, directive, destination, out encoded);
+        }
+
+        public void Stop() => inner.Stop();
+
+        public void Dispose() => inner.Dispose();
+    }
+
     private sealed class LosingEncoder(IVideoEncoder inner, HashSet<long> losses) : IVideoEncoder
     {
         public EncoderCapabilities Capabilities => inner.Capabilities;

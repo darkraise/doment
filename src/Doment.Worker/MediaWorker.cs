@@ -11,7 +11,8 @@ public sealed class MediaWorker(
     IMonotonicClock clock,
     MediaRing ring,
     CaptureFormat format,
-    uint frames
+    uint frames,
+    EncoderRequests? requests = null
 ) : IDisposable
 {
     private const int LostInARow = 3;
@@ -152,20 +153,57 @@ public sealed class MediaWorker(
                     }
 
                     bool encoderGone = false;
-                    if (ring.TryAcquire(out RingSlot slot))
+                    uint number = (uint)frame.Sequence;
+                    uint requestNumber = 0;
+                    if (requests is not null && requests.TrySkip(out requestNumber))
                     {
-                        CodecStatus encoded = _encoder!.Encode(frame, slot.Bytes, out int written);
+                        ring.PublishOutcome(number, TimingOutcome.Skipped, frame.Timestamp, requestNumber);
+                    }
+                    else if (ring.TryAcquire(out RingSlot slot))
+                    {
+                        CodecStatus encoded;
+                        int written;
+                        FrameKind kind = FrameKind.Key;
+                        uint reference = number;
+                        if (requests is null)
+                        {
+                            encoded = _encoder!.Encode(frame, slot.Bytes, out written);
+                        }
+                        else
+                        {
+                            FrameDirective directive = requests.Directive(out requestNumber);
+                            if (_encoder is IRequestEncoder requestEncoder)
+                            {
+                                encoded = requestEncoder.Encode(frame, directive, slot.Bytes, out EncodedFrame made);
+                                written = made.Written;
+                                kind = made.Kind;
+                                reference = made.Reference;
+                            }
+                            else
+                            {
+                                encoded = _encoder!.Encode(frame, slot.Bytes, out written);
+                            }
+
+                            if (encoded == CodecStatus.Ok)
+                            {
+                                requests.Used(kind);
+                            }
+                        }
+
                         if (encoded == CodecStatus.Ok)
                         {
                             encoderLost = 0;
                             ring.Publish(
                                 slot,
-                                (uint)frame.Sequence,
+                                number,
                                 written,
                                 first: true,
                                 last: true,
                                 frame.Timestamp,
-                                clock.Now
+                                clock.Now,
+                                kind,
+                                reference,
+                                requestNumber
                             );
                             published++;
                             if (published == SteadyFrom)
@@ -184,11 +222,20 @@ public sealed class MediaWorker(
                         {
                             ring.Abandon(slot);
                             Interlocked.Increment(ref _encodeFailures);
+                            if (requests is not null)
+                            {
+                                ring.PublishOutcome(number, TimingOutcome.EncodeFailed, frame.Timestamp, requestNumber);
+                            }
+
                             if (encoded == CodecStatus.DeviceLost)
                             {
                                 encoderGone = ++encoderLost == LostInARow || !RecreateEncoder();
                             }
                         }
+                    }
+                    else if (requests is not null)
+                    {
+                        ring.PublishOutcome(number, TimingOutcome.RingDrop, frame.Timestamp, requestNumber);
                     }
 
                     capture.Release(frame);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Doment.Core.Seams;
 using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 
@@ -286,5 +287,92 @@ public sealed class MediaRingTests
             Assert.True(ring.TryAcquire(out _), $"slot {i} of 8 after 100 cycles");
         }
         Assert.Equal(0, ring.Drops);
+    }
+
+    [Fact]
+    public void OutcomesMergeInFrameOrder()
+    {
+        using var ring = new MediaRing(8, 64);
+        Assert.Throws<ArgumentOutOfRangeException>(() => ring.PublishOutcome(0, TimingOutcome.Sent, 0, 0));
+
+        Assert.True(ring.TryAcquire(out RingSlot first));
+        ring.Publish(first, 0, 16, true, true, captureTicks: 100, encodedTicks: 150);
+        ring.PublishOutcome(1, TimingOutcome.Skipped, captureTicks: 200, requestNumber: 4);
+        ring.PublishOutcome(2, TimingOutcome.EncodeFailed, captureTicks: 300, requestNumber: 4);
+        Assert.True(ring.TryAcquire(out RingSlot second));
+        ring.Publish(second, 3, 24, true, true, 400, 450, FrameKind.Recovery, reference: 0, requestNumber: 5);
+        ring.PublishOutcome(4, TimingOutcome.RingDrop, captureTicks: 500, requestNumber: 5);
+        ring.Complete(EndReason.Done);
+
+        Assert.Equal(RingTake.Lease, ring.Take(Generous, CancellationToken.None, out RingLease lease));
+        Assert.Equal(
+            (0u, FrameKind.Key, 0u, 0u, 16),
+            (lease.FrameNumber, lease.Kind, lease.Reference, lease.RequestNumber, lease.Bytes.Length)
+        );
+        Assert.Null(lease.Outcome);
+        ring.Release(lease);
+
+        Assert.Equal(RingTake.Outcome, ring.Take(Generous, CancellationToken.None, out lease));
+        Assert.Equal(
+            (1u, TimingOutcome.Skipped, 200L, 4u),
+            (lease.FrameNumber, lease.Outcome, lease.CaptureTicks, lease.RequestNumber)
+        );
+        Assert.True(lease.Bytes.IsEmpty);
+        // An outcome holds no slot: releasing it, even twice, changes nothing.
+        ring.Release(lease);
+        ring.Release(lease);
+
+        Assert.Equal(RingTake.Outcome, ring.Take(Generous, CancellationToken.None, out lease));
+        Assert.Equal(
+            (2u, TimingOutcome.EncodeFailed, 300L, 4u),
+            (lease.FrameNumber, lease.Outcome, lease.CaptureTicks, lease.RequestNumber)
+        );
+
+        Assert.Equal(RingTake.Lease, ring.Take(Generous, CancellationToken.None, out lease));
+        Assert.Equal(
+            (3u, FrameKind.Recovery, 0u, 5u, 24),
+            (lease.FrameNumber, lease.Kind, lease.Reference, lease.RequestNumber, lease.Bytes.Length)
+        );
+        ring.Release(lease);
+
+        Assert.Equal(RingTake.Outcome, ring.Take(Generous, CancellationToken.None, out lease));
+        Assert.Equal(
+            (4u, TimingOutcome.RingDrop, 500L, 5u),
+            (lease.FrameNumber, lease.Outcome, lease.CaptureTicks, lease.RequestNumber)
+        );
+        Assert.Equal(RingTake.End, ring.Take(Generous, CancellationToken.None, out _));
+        Assert.Equal(0, ring.Drops);
+
+        // A waiting Take wakes for an outcome, and taking outcomes allocates nothing.
+        using var waiting = new MediaRing(8, 64);
+        var producer = new Thread(() =>
+        {
+            Thread.Sleep(50);
+            waiting.PublishOutcome(7, TimingOutcome.Skipped, 0, 0);
+        });
+        producer.Start();
+        Assert.Equal(RingTake.Outcome, waiting.Take(Generous, CancellationToken.None, out lease));
+        Assert.Equal(7u, lease.FrameNumber);
+        producer.Join();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (uint i = 0; i < 1000; i++)
+        {
+            waiting.PublishOutcome(i, TimingOutcome.RingDrop, i, i);
+            waiting.Take(Generous, CancellationToken.None, out lease);
+            waiting.Release(lease);
+        }
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        // The queue is bounded: a consumer that never takes loses the oldest outcomes.
+        for (uint i = 0; i < 70; i++)
+        {
+            waiting.PublishOutcome(i, TimingOutcome.RingDrop, 0, 0);
+        }
+        var kept = new List<uint>();
+        while (waiting.Take(TimeSpan.Zero, CancellationToken.None, out lease) == RingTake.Outcome)
+        {
+            kept.Add(lease.FrameNumber);
+        }
+        Assert.Equal(Enumerable.Range(6, 64).Select(n => (uint)n), kept);
     }
 }

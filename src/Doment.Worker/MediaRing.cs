@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Doment.Core;
+using Doment.Core.Seams;
 using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 
@@ -11,6 +12,7 @@ public enum RingTake
     Timeout,
     End,
     Stopped,
+    Outcome,
 }
 
 public readonly struct RingSlot
@@ -41,7 +43,10 @@ public readonly struct RingLease
         bool first,
         bool last,
         long captureTicks,
-        long encodedTicks
+        long encodedTicks,
+        FrameKind kind,
+        uint reference,
+        uint requestNumber
     )
     {
         _buffer = buffer;
@@ -52,6 +57,19 @@ public readonly struct RingLease
         Last = last;
         CaptureTicks = captureTicks;
         EncodedTicks = encodedTicks;
+        Kind = kind;
+        Reference = reference;
+        RequestNumber = requestNumber;
+    }
+
+    internal RingLease(uint frameNumber, TimingOutcome outcome, long captureTicks, uint requestNumber)
+    {
+        _buffer = [];
+        Index = -1;
+        FrameNumber = frameNumber;
+        Outcome = outcome;
+        CaptureTicks = captureTicks;
+        RequestNumber = requestNumber;
     }
 
     public uint FrameNumber { get; }
@@ -64,6 +82,16 @@ public readonly struct RingLease
 
     public bool Last { get; }
 
+    public FrameKind Kind { get; }
+
+    public uint Reference { get; }
+
+    // The newest request the encoder had read when it made, skipped or failed this frame.
+    public uint RequestNumber { get; }
+
+    // Set only for RingTake.Outcome: a captured frame that produced no lease, and why.
+    public TimingOutcome? Outcome { get; }
+
     public ReadOnlySpan<byte> Bytes => _buffer.AsSpan(0, _length);
 
     internal int Index { get; }
@@ -72,6 +100,9 @@ public readonly struct RingLease
 // One producer thread and one consumer thread. Every state change happens under one lock and allocates nothing.
 public sealed class MediaRing : IDisposable
 {
+    // A consumer that stops taking for longer than this many lease-less frames loses the oldest outcomes.
+    private const int OutcomeCapacity = 64;
+
     private enum SlotState : byte
     {
         Free,
@@ -90,12 +121,21 @@ public sealed class MediaRing : IDisposable
     private readonly bool[] _lasts;
     private readonly long[] _captureTicks;
     private readonly long[] _encodedTicks;
+    private readonly FrameKind[] _kinds;
+    private readonly uint[] _references;
+    private readonly uint[] _requestNumbers;
+    private readonly uint[] _outcomeFrames = new uint[OutcomeCapacity];
+    private readonly TimingOutcome[] _outcomes = new TimingOutcome[OutcomeCapacity];
+    private readonly long[] _outcomeCaptureTicks = new long[OutcomeCapacity];
+    private readonly uint[] _outcomeRequestNumbers = new uint[OutcomeCapacity];
     private readonly int[] _free;
     private readonly int[] _published;
     private int _freeHead;
     private int _freeCount;
     private int _publishedHead;
     private int _publishedCount;
+    private int _outcomeHead;
+    private int _outcomeCount;
     private long _drops;
     private EndReason? _ended;
     private CancellationToken _registeredToken;
@@ -116,6 +156,9 @@ public sealed class MediaRing : IDisposable
         _lasts = new bool[slots];
         _captureTicks = new long[slots];
         _encodedTicks = new long[slots];
+        _kinds = new FrameKind[slots];
+        _references = new uint[slots];
+        _requestNumbers = new uint[slots];
         _free = new int[slots];
         _published = new int[slots];
         for (int i = 0; i < slots; i++)
@@ -167,7 +210,10 @@ public sealed class MediaRing : IDisposable
         bool first,
         bool last,
         long captureTicks,
-        long encodedTicks
+        long encodedTicks,
+        FrameKind kind = FrameKind.Key,
+        uint? reference = null,
+        uint requestNumber = 0
     )
     {
         int index = slot.Index;
@@ -186,9 +232,40 @@ public sealed class MediaRing : IDisposable
             _lasts[index] = last;
             _captureTicks[index] = captureTicks;
             _encodedTicks[index] = encodedTicks;
+            _kinds[index] = kind;
+            _references[index] = reference ?? frameNumber;
+            _requestNumbers[index] = requestNumber;
             _states[index] = SlotState.Published;
             _published[(_publishedHead + _publishedCount) % _published.Length] = index;
             _publishedCount++;
+        }
+
+        _signal.Set();
+    }
+
+    // A captured frame that produced no lease. The producer reports frames in frame-number order, leases and
+    // outcomes alike, so Take can merge the two queues by their heads.
+    public void PublishOutcome(uint frameNumber, TimingOutcome outcome, long captureTicks, uint requestNumber)
+    {
+        if (outcome is not (TimingOutcome.Skipped or TimingOutcome.RingDrop or TimingOutcome.EncodeFailed))
+        {
+            throw new ArgumentOutOfRangeException(nameof(outcome));
+        }
+
+        lock (_gate)
+        {
+            if (_outcomeCount == OutcomeCapacity)
+            {
+                _outcomeHead = (_outcomeHead + 1) % OutcomeCapacity;
+                _outcomeCount--;
+            }
+
+            int tail = (_outcomeHead + _outcomeCount) % OutcomeCapacity;
+            _outcomeFrames[tail] = frameNumber;
+            _outcomes[tail] = outcome;
+            _outcomeCaptureTicks[tail] = captureTicks;
+            _outcomeRequestNumbers[tail] = requestNumber;
+            _outcomeCount++;
         }
 
         _signal.Set();
@@ -235,6 +312,22 @@ public sealed class MediaRing : IDisposable
 
             lock (_gate)
             {
+                if (
+                    _outcomeCount > 0
+                    && (_publishedCount == 0 || _outcomeFrames[_outcomeHead] < _frameNumbers[_published[_publishedHead]])
+                )
+                {
+                    lease = new RingLease(
+                        _outcomeFrames[_outcomeHead],
+                        _outcomes[_outcomeHead],
+                        _outcomeCaptureTicks[_outcomeHead],
+                        _outcomeRequestNumbers[_outcomeHead]
+                    );
+                    _outcomeHead = (_outcomeHead + 1) % OutcomeCapacity;
+                    _outcomeCount--;
+                    return RingTake.Outcome;
+                }
+
                 if (_publishedCount > 0)
                 {
                     int index = _published[_publishedHead];
@@ -249,7 +342,10 @@ public sealed class MediaRing : IDisposable
                         _firsts[index],
                         _lasts[index],
                         _captureTicks[index],
-                        _encodedTicks[index]
+                        _encodedTicks[index],
+                        _kinds[index],
+                        _references[index],
+                        _requestNumbers[index]
                     );
                     return RingTake.Lease;
                 }
@@ -282,6 +378,11 @@ public sealed class MediaRing : IDisposable
     public void Release(in RingLease lease)
     {
         int index = lease.Index;
+        if (index < 0)
+        {
+            return;
+        }
+
         lock (_gate)
         {
             if (_states[index] != SlotState.Leased)
