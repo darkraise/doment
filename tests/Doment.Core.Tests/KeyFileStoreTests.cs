@@ -6,6 +6,7 @@ using Doment.Core.Security;
 namespace Doment.Core.Tests;
 
 [UnsupportedOSPlatform("windows")]
+[Collection(TimedGroup.Name)]
 public sealed class KeyFileStoreTests : DeviceKeyStoreContract, IDisposable
 {
     private const UnixFileMode Mode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;

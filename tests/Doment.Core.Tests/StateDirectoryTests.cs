@@ -3,6 +3,7 @@ using Doment.Core.Security;
 
 namespace Doment.Core.Tests;
 
+[Collection(TimedGroup.Name)]
 public sealed class StateDirectoryTests : IDisposable
 {
     private readonly string root = Directory.CreateTempSubdirectory("doment-state-").FullName;
