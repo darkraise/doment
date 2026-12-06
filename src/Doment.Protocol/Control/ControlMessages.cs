@@ -57,6 +57,13 @@ public static class ControlLimits
     public const int MaxFrameLength = 4096;
     public const int MaxFrameBytes = PrefixBytes + MaxFrameLength;
     public const int DeviceIdBytes = 52;
+
+    // A pairing code is six decimal digits.
+    public const uint MaxCode = 999_999;
+
+    // The seconds of 0001-01-01T00:00:00Z and 9999-12-31T23:59:59Z, the range a DateTimeOffset holds.
+    public const long MinPairedAt = -62_135_596_800;
+    public const long MaxPairedAt = 253_402_300_799;
 }
 
 public readonly ref struct ControlMessage

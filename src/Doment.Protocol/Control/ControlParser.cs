@@ -108,6 +108,7 @@ public static class ControlParser
             || !body.TryUInt32(out uint code)
             || !body.TryText(out var name)
             || !body.AtEnd
+            || code > ControlLimits.MaxCode
         )
         {
             return ControlRejection.Body;
@@ -164,6 +165,7 @@ public static class ControlParser
             || !body.TryInt64(out long pairedAt)
             || !body.TryText(out var name)
             || !body.AtEnd
+            || pairedAt is < ControlLimits.MinPairedAt or > ControlLimits.MaxPairedAt
         )
         {
             return ControlRejection.Body;
@@ -206,7 +208,8 @@ public static class ControlParser
         }
 
         bool noDevice = !deviceId.ContainsAnyExcept((byte)0);
-        bool deviceValid = noDevice ? name.IsEmpty : IsDeviceId(deviceId) && DeviceName.IsValid(name);
+        bool needsDevice = outcome is (byte)RevokeOutcome.Revoked or (byte)RevokeOutcome.ListNotWritten;
+        bool deviceValid = noDevice ? name.IsEmpty && !needsDevice : IsDeviceId(deviceId) && DeviceName.IsValid(name);
         if (!deviceValid || !Utf8.IsValid(path) || !Utf8.IsValid(cause))
         {
             return ControlRejection.Text;

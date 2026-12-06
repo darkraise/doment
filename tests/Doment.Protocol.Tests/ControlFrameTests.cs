@@ -46,6 +46,10 @@ public sealed class ControlFrameTests
             { "OpenPairing with 3 body bytes", ControlRejection.Body, "body" },
             { "PairingRequest with a bad name", ControlRejection.Text, "text" },
             { "PairingResult with outcome 8", ControlRejection.Outcome, "outcome" },
+            { "PairingRequest with code 1000000", ControlRejection.Body, "body" },
+            { "Device paired after year 9999", ControlRejection.Body, "body" },
+            { "RevokeResult Revoked with no device", ControlRejection.Text, "text" },
+            { "RevokeResult ListNotWritten with no device", ControlRejection.Text, "text" },
         };
 
     private static IEnumerable<byte[]> All() => Frames.Select(row => Build((string)row.Data));
@@ -247,8 +251,22 @@ public sealed class ControlFrameTests
                 byte[] result = Build("PairingResult");
                 result[3] = 8;
                 return result;
+            case "PairingRequest with code 1000000":
+                return Written(f => ControlWriter.WritePairingRequest(f, DeviceId, 1_000_000, Name));
+            case "Device paired after year 9999":
+                return Written(f => ControlWriter.WriteDevice(f, DeviceId, 253402300800, Name));
+            case "RevokeResult Revoked with no device":
+                return Written(f => ControlWriter.WriteRevokeResult(f, RevokeOutcome.Revoked, 1, [], [], Path, Cause));
+            case "RevokeResult ListNotWritten with no device":
+                return Written(f => ControlWriter.WriteRevokeResult(f, RevokeOutcome.ListNotWritten, 1, [], [], Path, Cause));
             default:
                 throw new ArgumentOutOfRangeException(nameof(name), name, null);
         }
+    }
+
+    private static byte[] Written(Func<byte[], int> write)
+    {
+        var frame = new byte[4098];
+        return frame[..write(frame)];
     }
 }
