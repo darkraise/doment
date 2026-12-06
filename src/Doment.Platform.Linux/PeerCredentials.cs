@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 
@@ -38,7 +37,8 @@ public static partial class PeerCredentials
             return false;
         }
 
-        uint value = BinaryPrimitives.ReadUInt32LittleEndian(buffer[4..]);
+        // struct ucred is in the host's byte order.
+        uint value = BitConverter.ToUInt32(buffer[4..]);
         if (value == uint.MaxValue)
         {
             return false;
