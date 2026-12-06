@@ -59,17 +59,29 @@ timed() {
 t_A16() {
   local line proj name rest dir
   local -a args
-  for line in "src/Doment.Agent/Doment.Agent.csproj doment-agent listen --port 9300" \
-    "src/Doment.Cli/Doment.Cli.csproj doment connect 127.0.0.1:9300 --frames 1"; do
-    read -r proj name rest <<<"$line"
-    read -r -a args <<<"$rest"
-    case_ "release $name ${args[*]}"
+  # A31: every command and option the simulation build adds answers with the release usage line too.
+  for proj in src/Doment.Agent/Doment.Agent.csproj src/Doment.Cli/Doment.Cli.csproj; do
+    name=doment-agent
+    [[ $proj == src/Doment.Cli/* ]] && name=doment
+    case_ "release build of $name"
     dir=$OUTSIDE/release-$name
     if ! (cd "$REPO_ROOT" && timeout 900 dotnet build "$proj" -c Release -o "$dir" --disable-build-servers -nologo -v q) \
       > "$OUTSIDE/build.log" 2>&1; then
       note "the release build of $proj failed: $(tail -n 5 "$OUTSIDE/build.log" | cut -c1-300)"
       continue
     fi
+  done
+  for line in "doment-agent listen --port 9300" "doment-agent pair" "doment-agent devices" \
+    "doment-agent listen --state-dir x" "doment-agent pair --yes" "doment connect 127.0.0.1:9300 --frames 1" \
+    "doment pair" "doment hosts" "doment connect --host x"; do
+    read -r name rest <<<"$line"
+    read -r -a args <<<"$rest"
+    case_ "release $name ${args[*]}"
+    dir=$OUTSIDE/release-$name
+    [[ -x $dir/$name ]] || {
+      note "$dir/$name is not an executable"
+      continue
+    }
     timed 10 "$dir/$name" "${args[@]}"
     eq "$RC" 2 "exit code"
     eq "$ERR" "usage: $name [--version | --help]" "standard error"
@@ -102,7 +114,7 @@ t_A19() {
 # ---------------------------------------------------------------------------
 
 declare -A DESC=(
-  [A16]="a release build answers listen and connect with its usage line"
+  [A16]="a release build answers listen, pair, devices, connect and hosts with its usage line"
   [A19]="tools/simulation.sh build from outside the checkout"
 )
 

@@ -77,7 +77,7 @@ t_A16() {
   "seed": 1,
   "networks": [{ "name": "lan", "subnet": "10.0.0.0/24" }],
   "nodes": [
-    { "name": "agent", "network": "lan", "address": "10.0.0.1", "command": ["doment-agent", "listen", "--port", "9300"] },
+    { "name": "agent", "network": "lan", "address": "10.0.0.1", "command": ["sh", "-c", "(i=0; until doment-agent pair --yes --state-dir st; [ \"$?\" -ne 1 ]; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; sleep 0.05; done) & exec doment-agent listen --port 9300 --state-dir st"] },
     { "name": "client", "network": "lan", "address": "10.0.0.2", "command": ["true"], "wait": true }
   ]
 }
