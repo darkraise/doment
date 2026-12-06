@@ -288,7 +288,7 @@ public sealed class WalkingSkeletonAcceptance
     }
 
     public static TheoryData<string> OutOfBoundsHellos =>
-        ["frames 0", "frames 100001", "fps 9", "fps 121", "width 0", "width 257", "height 0", "height 257"];
+        ["frames 0", "frames 432001", "fps 9", "fps 121", "width 0", "width 257", "height 0", "height 257"];
 
     [Theory]
     [MemberData(nameof(OutOfBoundsHellos))]
@@ -301,7 +301,7 @@ public sealed class WalkingSkeletonAcceptance
         byte[] hello = which switch
         {
             "frames 0" => HelloOf(0x11223344, 0, 60, 64, 64),
-            "frames 100001" => HelloOf(0x11223344, 100001, 60, 64, 64),
+            "frames 432001" => HelloOf(0x11223344, 432001, 60, 64, 64),
             "fps 9" => HelloOf(0x11223344, 100, 9, 64, 64),
             "fps 121" => HelloOf(0x11223344, 100, 121, 64, 64),
             "width 0" => HelloOf(0x11223344, 100, 60, 0, 64),

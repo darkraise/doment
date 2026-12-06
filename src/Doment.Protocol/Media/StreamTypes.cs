@@ -29,10 +29,13 @@ public readonly record struct StreamParameters(
 )
 {
     public bool InBounds =>
-        Frames is >= 1 and <= SkeletonLimits.MaxFrames
+        Frames is >= 1 and <= MediaLimits.MaxFrames
         && FramesPerSecond is >= SkeletonLimits.MinFramesPerSecond and <= SkeletonLimits.MaxFramesPerSecond
         && Width is >= 1 and <= SkeletonLimits.MaxSide
-        && Height is >= 1 and <= SkeletonLimits.MaxSide;
+        && Height is >= 1 and <= SkeletonLimits.MaxSide
+        && BitrateKbps >= MediaLimits.MinBitrateKbps
+        && BitrateKbps <= MaxBitrateKbps
+        && MaxBitrateKbps <= MediaLimits.MaxBitrateKbps;
 
     public int FrameBytes => Width * Height * 4;
 }
