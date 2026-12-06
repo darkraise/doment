@@ -1,5 +1,6 @@
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Protocol.Secure;
 
 namespace Doment.Host;
 
@@ -12,7 +13,11 @@ public sealed class HostSecurity(
 {
     public IDeviceKey Key { get; } = key ?? throw new ArgumentNullException(nameof(key));
 
-    public byte[] Name { get; } = name ?? throw new ArgumentNullException(nameof(name));
+    // Checked here, not at the first PairHello, which would throw on the receive thread.
+    public byte[] Name { get; } =
+        DeviceName.IsValid(name ?? throw new ArgumentNullException(nameof(name)))
+            ? name
+            : throw new ArgumentException("name breaks the device name rules", nameof(name));
 
     public IPairedDeviceStore Devices { get; } = devices ?? throw new ArgumentNullException(nameof(devices));
 
