@@ -6,3 +6,5 @@ public enum FrameKind : byte
     Key,
     Recovery,
 }
+
+public readonly record struct EncoderRequest(uint Number, int? TargetKbps, int? Skip, uint? RecoverFrom, bool KeyFrame);
