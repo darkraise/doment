@@ -16,6 +16,20 @@ public sealed class RecordLayerTests
     );
 
     [Fact]
+    public void LabelsAreTheSpecs()
+    {
+        Assert.Equal("doment v1 key"u8, KeySchedule.KeyLabel);
+        Assert.Equal("doment v1 iv"u8, KeySchedule.IvLabel);
+        Assert.Equal("doment v1 update"u8, KeySchedule.UpdateLabel);
+        Assert.Equal("doment v1 c2h"u8, KeySchedule.ClientToHostLabel);
+        Assert.Equal("doment v1 h2c"u8, KeySchedule.HostToClientLabel);
+        Assert.Equal("doment v1 hs h2c key"u8, KeySchedule.HandshakeHostToClientKeyLabel);
+        Assert.Equal("doment v1 hs h2c iv"u8, KeySchedule.HandshakeHostToClientIvLabel);
+        Assert.Equal("doment v1 pair c2h key"u8, KeySchedule.PairClientToHostKeyLabel);
+        Assert.Equal("doment v1 pair c2h iv"u8, KeySchedule.PairClientToHostIvLabel);
+    }
+
+    [Fact]
     public void NoSealerAfterDiscard()
     {
         RecordDirection direction = RecordDirection.Create(Secret);
@@ -277,7 +291,7 @@ public sealed class RecordLayerTests
         for (int i = 0; i < epoch; i++)
         {
             var next = new byte[32];
-            KeySchedule.Expand(secret, KeySchedule.UpdateLabel, next);
+            KeySchedule.Expand(secret, "doment v1 update"u8, next);
             secret = next;
         }
 
@@ -288,8 +302,8 @@ public sealed class RecordLayerTests
     {
         var key = new byte[32];
         var iv = new byte[12];
-        KeySchedule.Expand(epochSecret, KeySchedule.KeyLabel, key);
-        KeySchedule.Expand(epochSecret, KeySchedule.IvLabel, iv);
+        KeySchedule.Expand(epochSecret, "doment v1 key"u8, key);
+        KeySchedule.Expand(epochSecret, "doment v1 iv"u8, iv);
 
         var nonce = (byte[])iv.Clone();
         var number = new byte[8];
