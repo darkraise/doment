@@ -99,6 +99,29 @@ public sealed class RecoveryTracker
         Resolve(lossTimerTicks, now);
     }
 
+    // The earliest time Advance or TryWriteRecover has something to do: the next Recover of an episode, or the loss
+    // timer of a held frame whose reference has not arrived. long.MaxValue for neither.
+    public long NextDue(long lossTimerTicks)
+    {
+        long due = _recovering ? _recoverDue : long.MaxValue;
+        if (!_any)
+        {
+            return due;
+        }
+        for (uint frame = Oldest; ; frame++)
+        {
+            ref Slot slot = ref _slots[frame % Window];
+            if (slot.Frame == frame && slot.State == State.Held && ReferenceState(slot) == State.None)
+            {
+                due = Math.Min(due, slot.FirstPacketAt + lossTimerTicks);
+            }
+            if (frame == _newest)
+            {
+                return due;
+            }
+        }
+    }
+
     public bool TryTakeDecodable(out uint frame)
     {
         if (_decodable > 0)

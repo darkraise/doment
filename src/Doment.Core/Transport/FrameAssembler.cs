@@ -89,6 +89,24 @@ public sealed class FrameAssembler
     // max(5 ms, 2 × the reordering depth over the last second).
     public long LossTimerTicks => Math.Max(_minimumTimer, 2 * (_depthCount > 0 ? _depth[_depthHead] : 0));
 
+    // The earliest time Advance loses a frame: long.MaxValue while no incomplete frame's loss timer runs.
+    public long NextDue
+    {
+        get
+        {
+            long due = long.MaxValue;
+            long timer = LossTimerTicks;
+            foreach (Slot slot in _slots)
+            {
+                if (slot.InUse && !slot.Complete && slot.TimerStarted)
+                {
+                    due = Math.Min(due, slot.TimerStart + timer);
+                }
+            }
+            return due;
+        }
+    }
+
     public AssembleStatus Add(in MediaMessage media, ulong packetNumber, long now)
     {
         TrackReordering(packetNumber, now);
@@ -191,19 +209,23 @@ public sealed class FrameAssembler
             if (slot.InUse && slot.Complete && !slot.Taken && slot.Frame == number)
             {
                 slot.Taken = true;
-                frame = new AssembledFrame(
-                    slot.Frame,
-                    slot.Key,
-                    slot.Recovery,
-                    slot.Reference,
-                    slot.Bytes.AsSpan(0, (int)slot.FrameBytes),
-                    slot.UsedParity,
-                    slot.FirstPacketAt
-                );
+                frame = slot.Assembled;
                 return true;
             }
         }
         frame = default;
+        return false;
+    }
+
+    // A complete frame stays readable in its buffer until Release, or until a ninth frame's packet takes the buffer.
+    public bool TryRead(uint frame, out AssembledFrame assembled)
+    {
+        if (Find(frame) is { Complete: true } slot)
+        {
+            assembled = slot.Assembled;
+            return true;
+        }
+        assembled = default;
         return false;
     }
 
@@ -435,6 +457,9 @@ public sealed class FrameAssembler
         public int Blocks;
         public int CompleteBlocks;
         public FramePlan Plan;
+
+        public AssembledFrame Assembled =>
+            new(Frame, Key, Recovery, Reference, Bytes.AsSpan(0, (int)FrameBytes), UsedParity, FirstPacketAt);
 
         public void Reset(uint frame, in MediaMessage media, long now)
         {

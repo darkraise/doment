@@ -43,6 +43,22 @@ public sealed class FeedbackBuilder
     // after more than 4,096 packets went unreported.
     public long LateArrivals { get; private set; }
 
+    // The earliest time TryWrite has a Feedback: long.MinValue for one that waits for nothing, long.MaxValue while
+    // every packet seen was reported.
+    public long NextDue
+    {
+        get
+        {
+            if (!_started || _next > _highest)
+            {
+                return long.MaxValue;
+            }
+            long cadence = _more || !_written ? long.MinValue : _lastWrite + _interval;
+            int slot = (int)(_next & Mask);
+            return _received[slot] ? cadence : Math.Max(cadence, _times[slot] + _lossTimer);
+        }
+    }
+
     public void SetLossTimer(long ticks)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(ticks);

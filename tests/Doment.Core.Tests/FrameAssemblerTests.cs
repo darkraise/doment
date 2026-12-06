@@ -47,7 +47,11 @@ public sealed class FrameAssemblerTests
             Assert.Equal(0, frame.FirstPacketAt);
             Assert.False(assembler.TryTakeComplete(out _));
             Assert.False(assembler.TryTakeLost(out _));
+            Assert.True(assembler.TryRead(5, out AssembledFrame again));
+            Assert.True(again.Bytes.SequenceEqual(original));
+            Assert.Equal(lose, again.UsedParity);
             assembler.Release(5);
+            Assert.False(assembler.TryRead(5, out _));
         }
         Assert.Equal(2, plan.Blocks);
     }
