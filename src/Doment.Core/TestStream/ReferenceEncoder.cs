@@ -1,0 +1,191 @@
+using System.Buffers.Binary;
+using Doment.Core.Seams;
+using Doment.Core.Transport;
+
+namespace Doment.Core.TestStream;
+
+public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing) : IRequestEncoder
+{
+    private const int DefaultTargetKbps = 20_000;
+    private const int MinFramesPerSecond = 10;
+    private const int KeyFrameFactor = 4;
+
+    private readonly long _processingTicks = Timeouts.Ticks(processing, clock.Frequency);
+    private bool _started;
+    private int _framesPerSecond;
+    private int _targetKbps = DefaultTargetKbps;
+    private bool _anyEncoded;
+    private uint _previous;
+
+    public EncoderCapabilities Capabilities { get; } = new(256, 256, 120);
+
+    public CodecStatus Start(VideoFormat format)
+    {
+        if (
+            format.Width < 1
+            || format.Height < 1
+            || format.FramesPerSecond < MinFramesPerSecond
+            || format.Width > Capabilities.MaxWidth
+            || format.Height > Capabilities.MaxHeight
+            || format.FramesPerSecond > Capabilities.MaxFramesPerSecond
+        )
+        {
+            return CodecStatus.Unsupported;
+        }
+
+        _framesPerSecond = format.FramesPerSecond;
+        _targetKbps = DefaultTargetKbps;
+        _anyEncoded = false;
+        _started = true;
+        return CodecStatus.Ok;
+    }
+
+    public CodecStatus Encode(in CapturedFrame frame, Span<byte> destination, out int written)
+    {
+        CodecStatus status = Encode(frame, default, destination, out EncodedFrame encoded);
+        written = encoded.Written;
+        return status;
+    }
+
+    public CodecStatus Encode(
+        in CapturedFrame frame,
+        in FrameDirective directive,
+        Span<byte> destination,
+        out EncodedFrame encoded
+    )
+    {
+        encoded = default;
+        long began = clock.Now;
+        if (!_started)
+        {
+            return CodecStatus.Unavailable;
+        }
+
+        if (directive.TargetKbps > 0)
+        {
+            _targetKbps = directive.TargetKbps;
+        }
+        uint number = (uint)frame.Sequence;
+        FrameKind kind = FrameKind.Delta;
+        uint reference = _previous;
+        if (!_anyEncoded || directive.KeyFrame || directive.RecoverFrom >= number)
+        {
+            kind = FrameKind.Key;
+            reference = number;
+        }
+        else if (directive.RecoverFrom is { } recoverFrom)
+        {
+            kind = FrameKind.Recovery;
+            reference = recoverFrom;
+        }
+
+        int bytes = Math.Max(ReferenceFrames.HeaderBytes, (int)(_targetKbps * 125L / _framesPerSecond));
+        if (kind == FrameKind.Key)
+        {
+            bytes *= KeyFrameFactor;
+        }
+        if (destination.Length < bytes)
+        {
+            return CodecStatus.Unsupported;
+        }
+
+        clock.WaitUntil(began + _processingTicks, CancellationToken.None);
+        ReferenceFrames.Write(number, reference, kind, destination[..bytes]);
+        _anyEncoded = true;
+        _previous = number;
+        encoded = new EncodedFrame(bytes, kind, reference);
+        return CodecStatus.Ok;
+    }
+
+    public void Stop() => _started = false;
+
+    public void Dispose() => _started = false;
+}
+
+// A frame is a 16-byte header (magic D R, frame u32, reference u32, kind u8, total size u32, a zero byte) and then
+// SplitMix64 output. The generator is seeded by the frame number and then by the reference and kind, so a change to
+// any header byte changes the content a reader expects.
+public static class ReferenceFrames
+{
+    public const int HeaderBytes = 16;
+
+    public static void Write(uint frame, uint reference, FrameKind kind, Span<byte> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(destination.Length, HeaderBytes);
+        destination[0] = (byte)'D';
+        destination[1] = (byte)'R';
+        BinaryPrimitives.WriteUInt32BigEndian(destination[2..], frame);
+        BinaryPrimitives.WriteUInt32BigEndian(destination[6..], reference);
+        destination[10] = (byte)kind;
+        BinaryPrimitives.WriteUInt32BigEndian(destination[11..], (uint)destination.Length);
+        destination[15] = 0;
+
+        ulong state = Seed(frame, reference, kind);
+        Span<byte> content = destination[HeaderBytes..];
+        while (content.Length >= sizeof(ulong))
+        {
+            BinaryPrimitives.WriteUInt64BigEndian(content, Next(ref state));
+            content = content[sizeof(ulong)..];
+        }
+        ulong last = Next(ref state);
+        for (int i = 0; i < content.Length; i++)
+        {
+            content[i] = (byte)(last >> (56 - 8 * i));
+        }
+    }
+
+    public static bool Verify(uint frame, ReadOnlySpan<byte> bytes)
+    {
+        if (
+            bytes.Length < HeaderBytes
+            || bytes[0] != (byte)'D'
+            || bytes[1] != (byte)'R'
+            || BinaryPrimitives.ReadUInt32BigEndian(bytes[2..]) != frame
+            || bytes[10] > (byte)FrameKind.Recovery
+            || BinaryPrimitives.ReadUInt32BigEndian(bytes[11..]) != (uint)bytes.Length
+            || bytes[15] != 0
+        )
+        {
+            return false;
+        }
+
+        ulong state = Seed(frame, BinaryPrimitives.ReadUInt32BigEndian(bytes[6..]), (FrameKind)bytes[10]);
+        ReadOnlySpan<byte> content = bytes[HeaderBytes..];
+        while (content.Length >= sizeof(ulong))
+        {
+            if (BinaryPrimitives.ReadUInt64BigEndian(content) != Next(ref state))
+            {
+                return false;
+            }
+            content = content[sizeof(ulong)..];
+        }
+        ulong last = Next(ref state);
+        for (int i = 0; i < content.Length; i++)
+        {
+            if (content[i] != (byte)(last >> (56 - 8 * i)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static ulong Seed(uint frame, uint reference, FrameKind kind)
+    {
+        ulong state = frame;
+        return Next(ref state) ^ ((ulong)reference << 8 | (byte)kind);
+    }
+
+    private static ulong Next(ref ulong state)
+    {
+        ulong z = state += 0x9E3779B97F4A7C15;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+        return z ^ (z >> 31);
+    }
+}
+
+public sealed class ReferenceSink : IFrameSink
+{
+    public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes) => ReferenceFrames.Verify(frameNumber, bytes);
+}
