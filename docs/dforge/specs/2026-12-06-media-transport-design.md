@@ -322,7 +322,7 @@ The link model is one class without threads or a clock of its own: a packet and 
 a drop out. `TransportScenario` and `SimulatedDatagramNetwork` both use it. It takes a per-direction `LinkProfile`:
 one-way delay, jitter (uniform, in one of two modes: order-preserving, where a packet is never delivered before the
 one sent before it in the same direction, as at a real bottleneck; or independent, where each packet's delay is drawn
-on its own, as the bench does), rate (kbit/s, 0 = unlimited), queue bytes (tail drop), random loss, Gilbert-Elliott
+on its own, as the bench does; a statement that names jitter without a mode uses the independent mode), rate (kbit/s, 0 = unlimited), queue bytes (tail drop), random loss, Gilbert-Elliott
 loss (p good→bad, p bad→good, loss in bad), and a schedule of profile changes at given times. Draws come from
 SplitMix64 seeded per run; `SimulatedDatagramNetwork`'s receive waits use the injected clock. `SimulatedStreamNetwork` provides in-order TCP pipes with a rate, a modelled kernel send buffer and a capacity
 schedule, and a rule that refuses all
@@ -393,7 +393,7 @@ Outside it: `build/ci.sh`'s suite list gains `media-transport.acceptance.sh`, pl
 
 A1. [test, high] Every datagram either side sends over UDP, handshake and pairing messages included, is at most 1,200 bytes, over a run that sends key frames at the largest test-stream frame size.
 A2. [test, neg, high] A Sealed plaintext holding a wire-format-0 datagram is rejected and counted `version`; no message of `Doment.Protocol.Skeleton` remains in the code, and `EndReason` (with `control-timeout`), `BusyReason`, `StreamParameters` and the rejection identifiers are in `Doment.Protocol.Media`.
-A3. [test, high] Every rule in section 12's table rejects its malformed input with its named rejection and never throws (one row per rule), and the receiver drops and counts `media-inconsistent` and `media-stale` packets.
+A3. [test, high] Every rule in section 12's table rejects its malformed input with its named rejection and never throws (one test case per message type and per condition, where a table row merges several), and the receiver drops and counts `media-inconsistent` and `media-stale` packets.
 A4. [test, high] Reed-Solomon: for k from 1 to 200 and m from 1 to min(⌈k / 2⌉, 255 − k), any k of the k + m shards rebuild the block's data exactly (seeded random erasure sets, every k, at least 3 sets each).
 A5. [test, high] Over the link model with no loss, the client's verifying sink receives every frame of a 120 fps, 20,000 kbit/s, 600-frame run byte for byte and in order.
 A6. [test, medium] Pacing: in a run at 20,000 kbit/s and 120 fps, no 1 ms window holds more packets of one frame than ⌈1.5 × total rate × 1 ms / 1,200 B⌉ + 1, the session's opening frame excepted, and each delta frame's packets span at least half the frame interval. Q: is "at least half the frame interval" the right reading of "paced across the frame interval"?
@@ -403,10 +403,10 @@ A9. [test, medium] Under Gilbert-Elliott burst loss (p good→bad 0.002, p bad�
 A10. [test, high] After a 50 ms outage the next decodable frame is a recovery frame referencing a frame the client had decoded; after a 200 ms outage (more than 16 frames at 120 fps) it is one key frame.
 A11. [test, neg, high] While Recover requests for the same loss repeat every 20 ms, the host sends exactly one recovery or key frame for that loss, and never more than one key frame per 500 ms; a Recover that arrives while a key-frame answer is partly received draws no second answer.
 A12. [test, medium] When link capacity steps from 50,000 to 20,000 kbit/s on a link whose queue holds at least 1 s at the link's rate, the host's send rate averaged over 200 ms is at most 21,000 kbit/s within 1 s of the step and stays there. Q: is "at most 5% over the new capacity within 1 s" the threshold you want for a decrease?
-A13. [test, medium] When capacity steps from 20,000 to 50,000 kbit/s, the send rate rises above 22,000 kbit/s within 1 s and above 40,000 kbit/s within 10 s. Q: is "a 10% rise within 1 s, 80% of the new capacity within 10 s" the threshold you want for an increase?
+A13. [test, medium] When capacity steps from 20,000 to 50,000 kbit/s, the send rate rises above 22,000 kbit/s within 1 s and above 40,000 kbit/s within 10 s. Q: review U1 — section 6's 8%-per-second growth cannot give a 10% rise within 1 s; which form should the increase clause take?
 A14. [test, high] With `--fixed-bitrate 20000` the encoder target stays 20,000 kbit/s through a capacity step from 50,000 to 30,000 kbit/s, which leaves the link above the fixed total rate, and error correction and recovery still run.
 A15. [test, neg, medium] Under a fixed bitrate twice the link capacity for 10 s, on a link whose queue holds at least 1 s at the link's rate, from 2 s after the stream starts no presented frame's capture-to-receive time exceeds 100 ms and at least one frame per 100 ms is presented, and skipped frames are counted `congestionSkips`. Q: is 100 ms the latency bound you want for R22 on a LAN-like link (1 ms one way)?
-A16. [test, high] Control channel: 1,000 records sent over a link with 20% random loss and jitter arrive exactly once and in order; a Bye sent at 20% loss ends the host's session.
+A16. [test, high] Control channel: 1,000 records sent over a link with 20% random loss and 20 ± 10 ms independent jitter arrive exactly once and in order; a Bye sent at 20% loss ends the host's session.
 A17. [test, high] With every datagram dropped in both directions, both sides end the session within 10 s; with only the client's datagrams dropped the host ends it with end reason `control-timeout` or the existing silence reason; with only the client's Control datagrams dropped and Feedback still arriving, the host ends it with `control-timeout` 10 s after its first unacknowledged datagram.
 A18. [test, high] `--transport auto` with all UDP refused completes the handshake over TCP within 2 s of start on a 1 ms link and the stream plays; with UDP working it opens no TCP connection.
 A19. [test, high] Over TCP the session carries the same sealed records with no parity shards, and under a 10,000 kbit/s pipe with a 20,000 kbit/s request the user-space send buffer never exceeds its bound (section 8), `congestionSkips` is above zero, and from 2 s after the start the buffer holds at most one frame interval at the pipe's rate when a lease is taken.
@@ -508,6 +508,9 @@ From `.dforge/spec-review-2026-12-06-media-transport-design-1-report.md` (38 rul
   `build/timing-tests.txt` are listed (section 13).
 - F28 small definitions — shards use all 1,144 bytes; a key frame references itself; the key-frame wait is defined; a
   later Timing starts the loss timer; statements in number order (sections 2, 3, 4; Acceptance).
+
+- Round 2: A13's `Q:` names U1; jitter without a mode is independent (section 11), so A16 uses 20 ± 10 ms independent
+  jitter; A3 has one test case per message type and condition.
 
 ## Critic findings
 
