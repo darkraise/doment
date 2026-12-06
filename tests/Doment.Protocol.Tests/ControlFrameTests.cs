@@ -42,6 +42,7 @@ public sealed class ControlFrameTests
         {
             { "1-byte frame", ControlRejection.Short, "short" },
             { "type 5", ControlRejection.Type, "type" },
+            { "ListDevices with a length of 4", ControlRejection.Length, "length" },
             { "OpenPairing with 3 body bytes", ControlRejection.Body, "body" },
             { "PairingRequest with a bad name", ControlRejection.Text, "text" },
             { "PairingResult with outcome 8", ControlRejection.Outcome, "outcome" },
@@ -232,6 +233,10 @@ public sealed class ControlFrameTests
                 byte[] typed = Build("ListDevices");
                 typed[2] = 5;
                 return typed;
+            case "ListDevices with a length of 4":
+                byte[] listed = Build("ListDevices");
+                listed[1] = 4;
+                return listed;
             case "OpenPairing with 3 body bytes":
                 return [0, 4, (byte)ControlType.OpenPairing, 0, 120, 0];
             case "PairingRequest with a bad name":
