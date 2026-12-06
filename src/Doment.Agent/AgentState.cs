@@ -11,7 +11,8 @@ namespace Doment.Agent;
 internal sealed class AgentState : IDisposable
 {
     public const int StateError = 3;
-    private const string LockName = "agent.lock";
+    internal const string LockName = "agent.lock";
+    internal const string ListName = "paired-devices.json";
 
     private readonly FileStream _lock;
 
@@ -81,7 +82,7 @@ internal sealed class AgentState : IDisposable
         }
 
         // The list takes no lock of its own: agent.lock is held for the list's whole lifetime.
-        KeyStoreResult listed = PairedListFile.Open(directory, "paired-devices.json", null, sync, out PairedListFile? devices);
+        KeyStoreResult listed = PairedListFile.Open(directory, ListName, null, sync, out PairedListFile? devices);
         if (listed.Status != KeyStoreStatus.Ok)
         {
             key!.Dispose();
@@ -104,7 +105,7 @@ internal sealed class AgentState : IDisposable
     }
 
     // The file is already in place, so a failed directory sync is reported and the run goes on.
-    private static void Sync(string directory, TextWriter stderr)
+    internal static void Sync(string directory, TextWriter stderr)
     {
         if (!DirectorySync.TrySync(directory, out string? error))
         {
