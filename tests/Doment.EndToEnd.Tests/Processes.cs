@@ -18,12 +18,14 @@ public sealed class RunningProcess : IDisposable
 
     public int Id => _process.Id;
 
-    public static RunningProcess Start(string file, IEnumerable<string> arguments)
+    // holdInput gives the process a standard input that stays open and empty, so a prompt waits for an answer.
+    public static RunningProcess Start(string file, IEnumerable<string> arguments, bool holdInput = false)
     {
         // A test host started with SIGINT ignored (seen on the CI runners) passes the ignore on, and .NET keeps
         // it even for a PosixSignalRegistration, so the SIGINT tests would time out. env execs, keeping the PID.
         var start = new ProcessStartInfo("env")
         {
+            RedirectStandardInput = holdInput,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

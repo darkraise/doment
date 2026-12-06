@@ -133,6 +133,29 @@ public sealed class ClientPairProcessTests : IDisposable
     }
 
     [Fact]
+    public void InterruptAtThePromptFails()
+    {
+        string state = Path.Combine(_root, "client");
+        using var host = new RawPairingHost(Path.Combine(_root, "host"), accepting: true);
+        using RunningProcess client = RunningProcess.Start(
+            "doment",
+            ["pair", $"127.0.0.1:{host.Port}", "--state-dir", state],
+            holdInput: true
+        );
+        Assert.True(
+            SpinWait.SpinUntil(() => client.Output().Contains("\ncode: ", StringComparison.Ordinal), Generous),
+            client.Output()
+        );
+        Thread.Sleep(300);
+
+        client.Signal("INT");
+
+        Assert.Equal(6, client.WaitForExit(TimeSpan.FromSeconds(10)));
+        Assert.Contains("pairing failed", client.ErrorLines());
+        Assert.Equal(string.Empty, Doment(["hosts", "--state-dir", state]).Output);
+    }
+
+    [Fact]
     public void ListWriteFails()
     {
         string state = Path.Combine(_root, "client");

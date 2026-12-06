@@ -101,7 +101,18 @@ internal static class PairCommand
                         return true;
                     }
 
-                    string answer = (stdin.ReadLine() ?? string.Empty).Trim();
+                    // The line is read off this thread so that Ctrl-C, which only cancels the token, ends the wait.
+                    Task<string?> line = Task.Run(stdin.ReadLine);
+                    try
+                    {
+                        line.Wait(interrupt.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return false;
+                    }
+
+                    string answer = (line.Result ?? string.Empty).Trim();
                     return answer.Equals("y", StringComparison.OrdinalIgnoreCase)
                         || answer.Equals("yes", StringComparison.OrdinalIgnoreCase);
                 },
