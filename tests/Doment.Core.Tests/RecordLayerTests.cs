@@ -16,6 +16,15 @@ public sealed class RecordLayerTests
     );
 
     [Fact]
+    public void NoSealerAfterDiscard()
+    {
+        RecordDirection direction = RecordDirection.Create(Secret);
+        direction.Discard();
+
+        Assert.Throws<ObjectDisposedException>(() => direction.NewSealer());
+    }
+
+    [Fact]
     public void KeyScheduleMatchesRfc5869()
     {
         byte[] inputKey = Convert.FromHexString("0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B");

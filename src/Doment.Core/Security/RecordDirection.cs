@@ -24,9 +24,19 @@ public sealed class RecordDirection
         return new RecordDirection(epochZeroSecret.ToArray(), firstPacketNumber);
     }
 
-    public RecordSealer NewSealer() => new(this, epochZeroSecret);
+    private bool discarded;
 
-    public void Discard() => CryptographicOperations.ZeroMemory(epochZeroSecret);
+    public RecordSealer NewSealer()
+    {
+        ObjectDisposedException.ThrowIf(discarded, this);
+        return new(this, epochZeroSecret);
+    }
+
+    public void Discard()
+    {
+        discarded = true;
+        CryptographicOperations.ZeroMemory(epochZeroSecret);
+    }
 
     internal ulong TakePacketNumber() => Interlocked.Increment(ref lastTaken);
 }
