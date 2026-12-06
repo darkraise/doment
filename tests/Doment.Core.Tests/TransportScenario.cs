@@ -21,10 +21,30 @@ public sealed record ScenarioSettings
     public LinkProfile Up { get; init; } = LinkProfile.Default;
 
     public ulong Seed { get; init; } = 1;
+
+    // True drops the packet before it reaches its link.
+    public Func<ScenarioPacket, bool>? Drop { get; init; }
+
+    // Every packet sent in one of these spans, either way, is dropped.
+    public IReadOnlyList<(TimeSpan From, TimeSpan To)> Outages { get; init; } = [];
+
+    // Records each side enqueues on its control stream, spread evenly over the run; the client's last is followed by
+    // a Bye. Their Control datagrams share the links and the packet numbers.
+    public int ControlRecords { get; init; }
 }
 
-// One sealed packet of a run, in send order. DeliveredAt is 0 for a dropped packet; Frame is a Media or Timing packet's
-// and Key a Media packet's.
+public readonly record struct ScenarioPacket(
+    ulong Number,
+    bool Down,
+    long SentAt,
+    MediaType Type,
+    uint Frame,
+    bool Key,
+    bool Recovery
+);
+
+// One sealed packet of a run, in send order. DeliveredAt is 0 for a dropped packet; Frame is a Media or Timing packet's,
+// Key, Recovery and Reference a Media packet's.
 public readonly record struct TracePacket(
     ulong Number,
     bool Down,
@@ -33,7 +53,9 @@ public readonly record struct TracePacket(
     bool Dropped,
     MediaType Type,
     uint Frame,
-    bool Key
+    bool Key,
+    bool Recovery,
+    uint Reference
 );
 
 public readonly record struct HostCounters(
@@ -58,7 +80,8 @@ public readonly record struct ClientCounters(
 // entry per presented frame: from its capture to the moment the client could decode it, which is the arrival of the
 // packet that completed it unless the frame waited for its reference. HostAllocatedBytes and ClientAllocatedBytes hold,
 // per frame interval, the bytes allocated inside calls to that side's transport core. Unverified counts frames the
-// reference sink refused.
+// reference sink refused. HostRecords and ClientRecords are the numbers of the control records each side's control
+// stream delivered, in the order it delivered them.
 public sealed record ScenarioResult(
     IReadOnlyList<TracePacket> PacketTrace,
     IReadOnlyList<uint> Presented,
@@ -68,7 +91,10 @@ public sealed record ScenarioResult(
     IReadOnlyList<long> ClientAllocatedBytes,
     int Unverified,
     HostCounters Host,
-    ClientCounters Client
+    ClientCounters Client,
+    IReadOnlyList<uint> HostRecords,
+    IReadOnlyList<uint> ClientRecords,
+    bool ByeDelivered
 );
 
 // Steps a host transport fed by a reference encoder's capture loop and a client transport that presents every
@@ -100,6 +126,16 @@ public sealed class TransportScenario(ScenarioSettings settings)
         private readonly ReferenceSink _sink = new();
         private readonly LinkModel _down;
         private readonly LinkModel _up;
+        private readonly ScenarioSettings _settings;
+        private readonly ControlStream _hostControl = new(Frequency);
+        private readonly ControlStream _clientControl = new(Frequency);
+        private readonly byte[] _record = new byte[MediaLimits.MaxPlaintext];
+        private readonly List<uint> _hostRecords = [];
+        private readonly List<uint> _clientRecords = [];
+        private int _hostEnqueued;
+        private int _clientEnqueued;
+        private bool _byeEnqueued;
+        private bool _byeDelivered;
         private readonly PriorityQueue<Delivery, (long At, ulong Number)> _toClient = new();
         private readonly PriorityQueue<Delivery, (long At, ulong Number)> _toHost = new();
         private readonly Stack<byte[]> _buffers = new();
@@ -121,6 +157,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
 
         public Runner(ScenarioSettings settings)
         {
+            _settings = settings;
             _fps = settings.FramesPerSecond;
             _frames = settings.Frames;
             var granted = new StreamParameters(
@@ -160,7 +197,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 {
                     Capture();
                 }
-                long next = Send();
+                long next = Math.Min(Send(), Control());
                 while (_toClient.TryPeek(out Delivery down, out (long At, ulong Number) due) && due.At <= _now)
                 {
                     _toClient.Dequeue();
@@ -214,7 +251,10 @@ public sealed class TransportScenario(ScenarioSettings settings)
                     _client.RecoveryFrames,
                     _client.MediaInconsistent,
                     _client.MediaStale
-                )
+                ),
+                _hostRecords,
+                _clientRecords,
+                _byeDelivered
             );
         }
 
@@ -307,9 +347,126 @@ public sealed class TransportScenario(ScenarioSettings settings)
             }
         }
 
+        // Enqueues the records that are due and sends both control streams' datagrams. Returns the next time either
+        // has something to do.
+        private long Control()
+        {
+            int records = _settings.ControlRecords;
+            if (records == 0)
+            {
+                return long.MaxValue;
+            }
+            long span = CaptureAt(_frames - 1);
+            long next = long.MaxValue;
+            while (_hostEnqueued < records && span * _hostEnqueued / records <= _now)
+            {
+                int length = MediaWriter.WriteRecord(_record, RecordKind.StreamAccept, Numbered(_hostEnqueued));
+                Begin();
+                bool queued = _hostControl.Enqueue(RecordKind.StreamAccept, _record.AsSpan(3, length - 3));
+                End(_hostAllocated);
+                if (!queued)
+                {
+                    break;
+                }
+                _hostEnqueued++;
+            }
+            while (_clientEnqueued < records && span * _clientEnqueued / records <= _now)
+            {
+                int length = MediaWriter.WriteRecord(_record, RecordKind.StreamRequest, Numbered(_clientEnqueued));
+                Begin();
+                bool queued = _clientControl.Enqueue(RecordKind.StreamRequest, _record.AsSpan(3, length - 3));
+                End(_clientAllocated);
+                if (!queued)
+                {
+                    break;
+                }
+                _clientEnqueued++;
+            }
+            if (_clientEnqueued == records && !_byeEnqueued)
+            {
+                Begin();
+                _byeEnqueued = _clientControl.Enqueue(RecordKind.Bye, []);
+                End(_clientAllocated);
+            }
+            if (_hostEnqueued < records)
+            {
+                next = Math.Min(next, Math.Max(_now + Ms, span * _hostEnqueued / records));
+            }
+            if (_clientEnqueued < records || !_byeEnqueued)
+            {
+                next = Math.Min(next, Math.Max(_now + Ms, span * _clientEnqueued / records));
+            }
+
+            while (true)
+            {
+                Begin();
+                bool any = _hostControl.TryWrite(_now, _plaintext, out int length);
+                long due = _hostControl.NextDue;
+                End(_hostAllocated);
+                if (!any)
+                {
+                    next = Math.Min(next, due);
+                    break;
+                }
+                ulong number = ++_downNumber;
+                Begin();
+                _host.Sent(number, length + Envelope, _now);
+                End(_hostAllocated);
+                Transmit(_down, _toClient, number, true, length);
+            }
+            while (true)
+            {
+                Begin();
+                bool any = _clientControl.TryWrite(_now, _plaintext, out int length);
+                long due = _clientControl.NextDue;
+                End(_clientAllocated);
+                if (!any)
+                {
+                    return Math.Min(next, due);
+                }
+                Transmit(_up, _toHost, ++_upNumber, false, length);
+            }
+        }
+
+        private static StreamParameters Numbered(int record) => new((uint)record + 1, 120, 256, 256);
+
+        private void TakeRecords(ControlStream stream, List<uint> records, long[] allocated)
+        {
+            while (true)
+            {
+                Begin();
+                bool any = stream.TryTakeRecord(_record, out RecordKind kind, out int length);
+                End(allocated);
+                if (!any)
+                {
+                    return;
+                }
+                if (kind == RecordKind.Bye)
+                {
+                    _byeDelivered = true;
+                    continue;
+                }
+                var reader = new RecordReader(_record.AsSpan(0, length));
+                if (reader.Next(out ControlRecord parsed, out _) != MediaRejection.None)
+                {
+                    throw new InvalidOperationException("a control stream delivered a record that does not parse");
+                }
+                records.Add(parsed.Parameters.Frames - 1);
+            }
+        }
+
         private void HostReceives(Delivery delivery)
         {
             MediaMessage message = Parse(delivery.Bytes.AsSpan(0, delivery.Length));
+            if (message.Type == MediaType.Control)
+            {
+                Begin();
+                _hostControl.OnControl(message, _now);
+                End(_hostAllocated);
+                _buffers.Push(delivery.Bytes);
+                TakeRecords(_hostControl, _hostRecords, _hostAllocated);
+                return;
+            }
             Begin();
             if (message.Type == MediaType.Feedback)
             {
@@ -334,11 +491,19 @@ public sealed class TransportScenario(ScenarioSettings settings)
             }
             else
             {
-                _client.OnTiming(message, _now);
+                if (message.Type == MediaType.Timing)
+                {
+                    _client.OnTiming(message, _now);
+                }
+                else
+                {
+                    _clientControl.OnControl(message, _now);
+                }
                 _client.Arrived(delivery.Number, _now);
             }
             End(_clientAllocated);
             _buffers.Push(delivery.Bytes);
+            TakeRecords(_clientControl, _clientRecords, _clientAllocated);
             Present();
         }
 
@@ -409,7 +574,19 @@ public sealed class TransportScenario(ScenarioSettings settings)
         {
             MediaMessage message = Parse(_plaintext.AsSpan(0, length));
             bool media = message.Type == MediaType.Media;
-            bool delivered = link.Offer(length + Envelope, _now, out long at);
+            uint frame = media || message.Type == MediaType.Timing ? message.Frame : 0;
+            bool key = media && message.Key;
+            bool recovery = media && message.Recovery;
+            bool dropped = false;
+            foreach ((TimeSpan from, TimeSpan to) in _settings.Outages)
+            {
+                dropped |= _now >= Ticks(from) && _now < Ticks(to);
+            }
+            dropped =
+                dropped
+                || (_settings.Drop?.Invoke(new ScenarioPacket(number, down, _now, message.Type, frame, key, recovery)) ?? false);
+            long at = 0;
+            bool delivered = !dropped && link.Offer(length + Envelope, _now, out at);
             _trace.Add(
                 new TracePacket(
                     number,
@@ -418,8 +595,10 @@ public sealed class TransportScenario(ScenarioSettings settings)
                     delivered ? at : 0,
                     !delivered,
                     message.Type,
-                    media || message.Type == MediaType.Timing ? message.Frame : 0,
-                    media && message.Key
+                    frame,
+                    key,
+                    recovery,
+                    media ? message.Reference : 0
                 )
             );
             if (delivered)
@@ -437,6 +616,8 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 ? message
                 : throw new InvalidOperationException($"a transport core wrote a plaintext rejected as {rejection}");
         }
+
+        private static long Ticks(TimeSpan span) => span.Ticks * (Frequency / TimeSpan.TicksPerSecond);
 
         private void Begin() => _mark = GC.GetAllocatedBytesForCurrentThread();
 
