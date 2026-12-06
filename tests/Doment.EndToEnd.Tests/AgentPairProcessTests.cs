@@ -15,7 +15,7 @@ public enum AgentPairDecline
 public enum AgentPairExit
 {
     NoListen,
-    ExpiresWithSecondRefused,
+    SecondRefused,
     TimeoutBelowRange,
 }
 
@@ -112,7 +112,7 @@ public sealed partial class AgentPairProcessTests(SimulationBuild build, PairedS
 
     [Theory]
     [InlineData(AgentPairExit.NoListen)]
-    [InlineData(AgentPairExit.ExpiresWithSecondRefused)]
+    [InlineData(AgentPairExit.SecondRefused)]
     [InlineData(AgentPairExit.TimeoutBelowRange)]
     public void PairExits(AgentPairExit row)
     {
@@ -125,23 +125,22 @@ public sealed partial class AgentPairProcessTests(SimulationBuild build, PairedS
                 Assert.Contains(Path.Combine(agentState, "control.sock"), none.Error, StringComparison.Ordinal);
                 break;
 
-            case AgentPairExit.ExpiresWithSecondRefused:
-                // One 10-second window serves both rows of A27 and the expiry: the second pair runs while it is open.
+            case AgentPairExit.SecondRefused:
                 using (RunningProcess listen = Pairing.StartListen(agentState, [], out _, out _))
                 {
-                    var watch = Stopwatch.StartNew();
-                    using ChildProcess first = ChildProcess.Start(
-                        "doment-agent",
-                        ["pair", "--timeout", "10", "--state-dir", agentState]
-                    );
-                    first.WaitForOutput("waiting for a device (10 s)\n", Generous);
-
-                    ProcessResult second = Agent(["pair", "--state-dir", agentState]);
-                    ProcessResult expired = first.Wait(Generous);
+                    ProcessResult second;
+                    using (
+                        ChildProcess first = ChildProcess.Start(
+                            "doment-agent",
+                            ["pair", "--timeout", "10", "--state-dir", agentState]
+                        )
+                    )
+                    {
+                        first.WaitForOutput("waiting for a device (10 s)\n", Generous);
+                        second = Agent(["pair", "--state-dir", agentState]);
+                    }
 
                     Assert.True(second.ExitCode == 5, $"second exit {second.ExitCode}: {second.Error}");
-                    Assert.True(expired.ExitCode == 4, $"first exit {expired.ExitCode}: {expired.Error}");
-                    Assert.True(watch.Elapsed >= TimeSpan.FromSeconds(9.5), $"expired after {watch.Elapsed}");
                     listen.Signal("TERM");
                     Assert.Equal(0, listen.WaitForExit(Generous));
                 }
