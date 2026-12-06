@@ -1,4 +1,5 @@
-// Inline MSBuild task that reads a portable project's output assembly for native-code findings (DOMENT033).
+// Inline MSBuild task that reads a portable project's output assembly for native-code findings (DOMENT033) and, in
+// Doment.Protocol, for pointer-arithmetic library calls that need no unsafe keyword (DOMENT034).
 // The factory compiles against netstandard 2.0 and cannot reference System.Reflection.Metadata (probe P3 in
 // docs/dforge/research/2026-11-24-build-probes.md), so this file reads the ECMA-335 metadata tables itself.
 using System;
@@ -19,9 +20,12 @@ public class DomentPortableAssemblyCheck : Task
     public override bool Execute()
     {
         List<string> findings;
+        List<string> protocolFindings;
         try
         {
-            findings = new DomentMetadataReader(File.ReadAllBytes(AssemblyPath)).PortableFindings();
+            var reader = new DomentMetadataReader(File.ReadAllBytes(AssemblyPath));
+            findings = reader.PortableFindings();
+            protocolFindings = ProjectName == "Doment.Protocol" ? reader.ProtocolFindings() : new List<string>();
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
         {
@@ -34,6 +38,11 @@ public class DomentPortableAssemblyCheck : Task
             Log.LogError(null, "DOMENT033", null, null, 0, 0, 0, 0, "{0} is portable but {1}", ProjectName, finding);
         }
 
+        foreach (string finding in protocolFindings)
+        {
+            Log.LogError(null, "DOMENT034", null, null, 0, 0, 0, 0, "{0} {1}; code that parses unauthenticated input stays safe", ProjectName, finding);
+        }
+
         return !Log.HasLoggedErrors;
     }
 }
@@ -42,7 +51,28 @@ internal sealed class DomentMetadataReader
 {
     private const int TableCount = 0x2D;
     private const int TypeRef = 0x01, TypeDef = 0x02, Field = 0x04, MethodDef = 0x06, MemberRef = 0x0A;
-    private const int CustomAttribute = 0x0C, ModuleRef = 0x1A, ImplMap = 0x1C;
+    private const int CustomAttribute = 0x0C, ModuleRef = 0x1A, TypeSpec = 0x1B, ImplMap = 0x1C;
+
+    private static readonly string[] BannedTypes =
+    {
+        "System.Runtime.CompilerServices.Unsafe", "System.Runtime.InteropServices.MemoryMarshal",
+        "System.Runtime.InteropServices.Marshal", "System.Runtime.InteropServices.NativeMemory",
+        "System.Runtime.InteropServices.CollectionsMarshal",
+    };
+
+    private static readonly string[] VectorTypes =
+    {
+        "System.Numerics.Vector", "System.Numerics.Vector`1",
+        "System.Runtime.Intrinsics.Vector64", "System.Runtime.Intrinsics.Vector64`1",
+        "System.Runtime.Intrinsics.Vector128", "System.Runtime.Intrinsics.Vector128`1",
+        "System.Runtime.Intrinsics.Vector256", "System.Runtime.Intrinsics.Vector256`1",
+        "System.Runtime.Intrinsics.Vector512", "System.Runtime.Intrinsics.Vector512`1",
+    };
+
+    private static readonly string[] PointerMembers =
+    {
+        "LoadUnsafe", "StoreUnsafe", "LoadAligned", "StoreAligned", "LoadAlignedNonTemporal", "StoreAlignedNonTemporal",
+    };
 
     // Column kinds: a positive number is a fixed width; S, G and B are heap indexes; Ix | t indexes table t;
     // Cx | c is coded index kind c of Coded.
@@ -175,6 +205,83 @@ internal sealed class DomentMetadataReader
         }
 
         return findings;
+    }
+
+    // DOMENT034, spec section 13: the TypeRefs and MemberRefs the compiler wrote, its own generated code included, so a
+    // collection expression or a params span call that lowers to Unsafe, MemoryMarshal or CollectionsMarshal is found.
+    public List<string> ProtocolFindings()
+    {
+        const string Through = " (directly, or through code the compiler generates for a collection expression or a params span call)";
+        var findings = new List<string>();
+
+        for (int r = 1; r <= rows[TypeRef]; r++)
+        {
+            string name = QualifiedName(Cell(TypeRef, r, 1), Cell(TypeRef, r, 2));
+            if (Array.IndexOf(BannedTypes, name) >= 0)
+            {
+                Add(findings, "references " + name + Through);
+            }
+        }
+
+        for (int r = 1; r <= rows[MemberRef]; r++)
+        {
+            string member = HeapString(Cell(MemberRef, r, 1));
+            if (Array.IndexOf(PointerMembers, member) < 0)
+            {
+                continue;
+            }
+
+            string parent = MemberRefParentName(Cell(MemberRef, r, 0));
+            if (parent != null && Array.IndexOf(VectorTypes, parent) >= 0)
+            {
+                Add(findings, "references " + parent + "." + member + Through);
+            }
+        }
+
+        for (int r = 1; r <= rows[CustomAttribute]; r++)
+        {
+            // Tag 7 of HasCustomAttribute is the Module table.
+            if ((Cell(CustomAttribute, r, 0) & 0x1F) == 7
+                && AttributeType(Cell(CustomAttribute, r, 1)) == "System.Security.UnverifiableCodeAttribute")
+            {
+                Add(findings, "carries System.Security.UnverifiableCodeAttribute, which the compiler emits when unsafe code is allowed");
+            }
+        }
+
+        return findings;
+    }
+
+    private static void Add(List<string> findings, string finding)
+    {
+        if (!findings.Contains(finding))
+        {
+            findings.Add(finding);
+        }
+    }
+
+    // The full name of a MemberRef's parent type: a TypeRef, or a TypeSpec holding a generic instance of one, or null.
+    private string MemberRefParentName(int parent)
+    {
+        int index = parent >> 3;
+        switch (parent & 0x07)
+        {
+            case 1:
+                return QualifiedName(Cell(TypeRef, index, 1), Cell(TypeRef, index, 2));
+            case 4:
+                // ECMA-335 II.23.2.14: GENERICINST (0x15), CLASS (0x12) or VALUETYPE (0x11), then a TypeDefOrRef.
+                int p = blob + Cell(TypeSpec, index, 0);
+                int length = CompressedLength(ref p);
+                if (length < 3 || p + length > blobEnd || Byte(p) != 0x15 || (Byte(p + 1) != 0x11 && Byte(p + 1) != 0x12))
+                {
+                    return null;
+                }
+
+                p += 2;
+                int type = CompressedLength(ref p);
+                return (type & 0x03) == 1 ? QualifiedName(Cell(TypeRef, type >> 2, 1), Cell(TypeRef, type >> 2, 2)) : null;
+            default:
+                return null;
+        }
     }
 
     private void Parse()

@@ -1766,6 +1766,79 @@ CS
   expect_no_out 'DOMENT033'
 }
 
+# DOMENT034's text for <type or member>, as a pattern.
+protocol_error() {
+  printf '%s' "error DOMENT034: Doment\\.Protocol references ${1//./\\.} \\(directly, or through code the compiler generates for a collection expression or a params span call\\); code that parses unauthenticated input stays safe( \\[|\$)"
+}
+
+CASES+=(protocol_unsafe_references)
+case_protocol_unsafe_references() {
+  local root=$FIXTURE_RUN/protocol_unsafe_references row name body project
+  fixture_project protocol_unsafe_references src/Doment.Protocol net10.0
+  fixture_project protocol_unsafe_references src/Other.Lib net10.0
+  # Each row: the type or member DOMENT034 names, then the body of a public static class.
+  local rows=(
+    'System.Runtime.CompilerServices.Unsafe|public static object Get(object value) => System.Runtime.CompilerServices.Unsafe.As<object>(value);'
+    'System.Runtime.InteropServices.MemoryMarshal|public static int Get(System.ReadOnlySpan<int> span) => System.Runtime.InteropServices.MemoryMarshal.GetReference(span);'
+    'System.Runtime.InteropServices.Marshal|public static int Get() => System.Runtime.InteropServices.Marshal.SizeOf<int>();'
+    'System.Runtime.InteropServices.NativeMemory|public static System.Type Get() => typeof(System.Runtime.InteropServices.NativeMemory);'
+    'System.Runtime.InteropServices.CollectionsMarshal|public static int Get(System.Collections.Generic.List<int> list) => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list).Length;'
+    'System.Runtime.Intrinsics.Vector128.LoadUnsafe|public static System.Runtime.Intrinsics.Vector128<byte> Get(ref byte source) => System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref source);'
+    'System.Runtime.InteropServices.CollectionsMarshal|public static int Get(int a, int b) { System.Collections.Generic.List<int> x = [a, b]; return x.Count; }'
+  )
+  for row in "${rows[@]}"; do
+    name=${row%%|*}
+    body=${row#*|}
+    for project in Doment.Protocol Other.Lib; do
+      write_file "$root/src/$project/Sample.cs" <<CS
+namespace Fixture;
+
+public static class Sample
+{
+    $body
+}
+CS
+      dn build "$root/src/$project"
+      if [[ $project == Doment.Protocol ]]; then
+        expect_rc 1 || fail "$body: $(cat "$FAIL_FILE")"
+        expect_count 'error DOMENT' 1 || fail "$body: $(cat "$FAIL_FILE")"
+        expect_count "$(protocol_error "$name")" 1 || fail "$body: $(cat "$FAIL_FILE")"
+      else
+        expect_rc 0 || fail "Other.Lib, $body: $(cat "$FAIL_FILE")"
+        expect_no_out 'error DOMENT' || fail "Other.Lib, $body: $(cat "$FAIL_FILE")"
+      fi
+    done
+  done
+}
+
+CASES+=(protocol_allow_unsafe_blocks)
+case_protocol_allow_unsafe_blocks() {
+  local root=$FIXTURE_RUN/protocol_allow_unsafe_blocks
+  portable_library protocol_allow_unsafe_blocks src/Doment.Protocol $'\n    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>'
+  write_file "$root/src/Doment.Protocol/Sample.cs" <<'CS'
+namespace Fixture;
+
+public static class Sample
+{
+    public static int Value => 1;
+}
+CS
+  dn build "$root/src/Doment.Protocol"
+  expect_rc 1
+  expect_count 'error DOMENT' 1
+  expect_count 'error DOMENT034: Doment\.Protocol sets AllowUnsafeBlocks to true; code that parses unauthenticated input stays safe( \[|$)' 1
+
+  # A compiler response file turns unsafe code on without AllowUnsafeBlocks; the compiler then marks the module
+  # with UnverifiableCodeAttribute, which the assembly check finds.
+  local rsp=$FIXTURE_RUN/protocol_allow_unsafe_blocks/unsafe.rsp
+  printf '/unsafe+\n' > "$rsp"
+  portable_library protocol_allow_unsafe_blocks src/Doment.Protocol $'\n    <CompilerResponseFile>'"$rsp"'</CompilerResponseFile>'
+  dn build "$root/src/Doment.Protocol"
+  expect_rc 1
+  expect_count 'error DOMENT' 1
+  expect_count 'error DOMENT034: Doment\.Protocol carries System\.Security\.UnverifiableCodeAttribute, which the compiler emits when unsafe code is allowed; code that parses unauthenticated input stays safe( \[|$)' 1
+}
+
 CASES+=(gate_repository)
 case_gate_repository() {
   OUT=$(DOMENT_GATE_NO_FETCH=1 timeout 1800 bash "$REPO_ROOT/build/gate.sh" 2>&1) && RC=0 || RC=$?

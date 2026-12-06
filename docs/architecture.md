@@ -470,6 +470,7 @@ an `AnalysisLevel` or `AnalysisLevelInteroperability` ending in `none`, or by cl
 | DOMENT031 | A compiled file is not formatted; one line per file |
 | DOMENT032 | CSharpier is not restored (`dotnet tool restore`) |
 | DOMENT033 | A portable project declares a native import, references `System.Runtime.InteropServices.NativeLibrary`, carries an assembly-level `SupportedOSPlatform`, or does not target `net10.0` |
+| DOMENT034 | `Doment.Protocol` references `Unsafe`, `MemoryMarshal`, `Marshal`, `NativeMemory` or `CollectionsMarshal`, or a `LoadUnsafe`, `StoreUnsafe`, `LoadAligned`, `StoreAligned`, `LoadAlignedNonTemporal` or `StoreAlignedNonTemporal` member of `Vector`, `Vector<T>` or `Vector64` to `Vector512`, directly or through code the compiler generates; carries `UnverifiableCodeAttribute` (unsafe code turned on another way, such as a compiler response file); or sets `AllowUnsafeBlocks` to true |
 
 The assembly findings of DOMENT033 come from `build/Doment.PortableCheck.cs`, a reader of the output assembly's
 metadata tables in netstandard 2.0 code, because the inline task factory cannot reference

@@ -39,6 +39,14 @@
                                  Condition="Exists('$(_DomentPortableAssembly)')" />
   </Target>
 
+  <!-- DOMENT034, spec section 13: code that parses unauthenticated input stays safe. -->
+  <Target Name="DomentProtocolUnsafeBlocks"
+          BeforeTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'Doment.Protocol' and '$(AllowUnsafeBlocks)' == 'true'">
+    <Error Code="DOMENT034"
+           Text="Doment.Protocol sets AllowUnsafeBlocks to true; code that parses unauthenticated input stays safe" />
+  </Target>
+
   <Target Name="DomentPortableTargetFramework"
           BeforeTargets="_GenerateRestoreGraphProjectEntry;CollectPackageReferences"
           Condition="'$(DomentPlatform)' == 'portable' and '$(UsingMicrosoftNETSdk)' == 'true' and '$(TargetFramework)' != 'net10.0'">
