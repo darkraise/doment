@@ -17,7 +17,17 @@ public sealed class PairedListFileTests : IDisposable
 
     private readonly string root = Directory.CreateTempSubdirectory("doment-paired-").FullName;
 
-    public static TheoryData<string> BadFiles => ["does not parse", "id not hash", "repeated id", "not valid text", "mode 0640"];
+    public static TheoryData<string> BadFiles =>
+        [
+            "does not parse",
+            "id not hash",
+            "repeated id",
+            "not valid text",
+            "schema 2",
+            "key not on the curve",
+            "pairedAt not a time",
+            "mode 0640",
+        ];
 
     private string StateDir => Path.Combine(root, "st");
 
@@ -85,6 +95,10 @@ public sealed class PairedListFileTests : IDisposable
             "id not hash" => ListJson(EntryJson(good), EntryJson(other with { Id = good.Id })),
             "repeated id" => ListJson(EntryJson(good), EntryJson(other), EntryJson(good)),
             "not valid text" => ListJson(EntryJson(good), EntryJson(other with { Name = "\\ud800" })),
+            "schema 2" => ListJson(EntryJson(good)).Replace("doment-paired/1", "doment-paired/2", StringComparison.Ordinal),
+            "key not on the curve" => ListJson(EntryJson(good), EntryJson(other with { PublicKey = new byte[65] })),
+            "pairedAt not a time" => ListJson(EntryJson(good))
+                .Replace("2026-12-03T10:00:00Z", "yesterday", StringComparison.Ordinal),
             _ => ListJson(EntryJson(good)),
         };
         string path = Path.Combine(StateDir, AgentList);
@@ -111,6 +125,19 @@ public sealed class PairedListFileTests : IDisposable
         {
             Assert.Contains("entry 3", result.Detail, StringComparison.Ordinal);
             Assert.Contains(good.Id.Full, result.Detail, StringComparison.Ordinal);
+        }
+        else if (bad is "schema 2")
+        {
+            Assert.Contains("the schema is not doment-paired/1", result.Detail, StringComparison.Ordinal);
+        }
+        else if (bad is "key not on the curve")
+        {
+            Assert.Contains("entry 2", result.Detail, StringComparison.Ordinal);
+            Assert.Contains("does not hold a P-256 public key", result.Detail, StringComparison.Ordinal);
+        }
+        else if (bad is "pairedAt not a time")
+        {
+            Assert.Contains("has a pairedAt that is not", result.Detail, StringComparison.Ordinal);
         }
 
         Assert.Equal(before, File.ReadAllBytes(path));
