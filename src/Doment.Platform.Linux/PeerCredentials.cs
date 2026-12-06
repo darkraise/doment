@@ -11,6 +11,9 @@ public static partial class PeerCredentials
 
     public static uint EffectiveUid => GetEffectiveUid();
 
+    // Spec section 10: a control connection is kept only for root or the agent's own effective uid.
+    public static bool IsAllowedPeer(uint peerUid, uint effectiveUid) => peerUid == 0 || peerUid == effectiveUid;
+
     // struct ucred { pid_t pid; uid_t uid; gid_t gid; }. A socket with no peer reports uid 0xFFFFFFFF.
     public static bool TryGetUid(Socket socket, out uint uid)
     {

@@ -94,9 +94,8 @@ internal sealed class AgentState : IDisposable
         return 0;
     }
 
-    // Spec section 10: a control connection is kept only for root or the agent's own effective uid.
     public static bool Admit(Socket socket) =>
-        PeerCredentials.TryGetUid(socket, out uint uid) && (uid == 0 || uid == PeerCredentials.EffectiveUid);
+        PeerCredentials.TryGetUid(socket, out uint uid) && PeerCredentials.IsAllowedPeer(uid, PeerCredentials.EffectiveUid);
 
     public void Dispose()
     {

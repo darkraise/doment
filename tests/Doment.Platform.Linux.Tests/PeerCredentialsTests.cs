@@ -31,6 +31,17 @@ public sealed class PeerCredentialsTests : IDisposable
         Assert.False(PeerCredentials.TryGetUid(unconnected, out _));
     }
 
+    [Theory]
+    [InlineData(0u, 1000u, true)]
+    [InlineData(1000u, 1000u, true)]
+    [InlineData(0u, 0u, true)]
+    [InlineData(1001u, 1000u, false)]
+    [InlineData(65534u, 1000u, false)]
+    [InlineData(1000u, 0u, false)]
+    [InlineData(0xE8030000u, 1000u, false)]
+    public void AllowsOnlyRootAndTheOwnUid(uint peer, uint effective, bool allowed) =>
+        Assert.Equal(allowed, PeerCredentials.IsAllowedPeer(peer, effective));
+
     private static uint IdU()
     {
         using var process = Process.Start(
