@@ -290,6 +290,44 @@ public sealed class SecureEndpointTests
     }
 
     [Fact]
+    public void UnansweredClientHelloLeavesALine()
+    {
+        var clock = new ManualClock();
+        var network = new SimulatedDatagramNetwork();
+        var store = new SimulatedKeyStore();
+        store.Open(out IDeviceKey? hostKey);
+        var devices = new SimulatedPairedDevices();
+        using var client = new SecureRawClient(network.Open(ClientA), HostAddress, hostKey!.PublicKey);
+        devices.Put(client.Entry);
+        using var host = new HostHarness(
+            HostHarness.Simulated(),
+            network: network,
+            security: Security(hostKey, devices),
+            clock: clock
+        );
+
+        var hello = new byte[SecureLimits.PaddedBytes];
+        byte[] notAPoint = new byte[SecureLimits.EphemeralKeyBytes];
+        notAPoint[0] = 4;
+        int length = SecureWriter.WriteClientHello(
+            hello,
+            [HostHandshake.SuiteP256],
+            new byte[SecureLimits.RandomBytes],
+            notAPoint,
+            default
+        );
+        client.SendRaw(hello.AsSpan(0, length));
+        host.Log.WaitLine(l => l == "handshake failed peer 10.0.0.2:40000 device - reason open-failed", Generous);
+        Assert.False(client.TryReceiveRaw(Quiet, out _));
+
+        // A second on, past the one-line-per-second limit of the failed kind.
+        clock.WaitUntil(clock.Now + clock.Frequency, CancellationToken.None);
+        store.SignStatus = KeyStoreStatus.Failed;
+        Assert.Equal(HostHelloResult.NotOpened, client.Handshake(Quiet));
+        host.Log.WaitLine(l => l == "handshake failed peer 10.0.0.2:40000 device - reason sign-failed", Generous);
+    }
+
+    [Fact]
     public void CapAndHandshakeLines()
     {
         var clock = new ManualClock();

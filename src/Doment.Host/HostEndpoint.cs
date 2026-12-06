@@ -300,6 +300,15 @@ public sealed class HostEndpoint
             int n = SecureWriter.WriteHelloRefused(_handshake, NoCommonSuiteReason);
             _socket.Send(_handshake.AsSpan(0, n), from);
         }
+        else if (status == HandshakeStatus.SignFailed)
+        {
+            // Not a spec reason value: a host key that cannot sign would otherwise look like an unreachable host.
+            Line(HandshakeLine.Failed, from, "-", "sign-failed");
+        }
+        else
+        {
+            Line(HandshakeLine.Failed, from, "-", "open-failed");
+        }
     }
 
     private void ClientFinish(ReadOnlySpan<byte> datagram, uint id, SocketAddress from)
