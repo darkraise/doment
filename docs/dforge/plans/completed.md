@@ -6,3 +6,4 @@
 - 2026-11-28 `docs/dforge/plans/2026-11-27-walking-skeleton.md` — merged into `master` at 6af19d1
 - 2026-11-29 `docs/dforge/plans/2026-11-28-measurement-harness.md` — merged into `master` at be85251
 - 2026-12-03 `docs/dforge/plans/2026-12-01-ci-acceptance-speed.md` — merged into `master` at 3314717
+- 2026-12-06 `docs/dforge/plans/2026-12-03-device-identity-sessions.md` — merged into `master` at c0e4923
