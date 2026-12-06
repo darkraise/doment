@@ -18,6 +18,7 @@ public sealed partial class AgentProcessTests(SimulationBuild build, PairedState
         "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>] [--state-dir <dir>]\n"
         + "       | pair [--timeout <s>] [--yes] [--state-dir <dir>] | devices [revoke <id>] [--state-dir <dir>]\n";
     private const string HeldPort = "{held}";
+    private const string AgentState = "{state}";
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
@@ -56,7 +57,7 @@ public sealed partial class AgentProcessTests(SimulationBuild build, PairedState
     [InlineData(2, "listen", "--port", "70000")]
     [InlineData(2, "listen", "--port", "0", "--bind", "1.2.3")]
     [InlineData(2, "bogus")]
-    [InlineData(1, "listen", "--port", HeldPort)]
+    [InlineData(1, "listen", "--port", HeldPort, "--state-dir", AgentState)]
     public void UsageAndBindErrors(int exitCode, params string[] arguments)
     {
         using UdpDatagramSocket held = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Any, 0));
@@ -64,7 +65,19 @@ public sealed partial class AgentProcessTests(SimulationBuild build, PairedState
             CultureInfo.InvariantCulture
         );
 
-        ProcessResult result = SimulationBuild.Run("doment-agent", arguments.Select(a => a == HeldPort ? heldPort : a), Generous);
+        string agentState = arguments.Contains(AgentState) ? paired.CopyTo(_root).Agent : AgentState;
+        ProcessResult result = SimulationBuild.Run(
+            "doment-agent",
+            arguments.Select(a =>
+                a switch
+                {
+                    HeldPort => heldPort,
+                    AgentState => agentState,
+                    _ => a,
+                }
+            ),
+            Generous
+        );
 
         Assert.Equal(exitCode, result.ExitCode);
         if (exitCode == 2)

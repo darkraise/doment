@@ -534,7 +534,7 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
 
         using RunningProcess agent = RunningProcess.Start(
             "doment-agent",
-            ["listen", "--port", port.ToString(CultureInfo.InvariantCulture)]
+            ["listen", "--port", port.ToString(CultureInfo.InvariantCulture), "--state-dir", _agentState]
         );
 
         Assert.Equal(1, agent.WaitForExit(Generous));
