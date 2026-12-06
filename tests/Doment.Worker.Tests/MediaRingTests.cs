@@ -363,16 +363,20 @@ public sealed class MediaRingTests
         }
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
 
-        // The queue is bounded: a consumer that never takes loses the oldest outcomes.
-        for (uint i = 0; i < 70; i++)
+        // The queue is bounded: a consumer that takes nothing for more than 512 lease-less frames loses the oldest
+        // outcomes, and each one lost is counted.
+        Assert.Equal(0, waiting.OutcomesLost);
+        for (uint i = 0; i < 520; i++)
         {
             waiting.PublishOutcome(i, TimingOutcome.RingDrop, 0, 0);
+            Assert.Equal(Math.Max(0, (long)i - 511), waiting.OutcomesLost);
         }
         var kept = new List<uint>();
         while (waiting.Take(TimeSpan.Zero, CancellationToken.None, out lease) == RingTake.Outcome)
         {
             kept.Add(lease.FrameNumber);
         }
-        Assert.Equal(Enumerable.Range(6, 64).Select(n => (uint)n), kept);
+        Assert.Equal(Enumerable.Range(8, 512).Select(n => (uint)n), kept);
+        Assert.Equal(8, waiting.OutcomesLost);
     }
 }

@@ -100,8 +100,9 @@ public readonly struct RingLease
 // One producer thread and one consumer thread. Every state change happens under one lock and allocates nothing.
 public sealed class MediaRing : IDisposable
 {
-    // A consumer that stops taking for longer than this many lease-less frames loses the oldest outcomes.
-    private const int OutcomeCapacity = 64;
+    // More than four seconds of frames at 120 frames per second, past the 3 s after which a client that receives
+    // nothing ends the session. A consumer stalled for longer loses the oldest outcomes, counted in OutcomesLost.
+    private const int OutcomeCapacity = 512;
 
     private enum SlotState : byte
     {
@@ -137,6 +138,7 @@ public sealed class MediaRing : IDisposable
     private int _outcomeHead;
     private int _outcomeCount;
     private long _drops;
+    private long _outcomesLost;
     private EndReason? _ended;
     private CancellationToken _registeredToken;
     private CancellationTokenRegistration _registration;
@@ -171,6 +173,8 @@ public sealed class MediaRing : IDisposable
     }
 
     public long Drops => Interlocked.Read(ref _drops);
+
+    public long OutcomesLost => Interlocked.Read(ref _outcomesLost);
 
     public EndReason? Ended
     {
@@ -258,6 +262,7 @@ public sealed class MediaRing : IDisposable
             {
                 _outcomeHead = (_outcomeHead + 1) % OutcomeCapacity;
                 _outcomeCount--;
+                Interlocked.Increment(ref _outcomesLost);
             }
 
             int tail = (_outcomeHead + _outcomeCount) % OutcomeCapacity;

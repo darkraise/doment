@@ -405,7 +405,6 @@ public sealed class MediaWorkerTests
         Assert.Equal(0, worker.SteadyAllocatedBytes);
     }
 
-    // Returns DeviceLost once for each listed capture sequence; the set is shared, so it outlives a recreated instance.
     [Fact]
     public void OutcomesInFrameOrder()
     {
@@ -685,6 +684,7 @@ public sealed class MediaWorkerTests
         public void Dispose() => inner.Dispose();
     }
 
+    // Returns DeviceLost once for each listed capture sequence; the set is shared, so it outlives a recreated instance.
     private sealed class LosingEncoder(IVideoEncoder inner, HashSet<long> losses) : IVideoEncoder
     {
         public EncoderCapabilities Capabilities => inner.Capabilities;
