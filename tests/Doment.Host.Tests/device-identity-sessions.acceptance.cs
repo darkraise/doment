@@ -7,6 +7,7 @@ using Doment.Core.Seams;
 using Doment.Core.Security;
 using Doment.Core.Transport;
 using Doment.Protocol.Control;
+using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;

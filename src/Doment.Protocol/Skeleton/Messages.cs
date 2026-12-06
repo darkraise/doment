@@ -1,3 +1,5 @@
+using Doment.Protocol.Media;
+
 namespace Doment.Protocol.Skeleton;
 
 public enum MessageType : byte
@@ -12,21 +14,6 @@ public enum MessageType : byte
     Timing,
     Probe,
     ProbeReply,
-}
-
-public enum BusyReason : byte
-{
-    Busy = 1,
-    OutOfRange,
-    CaptureUnavailable,
-}
-
-public enum EndReason : byte
-{
-    Done = 1,
-    Stopped,
-    DeviceLost,
-    CaptureStalled,
 }
 
 public enum Rejection
@@ -67,17 +54,6 @@ public static class SkeletonLimits
     public const int MaxFramesPerSecond = 120;
     public const int MaxSide = 256;
     public const int MaxFrameBytes = 262144;
-}
-
-public readonly record struct StreamParameters(uint Frames, ushort FramesPerSecond, ushort Width, ushort Height)
-{
-    public bool InBounds =>
-        Frames is >= 1 and <= SkeletonLimits.MaxFrames
-        && FramesPerSecond is >= SkeletonLimits.MinFramesPerSecond and <= SkeletonLimits.MaxFramesPerSecond
-        && Width is >= 1 and <= SkeletonLimits.MaxSide
-        && Height is >= 1 and <= SkeletonLimits.MaxSide;
-
-    public int FrameBytes => Width * Height * 4;
 }
 
 public readonly ref struct SkeletonMessage
@@ -144,16 +120,6 @@ public static class SkeletonIdentifiers
             Rejection.FrameSize => "frame-size",
             Rejection.FrameNumber => "frame-number",
             Rejection.AcceptMismatch => "accept-mismatch",
-            _ => throw new ArgumentOutOfRangeException(nameof(r), r, null),
-        };
-
-    public static string Identifier(this EndReason r) =>
-        r switch
-        {
-            EndReason.Done => "done",
-            EndReason.Stopped => "stopped",
-            EndReason.DeviceLost => "device-lost",
-            EndReason.CaptureStalled => "capture-stalled",
             _ => throw new ArgumentOutOfRangeException(nameof(r), r, null),
         };
 }

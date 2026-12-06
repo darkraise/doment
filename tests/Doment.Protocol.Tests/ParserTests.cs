@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.Protocol.Tests;

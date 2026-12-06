@@ -8,6 +8,7 @@ using Doment.Core.Seams;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;

@@ -1,4 +1,5 @@
 using Doment.Core.Seams;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
@@ -56,7 +57,7 @@ internal sealed class FakeMediaLink(
                 }
             }
 
-            ring.Complete(_stopped ? Protocol.Skeleton.EndReason.Stopped : end);
+            ring.Complete(_stopped ? Protocol.Media.EndReason.Stopped : end);
         })
         {
             IsBackground = true,

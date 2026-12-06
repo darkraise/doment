@@ -7,6 +7,7 @@ using Doment.Core;
 using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Doment.Core.Timing;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 
 namespace Doment.Client;

@@ -7,6 +7,7 @@ using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Transport;
 using Doment.Host;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
@@ -859,7 +860,7 @@ public sealed class WalkingSkeletonAcceptance
     // ---------------------------------------------------------------------------------------------------------
     // A26
 
-    private sealed class FakeLink(MediaStartStatus start, uint publish = 5, EndReason end = Protocol.Skeleton.EndReason.Done)
+    private sealed class FakeLink(MediaStartStatus start, uint publish = 5, EndReason end = Protocol.Media.EndReason.Done)
         : IMediaLink
     {
         private MediaRing? _ring;
@@ -896,7 +897,7 @@ public sealed class WalkingSkeletonAcceptance
                     }
                 }
 
-                ring.Complete(_stopped ? Protocol.Skeleton.EndReason.Stopped : end);
+                ring.Complete(_stopped ? Protocol.Media.EndReason.Stopped : end);
             })
             {
                 IsBackground = true,
@@ -978,8 +979,8 @@ public sealed class WalkingSkeletonAcceptance
     {
         Func<IMediaLink> links = setup switch
         {
-            "fake-device-lost" => () => new FakeLink(MediaStartStatus.Ok, 5, Protocol.Skeleton.EndReason.DeviceLost),
-            "fake-stalled" => () => new FakeLink(MediaStartStatus.Ok, 5, Protocol.Skeleton.EndReason.CaptureStalled),
+            "fake-device-lost" => () => new FakeLink(MediaStartStatus.Ok, 5, Protocol.Media.EndReason.DeviceLost),
+            "fake-stalled" => () => new FakeLink(MediaStartStatus.Ok, 5, Protocol.Media.EndReason.CaptureStalled),
             "simulated-device-lost" => SimulatedLinks(new ScreenFaults(LoseDeviceAlways: true)),
             "simulated-timeout-only" => SimulatedLinks(new ScreenFaults(TimeoutOnly: true)),
             _ => throw new ArgumentOutOfRangeException(nameof(setup), setup, null),

@@ -2,6 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 

@@ -4,6 +4,7 @@ using Doment.Core;
 using Doment.Core.Security;
 using Doment.Host;
 using Doment.Protocol.Control;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 

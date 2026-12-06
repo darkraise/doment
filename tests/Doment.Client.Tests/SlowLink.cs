@@ -1,4 +1,5 @@
 using Doment.Core.Seams;
+using Doment.Protocol.Media;
 using Doment.Protocol.Skeleton;
 using Doment.Worker;
 
