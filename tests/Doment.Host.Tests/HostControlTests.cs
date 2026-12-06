@@ -159,6 +159,13 @@ public sealed class HostControlTests
                     Assert.True(reply.ClosedByHost());
                 }
 
+                // A pairing window shorter than 10 seconds is refused like a malformed body; none opens.
+                using (var shortWindow = new ControlTestClient(scene.SocketPath))
+                {
+                    shortWindow.Send(f => ControlWriter.WriteOpenPairing(f, 5));
+                    Assert.True(shortWindow.ClosedByHost());
+                }
+
                 scene.Host.Log.WaitLine(l => l == "control connection closed length", Generous);
                 scene.Host.Log.WaitLine(l => l == "control connection closed body", Generous);
                 scene.Host.Log.WaitLine(l => l == "control connection closed type", Generous);

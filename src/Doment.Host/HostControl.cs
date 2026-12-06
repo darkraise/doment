@@ -378,9 +378,9 @@ public sealed class HostControl(
                     return rejection;
                 }
 
-                if (!Handle(message))
+                if (Handle(message) is { } refused)
                 {
-                    return ControlRejection.Type;
+                    return refused;
                 }
 
                 at += total;
@@ -391,24 +391,30 @@ public sealed class HostControl(
             return null;
         }
 
-        private bool Handle(in ControlMessage message)
+        // Spec section 5: a pairing window is 10 to 600 seconds, whoever asks for it.
+        private ControlRejection? Handle(in ControlMessage message)
         {
             switch (message.Type)
             {
                 case ControlType.OpenPairing:
+                    if (message.Seconds is < 10 or > 600)
+                    {
+                        return ControlRejection.Body;
+                    }
+
                     _owner._requests.OpenPairing(TimeSpan.FromSeconds(message.Seconds), this);
-                    return true;
+                    return null;
                 case ControlType.PairingAnswer:
                     _owner._requests.AnswerPairing(this, message.Accept);
-                    return true;
+                    return null;
                 case ControlType.ListDevices:
                     _owner._requests.ListDevices(Devices);
-                    return true;
+                    return null;
                 case ControlType.Revoke:
                     _owner._requests.Revoke(Encoding.UTF8.GetString(message.Text), Revoked);
-                    return true;
+                    return null;
                 default:
-                    return false;
+                    return ControlRejection.Type;
             }
         }
     }
