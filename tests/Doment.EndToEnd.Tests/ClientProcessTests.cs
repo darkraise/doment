@@ -174,7 +174,7 @@ public sealed partial class ClientProcessTests : IClassFixture<PairedState>, IDi
     [InlineData("--frames", "30", "--deadline-ms", "1001")]
     [InlineData("--frames", "30", "--decode-ms", "9")]
     [InlineData("--frames", "30", "--report-frames")]
-    [InlineData("--duration", "1000", "--fps", "120")]
+    [InlineData("--frames", "432001")]
     [InlineData("--frames", "30", "--report", MissingDirectory)]
     public void OptionBounds(params string[] options)
     {

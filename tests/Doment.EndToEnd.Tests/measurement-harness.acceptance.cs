@@ -438,7 +438,7 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
             "--frames 10 --deadline-ms 1001",
             "--frames 10 --decode-ms 9",
             "--frames 10 --report-frames",
-            "--duration 1001 --fps 100",
+            "--frames 432001",
             "--duration 3601",
             "--duration 0",
         ];
