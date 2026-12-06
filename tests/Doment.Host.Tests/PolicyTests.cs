@@ -9,7 +9,8 @@ public sealed class PolicyTests
 {
     private static readonly DeviceId Device = DeviceId.FromHash(new byte[32]);
 
-    public static TheoryData<Channel> Channels => [.. Enum.GetValues<Channel>()];
+    // Only a channel some entry point maps to can be refused on a route; the others take no message type yet.
+    public static TheoryData<Channel> RoutedChannels => [.. MessageRouter.EntryPoints.Values.Distinct().Order()];
 
     [Fact]
     public void EveryTypeIsRoutedOrHostSent()
@@ -31,7 +32,7 @@ public sealed class PolicyTests
     }
 
     [Theory]
-    [MemberData(nameof(Channels))]
+    [MemberData(nameof(RoutedChannels))]
     public void RefusedChannelRunsNoHandler(Channel refused)
     {
         var policy = new PolicyDecisionPoint((_, channel) => channel != refused, [Device]);
