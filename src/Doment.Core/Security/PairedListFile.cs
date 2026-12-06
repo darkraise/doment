@@ -20,10 +20,16 @@ public sealed class PairedListFile : IPairedDeviceStore
     private readonly string directory;
     private readonly string path;
     private readonly string? lockName;
-    private readonly Action<string>? renamed;
+    private readonly Func<string, string?>? renamed;
     private PairedEntry[] entries;
 
-    private PairedListFile(string directory, string fileName, string? lockName, Action<string>? renamed, PairedEntry[] entries)
+    private PairedListFile(
+        string directory,
+        string fileName,
+        string? lockName,
+        Func<string, string?>? renamed,
+        PairedEntry[] entries
+    )
     {
         this.directory = directory;
         path = Path.Combine(directory, fileName);
@@ -40,7 +46,8 @@ public sealed class PairedListFile : IPairedDeviceStore
         string directory,
         string fileName,
         string? lockName,
-        Action<string>? renamed,
+        // Called after each rename; a non-null result is the cause the change did not become durable.
+        Func<string, string?>? renamed,
         out PairedListFile? list
     )
     {
@@ -141,8 +148,9 @@ public sealed class PairedListFile : IPairedDeviceStore
             Write(temporary, next);
             File.Move(temporary, path, overwrite: true);
             entries = next;
-            renamed?.Invoke(directory);
-            return new(KeyStoreStatus.Ok, null, null);
+            return renamed?.Invoke(directory) is { } notDurable
+                ? new(KeyStoreStatus.Failed, path, notDurable)
+                : new(KeyStoreStatus.Ok, null, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

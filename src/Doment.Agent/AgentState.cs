@@ -82,7 +82,7 @@ internal sealed class AgentState : IDisposable
         }
 
         // The list takes no lock of its own: agent.lock is held for the list's whole lifetime.
-        KeyStoreResult listed = PairedListFile.Open(directory, ListName, null, sync, out PairedListFile? devices);
+        KeyStoreResult listed = PairedListFile.Open(directory, ListName, null, SyncError, out PairedListFile? devices);
         if (listed.Status != KeyStoreStatus.Ok)
         {
             key!.Dispose();
@@ -104,7 +104,11 @@ internal sealed class AgentState : IDisposable
         _lock.Dispose();
     }
 
-    // The file is already in place, so a failed directory sync is reported and the run goes on.
+    // Spec section 8: a list change is durable only once the directory is synced, so its failure fails the change.
+    internal static string? SyncError(string directory) =>
+        DirectorySync.TrySync(directory, out string? error) ? null : $"fsync failed {error}";
+
+    // The key file is already in place, so a failed directory sync is reported and the run goes on.
     internal static void Sync(string directory, TextWriter stderr)
     {
         if (!DirectorySync.TrySync(directory, out string? error))

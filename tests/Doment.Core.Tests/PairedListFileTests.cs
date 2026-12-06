@@ -34,6 +34,20 @@ public sealed class PairedListFileTests : IDisposable
     public void Dispose() => Directory.Delete(root, recursive: true);
 
     [Fact]
+    public void UnsyncedChangeFails()
+    {
+        SkipOnWindows();
+
+        PairedListFile list = OpenOk(AgentList, AgentLock, _ => "fsync failed EIO");
+
+        KeyStoreResult result = list.Put(Entry("laptop", null));
+
+        Assert.Equal(KeyStoreStatus.Failed, result.Status);
+        Assert.Equal(Path.Combine(StateDir, AgentList), result.Path);
+        Assert.Equal("fsync failed EIO", result.Detail);
+    }
+
+    [Fact]
     public void PutRefusesAnEntryOpenWouldRefuse()
     {
         SkipOnWindows();
@@ -53,7 +67,15 @@ public sealed class PairedListFileTests : IDisposable
         SkipOnWindows();
 
         var renamed = new List<string>();
-        PairedListFile agent = OpenOk(AgentList, AgentLock, renamed.Add);
+        PairedListFile agent = OpenOk(
+            AgentList,
+            AgentLock,
+            d =>
+            {
+                renamed.Add(d);
+                return null;
+            }
+        );
         Assert.Empty(agent.Entries);
 
         PairedEntry laptop = Entry("laptop", null);
@@ -242,7 +264,7 @@ public sealed class PairedListFileTests : IDisposable
         AssertEntries([entry], OpenOk(AgentList, AgentLock, null).Entries);
     }
 
-    private PairedListFile OpenOk(string fileName, string? lockName, Action<string>? renamed)
+    private PairedListFile OpenOk(string fileName, string? lockName, Func<string, string?>? renamed)
     {
         KeyStoreResult result = PairedListFile.Open(StateDir, fileName, lockName, renamed, out PairedListFile? list);
         Assert.Equal(KeyStoreStatus.Ok, result.Status);

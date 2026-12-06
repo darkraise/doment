@@ -157,7 +157,7 @@ internal static class DevicesCommand
                 directory,
                 AgentState.ListName,
                 null,
-                d => AgentState.Sync(d, stderr),
+                AgentState.SyncError,
                 out PairedListFile? list
             );
             if (opened.Status != KeyStoreStatus.Ok)
