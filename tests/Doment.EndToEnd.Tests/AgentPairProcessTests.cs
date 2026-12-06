@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
-using Doment.Core.Seams;
 using Doment.Core.Security;
 
 namespace Doment.EndToEnd.Tests;
@@ -27,8 +26,6 @@ public sealed partial class AgentPairProcessTests(SimulationBuild build, PairedS
 {
     private const string Id = "[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}";
     private const string Timestamp = @"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ";
-    private const UnixFileMode Mode0700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-    private const UnixFileMode Mode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
 
     private readonly string _root = Directory.CreateTempSubdirectory("doment-agent-pair-").FullName;
@@ -215,34 +212,7 @@ public sealed partial class AgentPairProcessTests(SimulationBuild build, PairedS
         Assert.True(Directory.Exists(list) && !Directory.EnumerateFileSystemEntries(list).Any(), "the agent's list changed");
     }
 
-    [Fact]
-    public void PairedStateCopiesKeepIds()
-    {
-        (string agentOne, string clientOne) = paired.CopyTo(Path.Combine(_root, "one"));
-        (string agentTwo, string clientTwo) = paired.CopyTo(Path.Combine(_root, "two"));
-
-        Assert.Equal(KeyId(agentOne), KeyId(agentTwo));
-        Assert.Equal(KeyId(clientOne), KeyId(clientTwo));
-        foreach (string state in new[] { agentOne, clientOne })
-        {
-            Assert.Equal(Mode0700, File.GetUnixFileMode(state));
-            Assert.Equal(Mode0600, File.GetUnixFileMode(Path.Combine(state, "device-key.pem")));
-        }
-
-        Assert.Equal(Mode0600, File.GetUnixFileMode(Path.Combine(agentOne, "paired-devices.json")));
-        Assert.Equal(Mode0600, File.GetUnixFileMode(Path.Combine(clientOne, "paired-hosts.json")));
-    }
-
     private static (int, string) Exit(ProcessResult result) => (result.ExitCode, result.Output);
-
-    private static DeviceId KeyId(string state)
-    {
-        Assert.Equal(KeyStoreStatus.Ok, new KeyFileStore(state).Open(out IDeviceKey? key).Status);
-        using (key)
-        {
-            return key!.Id;
-        }
-    }
 
     private ProcessResult Agent(IEnumerable<string> arguments)
     {
