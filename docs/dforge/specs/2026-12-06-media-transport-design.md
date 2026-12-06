@@ -29,6 +29,15 @@
 7. **Early CI** (decided in writing): `Early CI: none` — CI runs on the self-hosted `doment-linux` runner, the
    platform this host is; no platform is uncovered.
 
+8. **Spec review** (2026-12-06). U1, how fast the bitrate follows a capacity increase: **"Keep growth, restate
+   (Recommended)"** — section 6 stands; A13 and A32 require a rise within 1 s that never falls back for 10 s, and the
+   plan measures the time to 80% of the new capacity; probing for spare capacity is WAN adaptation's. U2, burst loss:
+   **"Floor at 93% (Recommended)"** (A9). A6, A7, A8, A12, A15, A22, A28 and A35 answered **"Right"**.
+
+Finish: merge
+
+Worktree: in-place
+
 ## 1. Scope
 
 This epic delivers R19-R24 and the rules `docs/architecture.md` hands to it ("Rules handed to later epics", Media
@@ -396,36 +405,36 @@ A2. [test, neg, high] A Sealed plaintext holding a wire-format-0 datagram is rej
 A3. [test, high] Every rule in section 12's table rejects its malformed input with its named rejection and never throws (one test case per message type and per condition, where a table row merges several), and the receiver drops and counts `media-inconsistent` and `media-stale` packets.
 A4. [test, high] Reed-Solomon: for k from 1 to 200 and m from 1 to min(⌈k / 2⌉, 255 − k), any k of the k + m shards rebuild the block's data exactly (seeded random erasure sets, every k, at least 3 sets each).
 A5. [test, high] Over the link model with no loss, the client's verifying sink receives every frame of a 120 fps, 20,000 kbit/s, 600-frame run byte for byte and in order.
-A6. [test, medium] Pacing: in a run at 20,000 kbit/s and 120 fps, no 1 ms window holds more packets of one frame than ⌈1.5 × total rate × 1 ms / 1,200 B⌉ + 1, the session's opening frame excepted, and each delta frame's packets span at least half the frame interval. Q: is "at least half the frame interval" the right reading of "paced across the frame interval"?
-A7. [test, medium] At 1% random loss (link model, 120 fps, 20,000 kbit/s, 60 s), at least 99% of frames are presented and no key frame follows the first. Q: are 99% presented and zero later key frames the thresholds you want at 1%?
-A8. [test, medium] At 5% random loss under the same run, at least 95% of frames are presented and at most one key frame follows the first. Q: are 95% and one key frame the thresholds you want at 5%?
-A9. [test, medium] Under Gilbert-Elliott burst loss (p good→bad 0.002, p bad→good 0.25, all lost in bad), at least 97% of frames are presented, every loss episode is answered by at most one recovery or key frame, and no key frame follows the first. Q: is this burst model and these thresholds what "burst loss" should mean?
+A6. [test, confirmed] Pacing: in a run at 20,000 kbit/s and 120 fps, no 1 ms window holds more packets of one frame than ⌈1.5 × total rate × 1 ms / 1,200 B⌉ + 1, the session's opening frame excepted, and each delta frame's packets span at least half the frame interval.
+A7. [test, confirmed] At 1% random loss (link model, 120 fps, 20,000 kbit/s, 60 s), at least 99% of frames are presented and no key frame follows the first.
+A8. [test, confirmed] At 5% random loss under the same run, at least 95% of frames are presented and at most one key frame follows the first.
+A9. [test, confirmed] Under Gilbert-Elliott burst loss (p good→bad 0.002, p bad→good 0.25, all lost in bad), at least 93% of frames are presented, every loss episode is answered by at most one recovery or key frame, and no key frame follows the first.
 A10. [test, high] After a 50 ms outage the next decodable frame is a recovery frame referencing a frame the client had decoded; after a 200 ms outage (more than 16 frames at 120 fps) it is one key frame.
 A11. [test, neg, high] While Recover requests for the same loss repeat every 20 ms, the host sends exactly one recovery or key frame for that loss, and never more than one key frame per 500 ms; a Recover that arrives while a key-frame answer is partly received draws no second answer.
-A12. [test, medium] When link capacity steps from 50,000 to 20,000 kbit/s on a link whose queue holds at least 1 s at the link's rate, the host's send rate averaged over 200 ms is at most 21,000 kbit/s within 1 s of the step and stays there. Q: is "at most 5% over the new capacity within 1 s" the threshold you want for a decrease?
-A13. [test, medium] When capacity steps from 20,000 to 50,000 kbit/s, the send rate rises above 22,000 kbit/s within 1 s and above 40,000 kbit/s within 10 s. Q: review U1 — section 6's 8%-per-second growth cannot give a 10% rise within 1 s; which form should the increase clause take?
+A12. [test, confirmed] When link capacity steps from 50,000 to 20,000 kbit/s on a link whose queue holds at least 1 s at the link's rate, the host's send rate averaged over 200 ms is at most 21,000 kbit/s within 1 s of the step and stays there.
+A13. [test, confirmed] When capacity steps from 20,000 to 50,000 kbit/s, the send target 1 s after the step is higher than at the step and is never lower than that during the following 10 s; the plan's first congestion task measures on the link model how long the target takes to pass 40,000 kbit/s and records it as a ruling (review U1).
 A14. [test, high] With `--fixed-bitrate 20000` the encoder target stays 20,000 kbit/s through a capacity step from 50,000 to 30,000 kbit/s, which leaves the link above the fixed total rate, and error correction and recovery still run.
-A15. [test, neg, medium] Under a fixed bitrate twice the link capacity for 10 s, on a link whose queue holds at least 1 s at the link's rate, from 2 s after the stream starts no presented frame's capture-to-receive time exceeds 100 ms and at least one frame per 100 ms is presented, and skipped frames are counted `congestionSkips`. Q: is 100 ms the latency bound you want for R22 on a LAN-like link (1 ms one way)?
+A15. [test, neg, confirmed] Under a fixed bitrate twice the link capacity for 10 s, on a link whose queue holds at least 1 s at the link's rate, from 2 s after the stream starts no presented frame's capture-to-receive time exceeds 100 ms and at least one frame per 100 ms is presented, and skipped frames are counted `congestionSkips`.
 A16. [test, high] Control channel: 1,000 records sent over a link with 20% random loss and 20 ± 10 ms independent jitter arrive exactly once and in order; a Bye sent at 20% loss ends the host's session.
 A17. [test, high] With every datagram dropped in both directions, both sides end the session within 10 s; with only the client's datagrams dropped the host ends it with end reason `control-timeout` or the existing silence reason; with only the client's Control datagrams dropped and Feedback still arriving, the host ends it with `control-timeout` 10 s after its first unacknowledged datagram.
 A18. [test, high] `--transport auto` with all UDP refused completes the handshake over TCP within 2 s of start on a 1 ms link and the stream plays; with UDP working it opens no TCP connection.
 A19. [test, high] Over TCP the session carries the same sealed records with no parity shards, and under a 10,000 kbit/s pipe with a 20,000 kbit/s request the user-space send buffer never exceeds its bound (section 8), `congestionSkips` is above zero, and from 2 s after the start the buffer holds at most one frame interval at the pipe's rate when a lease is taken.
 A20. [test, high] On Linux, the UDP socket, the TCP listener and each accepted TCP connection of `listen`, and the socket of the transport `connect` uses, read back DSCP 34 (type-of-service 0x88); `listen` prints one `dscp 34` line at start and `connect` one for its transport.
 A21. [test, high] When marking fails (a socket that reports `Failed`), `listen` prints `dscp off failed` and keeps streaming.
-A22. [test, medium] On Linux, 10,000 `PreciseClock` waits of 1 ms on an idle host overshoot by at most 200 µs at p99, and the waiting thread uses under 5% of a core. Q: are 200 µs at p99 and 5% of a core the bounds you want (this test joins `build/timing-tests.txt`)?
+A22. [test, confirmed] On Linux, 10,000 `PreciseClock` waits of 1 ms on an idle host overshoot by at most 200 µs at p99, and the waiting thread uses under 5% of a core.
 A23. [test, high] The packetiser, error correction, pacer, congestion controller, receiver and control stream allocate no bytes per frame after the first 120 frames of a 1,200-frame run (`GC.GetAllocatedBytesForCurrentThread`).
 A24. [test, high] Two link-model runs with the same seed produce identical packet traces and identical presented-frame sequences.
 A25. [test, high] A release build's `doment-agent listen` and `doment connect` stream a paired 600-frame test stream over loopback UDP and, with `--transport tcp`, over TCP, each with every frame verified; release `doment-agent devices` and `doment hosts` each list the pairing; release `pair --yes` still prints the usage line and exits 2.
 A26. [test, high] `connect --frames 432000` is accepted and `--frames 432001` is a usage error (exit 2); a 216,000-frame StreamRequest is granted.
 A27. [test, high] `tools/harness.sh run clean`, its scenario passing `--bitrate 8000 --max-bitrate 8000`, still reports requested 600, shown 600, onTime 600, and its report carries `transport`, `keyFrames`, `recoveryFrames`, `fecRecoveredFrames`, `referenceLost` and `congestionSkips`.
-A28. [test, medium] `doment-bench`'s impaired scenario (5% loss, 20 ± 10 ms, client `connect --frames 300 --fps 60 --bitrate 8000 --max-bitrate 8000`) presents at least 95% of frames on this host. Q: is a 95% floor on the bench, over real sockets and real time, the right smoke threshold?
+A28. [test, confirmed] `doment-bench`'s impaired scenario (5% loss, 20 ± 10 ms, client `connect --frames 300 --fps 60 --bitrate 8000 --max-bitrate 8000`) presents at least 95% of frames on this host.
 A29. [test, high] The message router's entry-point test walks every inner type and every record kind and finds each in exactly one of `EntryPoints`, `HostSent`, `RecordEntryPoints` and `HostSentRecords`, naming type 42 as the one type both sides send; a StreamRequest from a device without the Video capability is denied.
 A30. [demo, high] `docs/architecture.md` records the changes section 13 lists, and the register rows cite the statements above.
 A31. [test, high] When the recovery frame answering a loss is dropped on the link, the host answers again and a decodable frame is presented within 100 ms plus one round trip of the drop.
-A32. [test, medium] Over TCP, when the pipe's capacity rises from 10,000 to 30,000 kbit/s, the encoder target rises above 24,000 kbit/s within 10 s, and from 2 s after the start no presented frame's capture-to-receive time exceeds 100 ms while capacity is below the request. Q: the rise clause takes the form you give A13 (review U1, section 6's growth cannot reach 24,000 within 10 s); which form is it?
+A32. [test, confirmed] Over TCP, when the pipe's capacity rises from 10,000 to 30,000 kbit/s, the encoder target 1 s after the rise is higher than at the rise and is never lower than that during the following 10 s (review U1), and from 2 s after the start no presented frame's capture-to-receive time exceeds 100 ms while capacity is below the request.
 A33. [test, high] Under jitter of 20 ± 10 ms with no loss on the link model, run once order-preserving and once independent, no frame is declared lost, no Recover is sent and every frame is presented.
 A34. [test, high] With a thread-scheduling seam that reports `NotPermitted`, `listen` prints `media priority not-permitted` and streams; on Linux a thread that called `Raise` reads back `SCHED_FIFO` priority 10 when the result is `Raised` and its old policy otherwise.
-A35. [test, medium] In A12's run, with the controller on, from 2 s after the step no presented frame's capture-to-receive time exceeds A15's bound (100 ms). Q: the bound is yours on A15; does the value you set there hold here too?
+A35. [test, confirmed] In A12's run, with the controller on, from 2 s after the step no presented frame's capture-to-receive time exceeds A15's bound (100 ms).
 
 ## Riskiest assumption
 
