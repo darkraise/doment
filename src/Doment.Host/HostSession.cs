@@ -131,7 +131,7 @@ internal sealed class HostSession : IDisposable
         _senderStop.Cancel();
         _sender.Join();
         _link.Stop();
-        while (_link.Take(TimeSpan.Zero, CancellationToken.None, out RingLease lease) == RingTake.Lease)
+        while (_link.Take(TimeSpan.Zero, CancellationToken.None, out RingLease lease) is RingTake.Lease or RingTake.Outcome)
         {
             _link.Release(lease);
         }
@@ -211,7 +211,7 @@ internal sealed class HostSession : IDisposable
         while (true)
         {
             RingTake take = _link.Take(TakeTimeout, stop, out RingLease lease);
-            if (take == RingTake.Timeout)
+            if (take is RingTake.Timeout or RingTake.Outcome)
             {
                 continue;
             }

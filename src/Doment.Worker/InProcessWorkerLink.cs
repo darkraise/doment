@@ -10,6 +10,7 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures, Func<IVide
 {
     private const int Slots = 8;
 
+    private readonly EncoderRequests _requests = new();
     private MediaRing? _ring;
     private MediaWorker? _worker;
     private EndReason? _endReason;
@@ -22,17 +23,19 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures, Func<IVide
 
     public long EncodeFailures => _worker?.EncodeFailures ?? 0;
 
-    public MediaStartStatus Start(CaptureFormat format, uint frames)
+    public MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes)
     {
         if (_ring is not null)
         {
             throw new InvalidOperationException("the link was already started");
         }
 
-        _ring = new MediaRing(Slots, checked(format.Width * format.Height * 4));
-        _worker = new MediaWorker(captures, encoders, clock, _ring, format, frames);
+        _ring = new MediaRing(Slots, slotBytes);
+        _worker = new MediaWorker(captures, encoders, clock, _ring, format, frames, _requests);
         return _worker.Start();
     }
+
+    public void Request(in EncoderRequest request) => _requests.Merge(request);
 
     public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
     {

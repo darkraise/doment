@@ -353,7 +353,9 @@ public sealed class MeasurementHarnessAcceptance
 
         public long EncodeFailures => inner.EncodeFailures;
 
-        public MediaStartStatus Start(CaptureFormat format, uint frames) => inner.Start(format, frames);
+        public MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes) => inner.Start(format, frames, slotBytes);
+
+        public void Request(in EncoderRequest request) => inner.Request(request);
 
         public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
         {

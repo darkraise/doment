@@ -36,14 +36,24 @@ internal sealed class FakeMediaLink(
 
     public static long EncodedTicksOf(uint frame) => CaptureTicksOf(frame) + 3_000;
 
-    public MediaStartStatus Start(CaptureFormat format, uint frames)
+    public List<EncoderRequest> Requests { get; } = [];
+
+    public void Request(in EncoderRequest request)
+    {
+        lock (Requests)
+        {
+            Requests.Add(request);
+        }
+    }
+
+    public MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes)
     {
         if (start != MediaStartStatus.Ok)
         {
             return start;
         }
 
-        var ring = new MediaRing(8, format.Width * format.Height * 4);
+        var ring = new MediaRing(8, slotBytes);
         _ring = ring;
         _producer = new Thread(() =>
         {

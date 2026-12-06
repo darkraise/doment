@@ -113,10 +113,10 @@ public sealed class MeasurementHarnessAcceptance
             screen.Clock
         );
 
-        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 20));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 20, FrameBytes));
         int frames = 0;
         RingTake take;
-        while ((take = link.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             Assert.True(SyntheticPattern.Verify(lease.FrameNumber, Width, Height, lease.Bytes));
             frames++;
@@ -146,7 +146,7 @@ public sealed class MeasurementHarnessAcceptance
             screen.Clock
         );
 
-        Assert.Equal(expected, link.Start(Format, 20));
+        Assert.Equal(expected, link.Start(Format, 20, FrameBytes));
     }
 
     [Fact]
@@ -164,11 +164,11 @@ public sealed class MeasurementHarnessAcceptance
             },
             screen.Clock
         );
-        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 40));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 40, FrameBytes));
 
         var numbers = new List<uint>();
         RingTake take;
-        while ((take = link.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             Assert.True(
                 SyntheticPattern.Verify(lease.FrameNumber, Width, Height, lease.Bytes),
@@ -202,11 +202,11 @@ public sealed class MeasurementHarnessAcceptance
             },
             screen.Clock
         );
-        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 60));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 60, FrameBytes));
 
         RingTake take;
         int leases = 0;
-        while ((take = link.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             leases++;
             link.Release(lease);
@@ -233,10 +233,10 @@ public sealed class MeasurementHarnessAcceptance
             },
             screen.Clock
         );
-        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 60));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 60, FrameBytes));
 
         RingTake take;
-        while ((take = link.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             link.Release(lease);
         }
@@ -297,12 +297,12 @@ public sealed class MeasurementHarnessAcceptance
             screen.Clock
         );
         long startedAt = screen.Clock.Now;
-        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 40));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Format, 40, FrameBytes));
 
         int leases = 0;
         long lastCapture = long.MinValue;
         RingTake take;
-        while ((take = link.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             leases++;
             Assert.True(lease.CaptureTicks >= startedAt, $"capture {lease.CaptureTicks} before the start {startedAt}");

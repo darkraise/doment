@@ -197,11 +197,11 @@ public sealed class WalkingSkeletonAcceptance
             () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
             screen.Clock
         );
-        Assert.Equal(MediaStartStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30, 64 * 64 * 4));
 
         var numbers = new List<uint>();
         RingTake take;
-        while ((take = link.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
+        while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             Assert.True(SyntheticPattern.Verify(lease.FrameNumber, 64, 64, lease.Bytes));
             numbers.Add(lease.FrameNumber);

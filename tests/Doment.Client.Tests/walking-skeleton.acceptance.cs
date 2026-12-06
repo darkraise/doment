@@ -548,6 +548,8 @@ public sealed class WalkingSkeletonAcceptance
 
     private sealed class SlowLink(InProcessWorkerLink inner) : IMediaLink
     {
+        private bool _afterOutcome;
+
         public EndReason? EndReason => inner.EndReason;
 
         public long RingDrops => inner.RingDrops;
@@ -556,12 +558,21 @@ public sealed class WalkingSkeletonAcceptance
 
         public long EncodeFailures => inner.EncodeFailures;
 
-        public MediaStartStatus Start(CaptureFormat format, uint frames) => inner.Start(format, frames);
+        public MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes) => inner.Start(format, frames, slotBytes);
+
+        public void Request(in EncoderRequest request) => inner.Request(request);
 
         public RingTake Take(TimeSpan timeout, CancellationToken stop, out RingLease lease)
         {
-            Thread.Sleep(100);
-            return inner.Take(timeout, stop, out lease);
+            // An outcome is no frame to send, so the take after one is not delayed.
+            if (!_afterOutcome)
+            {
+                Thread.Sleep(100);
+            }
+
+            RingTake take = inner.Take(timeout, stop, out lease);
+            _afterOutcome = take == RingTake.Outcome;
+            return take;
         }
 
         public void Release(in RingLease lease) => inner.Release(lease);
@@ -876,14 +887,16 @@ public sealed class WalkingSkeletonAcceptance
 
         public long EncodeFailures { get; set; }
 
-        public MediaStartStatus Start(CaptureFormat format, uint frames)
+        public void Request(in EncoderRequest request) { }
+
+        public MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes)
         {
             if (start != MediaStartStatus.Ok)
             {
                 return start;
             }
 
-            var ring = new MediaRing(8, format.Width * format.Height * 4);
+            var ring = new MediaRing(8, slotBytes);
             _ring = ring;
             _producer = new Thread(() =>
             {

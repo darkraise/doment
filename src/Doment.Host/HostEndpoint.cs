@@ -502,7 +502,8 @@ public sealed class HostEndpoint
         {
             status = link.Start(
                 new CaptureFormat(parameters.Width, parameters.Height, parameters.FramesPerSecond),
-                parameters.Frames
+                parameters.Frames,
+                parameters.FrameBytes
             );
             if (status == MediaStartStatus.Ok)
             {

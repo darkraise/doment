@@ -10,6 +10,7 @@ namespace Doment.Worker.Tests;
 
 public sealed class MediaWorkerTests
 {
+    private const int SmallBytes = 64 * 64 * 4;
     private static readonly CaptureFormat Small = new(64, 64, 60);
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
 
@@ -228,7 +229,7 @@ public sealed class MediaWorkerTests
             screen.Clock
         );
 
-        Assert.Equal(expected, link.Start(Small, 30));
+        Assert.Equal(expected, link.Start(Small, 30, SmallBytes));
     }
 
     [Theory]
@@ -340,7 +341,7 @@ public sealed class MediaWorkerTests
             )
         )
         {
-            Assert.Equal(MediaStartStatus.Unavailable, refused.Start(Small, 30));
+            Assert.Equal(MediaStartStatus.Unavailable, refused.Start(Small, 30, SmallBytes));
         }
 
         var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(LoseDeviceOnceAt: 10));
@@ -349,7 +350,7 @@ public sealed class MediaWorkerTests
             () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
             screen.Clock
         );
-        Assert.Equal(MediaStartStatus.Ok, link.Start(Small, 30));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(Small, 30, SmallBytes));
 
         var held = new List<RingLease>();
         for (int i = 0; i < 8; i++)
@@ -360,7 +361,17 @@ public sealed class MediaWorkerTests
         }
 
         Assert.Null(link.EndReason);
-        Assert.Equal(RingTake.End, link.Take(Generous, CancellationToken.None, out _));
+        // The link's worker always has encoder requests, so each frame the full ring dropped is an outcome.
+        int dropped = 0;
+        RingTake take;
+        while ((take = link.Take(Generous, CancellationToken.None, out RingLease outcome)) == RingTake.Outcome)
+        {
+            Assert.Equal(TimingOutcome.RingDrop, outcome.Outcome);
+            dropped++;
+        }
+
+        Assert.Equal(RingTake.End, take);
+        Assert.Equal(30 - 8, dropped);
         Assert.Equal(EndReason.Done, link.EndReason);
         Assert.True(link.RingDrops >= 1, $"ring drops {link.RingDrops}");
         Assert.Equal(30 - 8, link.RingDrops);
@@ -564,6 +575,58 @@ public sealed class MediaWorkerTests
         Assert.Equal(
             Enumerable.Range(0, 4).Select(n => (RingTake.Lease, FrameKind.Key, (uint)n, (uint)n)),
             plainTaken.Select(t => (t.Take, t.Kind, t.Frame, t.Reference))
+        );
+    }
+
+    [Fact]
+    public void LinkPassesRequests()
+    {
+        // A key frame at 20,000 kbit/s and 120 frames per second is 4 × 20,833 bytes, more than 64 × 64 × 4.
+        const int Delta = 20_833;
+        var format = new CaptureFormat(64, 64, 120);
+        var screen = new SimulatedScreen(new ManualClock());
+        using var capture = new GatedCapture(new SimulatedCapture(screen));
+        using var link = new InProcessWorkerLink(
+            () => capture,
+            () => new ReferenceEncoder(screen.Clock, TimeSpan.Zero),
+            screen.Clock
+        );
+        Assert.Equal(MediaStartStatus.Ok, link.Start(format, 6, 4 * Delta));
+
+        var taken = new List<(FrameKind Kind, int Length, uint RequestNumber, bool Verified)>();
+        for (uint frame = 0; frame <= 5; frame++)
+        {
+            if (frame == 2)
+            {
+                link.Request(new EncoderRequest(1, 8000, null, null, false));
+            }
+            else if (frame == 4)
+            {
+                link.Request(new EncoderRequest(2, null, null, null, true));
+            }
+
+            capture.Step();
+            Assert.Equal(RingTake.Lease, link.Take(Generous, CancellationToken.None, out RingLease lease));
+            Assert.Equal(frame, lease.FrameNumber);
+            taken.Add(
+                (lease.Kind, lease.Bytes.Length, lease.RequestNumber, ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes))
+            );
+            link.Release(lease);
+        }
+
+        Assert.Equal(RingTake.End, link.Take(Generous, CancellationToken.None, out _));
+        Assert.Equal(EndReason.Done, link.EndReason);
+        Assert.Equal(
+            new[]
+            {
+                (FrameKind.Key, 4 * Delta, 0u, true),
+                (FrameKind.Delta, Delta, 0u, true),
+                (FrameKind.Delta, 8333, 1u, true),
+                (FrameKind.Delta, 8333, 1u, true),
+                (FrameKind.Key, 4 * 8333, 2u, true),
+                (FrameKind.Delta, 8333, 2u, true),
+            },
+            taken
         );
     }
 

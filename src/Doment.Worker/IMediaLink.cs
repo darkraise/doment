@@ -15,7 +15,10 @@ public interface IMediaLink : IDisposable
 
     long EncodeFailures { get; }
 
-    MediaStartStatus Start(CaptureFormat format, uint frames);
+    // slotBytes: the largest encoded frame the stream can carry.
+    MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes);
+
+    void Request(in EncoderRequest request);
 
     [SuppressMessage(
         "Naming",
