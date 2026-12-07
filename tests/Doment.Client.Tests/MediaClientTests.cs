@@ -5,6 +5,7 @@ using Doment.Core.Seams;
 using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Core.Transport.ErrorCorrection;
 using Doment.Host;
 using Doment.Protocol.Media;
 using Doment.Simulation;
@@ -52,6 +53,11 @@ public sealed class MediaClientTests
         Assert.Equal(EndReason.Done, result.Report.WorkerEnd);
         Assert.True(result.Report.ProbesAnswered > 0, "no probe was answered");
         Assert.Equal(600, result.Report.Timeline.Shown + result.Report.Timeline.Replaced);
+
+        // ProbeReplies fed the clock offset estimator and every Timing fed the timeline: each frame was timed.
+        Assert.NotNull(result.Report.Timeline.FinalEstimate);
+        Assert.Equal(600, result.Report.Timeline.TimingsReceived);
+        Assert.Equal(0, result.Report.Timeline.Untimed);
 
         // The host got the Bye: its session closed on it, not after the 2 s it waits for one, and the worker was done.
         Assert.Contains(" frames 600 ", close, StringComparison.Ordinal);
@@ -262,6 +268,88 @@ public sealed class MediaClientTests
     }
 
     [Fact]
+    public void ClassifiesTheFramesTheStreamEndsOn()
+    {
+        var parameters = new StreamParameters(4, 120, 64, 64, 8000, 8000);
+        using var scripted = new Scripted(parameters);
+        scripted.Accept();
+
+        // Frame 0 arrives whole. Frame 1 keeps one of its packets and nothing follows it, so no loss timer ever runs
+        // for it: only the end of the stream says that it will not complete.
+        scripted.Send(Scripted.Packets(0, FrameKind.Key, 0));
+        scripted.Send(Scripted.Packets(1, FrameKind.Delta, 0)[..1]);
+        ClientResult result = scripted.End();
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.Ended);
+        Assert.Equal(1, result.Complete);
+        Assert.Equal(1, result.Incomplete);
+        Assert.Equal(2, result.Missing);
+        Assert.Equal(0, result.ReferenceLost);
+        Assert.Empty(result.Rejected);
+    }
+
+    [Fact]
+    public void ReportsTheMediaPacketsTheTransportDropped()
+    {
+        var parameters = new StreamParameters(4, 120, 64, 64, 8000, 8000);
+        using var scripted = new Scripted(parameters);
+        scripted.Accept();
+        scripted.Send(Scripted.Packets(0, FrameKind.Key, 0));
+
+        // A first packet whose shard count is not the packetiser's for its frame bytes, then two packets of a frame
+        // more than the 64-frame window behind the newest (spec section 12).
+        var inconsistent = new byte[MediaLimits.MediaHeaderBytes + 1000];
+        MediaWriter.WriteMediaHead(inconsistent, 1, 0, 1, 0, 4, 1, false, false, 0, Scripted.DeltaBytes, 1000);
+        scripted.Send([inconsistent]);
+        scripted.Send(Scripted.Packets(70, FrameKind.Key, 70)[..1]);
+        scripted.Send(Scripted.Packets(2, FrameKind.Delta, 0)[..2]);
+        ClientResult result = scripted.End();
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(1, result.Complete);
+        Assert.Equal(
+            [new KeyValuePair<string, long>("media-inconsistent", 1), new KeyValuePair<string, long>("media-stale", 2)],
+            result.Rejected
+        );
+        Assert.Equal(result.Rejected, result.Report.Rejected);
+    }
+
+    [Fact]
+    public void CarriesTheTransportCounters()
+    {
+        var parameters = new StreamParameters(8, 120, 64, 64, 8000, 8000);
+        using var scripted = new Scripted(parameters);
+        scripted.Accept();
+
+        // Frames 1 to 3 lose their first data shard and complete through parity. Frame 4 keeps one packet and never
+        // completes, so frames 5 and 6 arrive whole and cannot be decoded. Frame 7 is a recovery frame over frame 3.
+        // Eight frames, so that no ninth takes a buffer.
+        scripted.Send(Scripted.Packets(0, FrameKind.Key, 0));
+        for (uint frame = 1; frame <= 3; frame++)
+        {
+            scripted.Send(Scripted.Packets(frame, FrameKind.Delta, frame - 1)[1..]);
+        }
+
+        scripted.Send(Scripted.Packets(4, FrameKind.Delta, 3)[..1]);
+        scripted.Send(Scripted.Packets(5, FrameKind.Delta, 4));
+        scripted.Send(Scripted.Packets(6, FrameKind.Delta, 5));
+        scripted.Send(Scripted.Packets(7, FrameKind.Recovery, 3));
+        ClientResult result = scripted.End(congestionSkips: 4);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(5, result.Complete);
+        Assert.Equal(1, result.Incomplete);
+        Assert.Equal(2, result.Missing);
+        Assert.Equal(0, result.KeyFrames);
+        Assert.Equal(1, result.RecoveryFrames);
+        Assert.Equal(2, result.ReferenceLost);
+        Assert.Equal(3, result.FecRecoveredFrames);
+        Assert.Equal(4, result.CongestionSkips);
+        Assert.Empty(result.Rejected);
+    }
+
+    [Fact]
     public void ClientThreadsDoNotAllocate()
     {
         var parameters = new StreamParameters(1500, 120, 64, 64, 8000, 8000);
@@ -322,6 +410,112 @@ public sealed class MediaClientTests
             }
 
             return verified;
+        }
+    }
+
+    // A raw host whose messages a test scripts, and a client session in the media format running against it.
+    private sealed class Scripted : IDisposable
+    {
+        public const int DeltaBytes = 3000;
+        private const int KeyBytes = 6000;
+        private readonly SecureRawHost _raw;
+        private readonly IDatagramSocket _clientSocket;
+        private readonly StreamParameters _parameters;
+        private readonly Thread _client;
+        private readonly byte[] _buffer = new byte[MediaLimits.MaxPlaintext];
+        private readonly List<RecordKind> _kinds = [];
+        private ClientResult? _result;
+
+        public Scripted(StreamParameters parameters)
+        {
+            _parameters = parameters;
+            var network = new SimulatedDatagramNetwork();
+            var keys = new PairedKeys();
+            _raw = new SecureRawHost(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
+            _raw.ServeMedia();
+            _clientSocket = network.Open(ClientAddress);
+            var media = new SimulatedMedia(parameters);
+            var session = new ClientSession(
+                _clientSocket,
+                HostAddress,
+                parameters,
+                new ReferenceSink(),
+                media.Decoder,
+                media.Presenter,
+                media.Options,
+                SystemClock.Instance,
+                TimeSpan.FromSeconds(30),
+                keys.ClientSecurity()
+            )
+            {
+                WireFormat0 = false,
+            };
+            _client = new Thread(() => _result = session.Run(CancellationToken.None)) { IsBackground = true };
+            _client.Start();
+        }
+
+        // The packets of one reference frame, as the host's packetiser writes them.
+        public static List<byte[]> Packets(uint frame, FrameKind kind, uint reference)
+        {
+            var bytes = new byte[kind == FrameKind.Key ? KeyBytes : DeltaBytes];
+            ReferenceFrames.Write(frame, reference, kind, bytes);
+            var packetiser = new Packetiser(new ReedSolomon(), bytes.Length);
+            packetiser.Load(frame, bytes, kind, reference, 0.10, true);
+            var plaintext = new byte[MediaLimits.MaxPlaintext];
+            var packets = new List<byte[]>();
+            while (packetiser.TryNext(plaintext, out int length))
+            {
+                packets.Add(plaintext[..length]);
+            }
+
+            return packets;
+        }
+
+        // Takes the client's StreamRequest and accepts it as asked.
+        public void Accept()
+        {
+            var watch = Stopwatch.StartNew();
+            while (!_kinds.Contains(RecordKind.StreamRequest))
+            {
+                Assert.True(watch.Elapsed < Generous, "no StreamRequest arrived");
+                if (_raw.TryReceiveMedia(TimeSpan.FromMilliseconds(20), out _))
+                {
+                    Take(_raw, _buffer, _kinds);
+                }
+            }
+
+            int n = MediaWriter.WriteRecord(_buffer, RecordKind.StreamAccept, _parameters);
+            _raw.SendRecord(RecordKind.StreamAccept, _buffer.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes));
+        }
+
+        public void Send(IEnumerable<byte[]> plaintexts)
+        {
+            foreach (byte[] plaintext in plaintexts)
+            {
+                _raw.Sealed(plaintext);
+            }
+        }
+
+        // StreamEnd, then the client's Bye acknowledged: the session's result.
+        public ClientResult End(uint congestionSkips = 0)
+        {
+            int n = MediaWriter.WriteRecord(_buffer, RecordKind.StreamEnd, 0, 0, 0, congestionSkips, EndReason.Done);
+            _raw.SendRecord(RecordKind.StreamEnd, _buffer.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes));
+            var watch = Stopwatch.StartNew();
+            while (_client.IsAlive && watch.Elapsed < Generous)
+            {
+                _raw.TryReceiveMedia(TimeSpan.FromMilliseconds(20), out _);
+            }
+
+            Assert.True(_client.Join(Generous), "the client did not end");
+            Assert.NotNull(_result);
+            return _result;
+        }
+
+        public void Dispose()
+        {
+            _raw.Dispose();
+            _clientSocket.Dispose();
         }
     }
 

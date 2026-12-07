@@ -263,11 +263,15 @@ internal sealed class MediaClient(
             {
                 SayBye();
             }
+
+            // The receiver stops first, so that what it handles is either in the result or never seen.
+            _stopReceiving = true;
+            receiver.Join();
+            SettleEnd();
         }
         finally
         {
-            // The receiver stops first, so that what it handles is either in the result or never seen. On a throw,
-            // this still stops both threads and releases the decoder and presenter.
+            // On a throw, this still stops both threads and releases the decoder and presenter.
             _stopReceiving = true;
             receiver.Join();
             media.Finish();
@@ -305,6 +309,20 @@ internal sealed class MediaClient(
 
             Wait(worked, now);
         }
+    }
+
+    // After the receive thread has stopped, nothing more arrives: a frame still incomplete is lost in the network
+    // (the newest one's loss timer never starts), the frames that waited for it are undecodable, and a frame whose
+    // last packet came in after this thread's last pass goes to the decoder.
+    private void SettleEnd()
+    {
+        long now = clock.Now;
+        lock (_gate)
+        {
+            _transport.EndOfStream(now);
+        }
+
+        TakeFrames(now);
     }
 
     // Frames to the decoder, then what the transport and the control stream have to send, then a Keepalive when
@@ -434,6 +452,17 @@ internal sealed class MediaClient(
             {
                 rejected.Add(new KeyValuePair<string, long>(((MediaRejection)i).Identifier(), _rejected[i]));
             }
+        }
+
+        // What the transport dropped after the parser took it (spec section 12).
+        if (_transport.MediaInconsistent > 0)
+        {
+            rejected.Add(new KeyValuePair<string, long>("media-inconsistent", _transport.MediaInconsistent));
+        }
+
+        if (_transport.MediaStale > 0)
+        {
+            rejected.Add(new KeyValuePair<string, long>("media-stale", _transport.MediaStale));
         }
 
         if (_acceptMismatch > 0)
