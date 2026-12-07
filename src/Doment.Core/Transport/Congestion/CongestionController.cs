@@ -219,6 +219,23 @@ public sealed class CongestionController
         Report(now);
     }
 
+    // Over TCP the skip rule holds the send buffer level, so arrival times stop growing and the trend line reads a
+    // path the stream overruns as normal (spec section 8).
+    public void OnSendBufferSkip(double drainBytesPerSecond, long now)
+    {
+        Start(now);
+        double before = SendTarget;
+        double cut = Math.Max(_floor, DecreaseFactor * drainBytesPerSecond);
+        if (drainBytesPerSecond > 0 && cut < _delayTarget)
+        {
+            _delayTarget = cut;
+            _decreaseRate = drainBytesPerSecond;
+            _increasing = false;
+        }
+        Moved(before, RateReason.Overuse);
+        Report(now);
+    }
+
     public bool TryTakeRateChange(out RateChange change)
     {
         change = _pending;

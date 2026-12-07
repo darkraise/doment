@@ -184,7 +184,14 @@ public sealed class HostTransport
         int skip = _skipTest.SkipFor(_interval, now);
         if (!_settings.ErrorCorrection)
         {
-            skip = Math.Max(skip, SendBufferSkip(plan.SealedBytes + StreamTransport.PrefixBytes * plan.Packets));
+            int buffered = SendBufferSkip(plan.SealedBytes + StreamTransport.PrefixBytes * plan.Packets);
+            if (buffered > 0)
+            {
+                _controller.OnSendBufferSkip((double)_drainTotalBytes * _frequency / _drainTotalTicks, now);
+                ApplyTarget(now);
+            }
+
+            skip = Math.Max(skip, buffered);
         }
 
         if (skip > 0)
@@ -381,11 +388,12 @@ public sealed class HostTransport
     public bool TryTakeRateChange(out RateChange change) => _controller.TryTakeRateChange(out change);
 
     // The TCP send buffer's occupancy (spec section 8). What drained since the last call is the last occupancy plus
-    // what was sent since, less this one; the time between counts only when the buffer was not empty.
+    // what was sent since, less this one. The time between counts only when the buffer was not empty at both calls: a
+    // call that finds it empty cannot tell when it emptied, and counting that time reads the rate low.
     public void SetQueuedBytes(int bytes, long now)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
-        if (_queuedKnown && _queuedBytes > 0 && now > _queuedAt)
+        if (_queuedKnown && _queuedBytes > 0 && bytes > 0 && now > _queuedAt)
         {
             long drained = Math.Max(0, _queuedBytes + _sentSinceQueued - bytes);
             if (_drainTicks[_drainBin] >= _drainBinTicks)

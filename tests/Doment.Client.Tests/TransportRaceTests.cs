@@ -178,6 +178,16 @@ public sealed partial class TransportRaceTests
         Assert.InRange(rig.Host.MostQueued, 1, StreamTransport.StreamBufferBytes(parameters));
         Assert.True(result.CongestionSkips > 0, "no frame was skipped");
 
+        // The target has settled under the pipe by 2 s: a frame above one frame interval at the pipe's rate cannot leave
+        // the buffer inside its interval.
+        (long At, int Kbps)[] targets = rig.Host.Targets();
+        int settledFrom = Math.Max(0, Array.FindLastIndex(targets, t => t.At - start < 2 * clock.Frequency));
+        (long highAt, int high) = targets.Skip(settledFrom).MaxBy(t => t.Kbps);
+        Assert.True(
+            high <= 12_000,
+            $"{high} kbit/s at {(highAt - start) * 1000 / clock.Frequency} ms, above 12000\n" + rig.Describe(start)
+        );
+
         int interval = PipeKbps * 1000 / 8 / parameters.FramesPerSecond;
         (long At, int Queued)[] settled = [.. rig.Host.Leases().Where(l => l.At - start >= 2 * clock.Frequency)];
         Assert.True(settled.Length > 1000, $"{settled.Length} leases from 2 s");
@@ -215,8 +225,14 @@ public sealed partial class TransportRaceTests
         int atRise = targets.Last(t => t.At - start <= 10 * second).Kbps;
         int oneSecondOn = targets.Last(t => t.At - start <= 11 * second).Kbps;
         int lowest = targets.Where(t => t.At - start > 11 * second && t.At - start <= 21 * second).Min(t => t.Kbps);
-        Assert.True(oneSecondOn > atRise, $"{atRise} kbit/s at the rise, {oneSecondOn} kbit/s a second on");
-        Assert.True(lowest >= oneSecondOn, $"{oneSecondOn} kbit/s a second on, {lowest} kbit/s in the 10 s after");
+        Assert.True(
+            oneSecondOn > atRise,
+            $"{atRise} kbit/s at the rise, {oneSecondOn} kbit/s a second on\n" + rig.Describe(start)
+        );
+        Assert.True(
+            lowest >= oneSecondOn,
+            $"{oneSecondOn} kbit/s a second on, {lowest} kbit/s in the 10 s after\n" + rig.Describe(start)
+        );
 
         // Every frame the client decoded counts, shown at a refresh or replaced before one. The record's capture instant
         // is already in the client's clock.
@@ -242,8 +258,11 @@ public sealed partial class TransportRaceTests
             }
         }
 
-        Assert.True(decoded > 900, $"{decoded} frames decoded from 2 s to 10 s");
-        Assert.True(slowest <= SecondNs / 10, $"frame {slowestFrame} took {slowest} ns from capture to receive");
+        Assert.True(decoded > 900, $"{decoded} frames decoded from 2 s to 10 s\n" + rig.Describe(start));
+        Assert.True(
+            slowest <= SecondNs / 10,
+            $"frame {slowestFrame} took {slowest} ns from capture to receive\n" + rig.Describe(start)
+        );
     }
 
     [Theory]

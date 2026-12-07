@@ -217,15 +217,25 @@ public sealed class HostTransportTests
         Assert.Contains(rig.Leases, l => l.Reported > 2 * interval);
         AssertBufferSkips(rig, 0);
 
-        // The buffer empties while nothing is sent, then stays empty for a second of frames: no skip is requested, and
-        // the time does not count toward the rate.
+        // A requested skip also cuts the target to 0.85 of the measured drain rate, and leaves with it.
+        Assert.InRange(rig.Transport.SendTargetKbps, 8_300, 8_700);
+        Assert.True(rig.Requests.First(r => r.Request.Skip is not null).Request.TargetKbps < 10_000);
+
+        // The buffer empties while nothing is sent, then stays empty while the target climbs back to the request, its
+        // frames growing to two frame intervals at the measured rate: no skip is requested, and the time does not count
+        // toward the rate.
         rig.Capturing = false;
         rig.Run(rig.Now + 100 * Ms);
         rig.DrainBytesPerMs = int.MaxValue;
         rig.Capturing = true;
         int empty = rig.Leases.Count;
         long emptyFrom = rig.Now;
-        rig.Run(rig.Now + 1000 * Ms);
+        for (int second = 0; second < 120 && rig.Transport.SendTargetKbps < 20_000; second++)
+        {
+            rig.Run(rig.Now + 1000 * Ms);
+        }
+
+        Assert.Equal(20_000, rig.Transport.SendTargetKbps);
         Assert.All(rig.Leases.Skip(empty), l => Assert.Equal(0, l.Reported));
         Assert.DoesNotContain(rig.Requests, r => r.At >= emptyFrom && r.Request.Skip is not null);
         Assert.True(rig.Leases.Count - empty > 100);
@@ -235,6 +245,7 @@ public sealed class HostTransportTests
         rig.Run(rig.Now + 300 * Ms);
         Assert.Contains(rig.Leases.Skip(refilled), l => l.Reported > interval);
         AssertBufferSkips(rig, refilled);
+        Assert.InRange(rig.Transport.SendTargetKbps, 8_300, 8_700);
 
         Assert.True(rig.Skipped > 0);
         Assert.Equal(rig.Skipped, rig.Transport.CongestionSkips);
@@ -247,8 +258,8 @@ public sealed class HostTransportTests
                 FramePlan plan = Packetiser.Plan(lease.Bytes, 0, false);
                 double intervals = (lease.Reported + plan.SealedBytes + StreamTransport.PrefixBytes * plan.Packets) / interval;
 
-                // The buffer's last millisecond before it emptied drained less than 1,250 bytes, so the measured rate
-                // is a fraction of a percent under the true one.
+                // The measured rate is the rig's 1,250 bytes a millisecond, but the transport computes its interval from
+                // sums, so a backlog within a hundredth of a whole number of intervals may round either way.
                 if (Math.Abs(intervals - Math.Round(intervals)) < 0.01)
                 {
                     continue;

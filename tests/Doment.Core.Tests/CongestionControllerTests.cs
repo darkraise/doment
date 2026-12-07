@@ -191,6 +191,39 @@ public sealed class CongestionControllerTests
         Assert.Equal(new RateChange(controller.SendTargetKbps, RateReason.Overuse), change);
     }
 
+    [Fact]
+    public void SendBufferSkipCuts()
+    {
+        var controller = new CongestionController(new CongestionSettings(20_000, 100_000, false, 0), Frequency);
+        var feed = new Feed(controller);
+        feed.Run(600 * Ms, 18_000);
+        Assert.False(controller.TryTakeRateChange(out _));
+
+        controller.OnSendBufferSkip(10_000 * 125.0, 600 * Ms);
+
+        Assert.Equal(8_500, controller.SendTargetKbps);
+        Assert.True(controller.TryTakeRateChange(out RateChange change));
+        Assert.Equal(new RateChange(8_500, RateReason.Overuse), change);
+
+        // Back toward the rate the cut came from the growth is additive, not 8% per second.
+        feed.Run(1000 * Ms, 8_000);
+        int grown = controller.SendTargetKbps;
+        Assert.InRange(grown, 8_501, 8_839);
+
+        // A buffer that drains faster than the target sends, or no measured rate, changes nothing.
+        controller.OnSendBufferSkip(20_000 * 125.0, 1600 * Ms);
+        controller.OnSendBufferSkip(0, 1600 * Ms);
+        Assert.Equal(grown, controller.SendTargetKbps);
+        Assert.False(controller.TryTakeRateChange(out _));
+
+        controller.OnSendBufferSkip(400 * 125.0, 1600 * Ms);
+        Assert.Equal(500, controller.SendTargetKbps);
+
+        var fixedRate = new CongestionController(new CongestionSettings(20_000, 100_000, true, 24_000), Frequency);
+        fixedRate.OnSendBufferSkip(10_000 * 125.0, 0);
+        Assert.Equal(8_500, fixedRate.SendTargetKbps);
+    }
+
     // Sends 1,200-byte packets at a given rate; each arrives 10 ms plus a queueing delay after it was sent, and the
     // controller gets a Feedback every 20 ms with the packets that arrived at least 1 ms before it.
     private sealed class Feed(CongestionController controller)
