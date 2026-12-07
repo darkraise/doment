@@ -11,6 +11,10 @@ public enum RouteOutcome
     Handled,
     Denied,
     Revoked,
+
+    // Not something a client may send: no channel, nothing to authorise and nothing to act on. Only the media-format
+    // routes answer it; from them Handled always means the policy allowed the channel.
+    Ignored,
 }
 
 // The endpoint's only dispatch of opened client messages: each entry point's channel is authorised before its handler runs.
@@ -91,13 +95,12 @@ public sealed class MessageRouter(PolicyDecisionPoint policy)
     }
 
     // Authorises a media-format datagram on its type's channel, before the endpoint reads anything the type carries:
-    // for Control (42), before any record. A type that is not an entry point is Handled with channel 0, as above: the
-    // endpoint acts on no datagram whose channel is 0.
+    // for Control (42), before any record. A type that is not an entry point is Ignored.
     public RouteOutcome Route(MediaType type, HostConnection connection, out Channel channel) =>
         Authorize(MediaChannelOf[(byte)type], connection, out channel);
 
     // Authorises one record of a Control datagram the type's route has let through. A kind that is not an entry point
-    // is Handled with channel 0: the endpoint acts on no record whose channel is 0.
+    // is Ignored.
     public RouteOutcome AuthorizeRecord(RecordKind kind, HostConnection connection, out Channel channel) =>
         Authorize(RecordChannelOf[(byte)kind], connection, out channel);
 
@@ -107,7 +110,7 @@ public sealed class MessageRouter(PolicyDecisionPoint policy)
         if (entryPoint is not Channel mapped)
         {
             channel = default;
-            return RouteOutcome.Handled;
+            return RouteOutcome.Ignored;
         }
 
         channel = mapped;

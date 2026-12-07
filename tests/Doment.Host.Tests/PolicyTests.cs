@@ -211,26 +211,26 @@ public sealed class PolicyTests
         }
     }
 
-    // A type or record kind only the host sends, or a byte that names none, has no channel: the caller acts on
-    // nothing whose channel is 0, and the policy is not asked.
+    // A type or record kind only the host sends, or a byte that names none, is never Handled, whatever the policy
+    // would say: here the device is paired and allowed everything.
     [Fact]
-    public void WhatOnlyTheHostSendsHasNoChannel()
+    public void WhatOnlyTheHostSendsIsIgnored()
     {
         int asked = 0;
         var policy = new PolicyDecisionPoint(
             (_, _) =>
             {
                 asked++;
-                return false;
+                return true;
             },
-            []
+            [Device]
         );
         var router = new MessageRouter(policy);
         var connection = new HostConnection(Device);
 
         foreach (MediaType type in MessageRouter.MediaHostSent.Append((MediaType)41).Append((MediaType)50).Append((MediaType)255))
         {
-            Assert.Equal(RouteOutcome.Handled, router.Route(type, connection, out Channel channel));
+            Assert.Equal(RouteOutcome.Ignored, router.Route(type, connection, out Channel channel));
             Assert.Equal(default, channel);
         }
 
@@ -238,7 +238,7 @@ public sealed class PolicyTests
             RecordKind kind in MessageRouter.HostSentRecords.Append((RecordKind)0).Append((RecordKind)6).Append((RecordKind)255)
         )
         {
-            Assert.Equal(RouteOutcome.Handled, router.AuthorizeRecord(kind, connection, out Channel channel));
+            Assert.Equal(RouteOutcome.Ignored, router.AuthorizeRecord(kind, connection, out Channel channel));
             Assert.Equal(default, channel);
         }
 
