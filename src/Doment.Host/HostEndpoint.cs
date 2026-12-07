@@ -31,6 +31,10 @@ public sealed class HostEndpoint
     private const int RevokedClosedCount = 3;
     private const int NoByeSeconds = 2;
     private const int RecordHeaderBytes = 3;
+    private const int Dscp = 34;
+
+    // How many datagrams or records one pass of the receive loop takes from one socket before it polls again.
+    private const int ReceiveBatch = 64;
 
     private readonly IDatagramSocket _socket;
     private readonly Func<IMediaLink> _links;
@@ -42,6 +46,10 @@ public sealed class HostEndpoint
     private readonly HandshakeAdmission _admission;
     private readonly HostPairing _pairing;
     private readonly IMediaThreadScheduling? _scheduling;
+    private readonly IStreamListener? _listener;
+    private readonly IReadinessWait? _readiness;
+    private readonly List<IStreamConnection> _streamConnections = [];
+    private readonly StreamAdmission _streams;
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
     private readonly byte[] _control = new byte[SkeletonLimits.MaxDatagram];
@@ -77,11 +85,20 @@ public sealed class HostEndpoint
         IMonotonicClock clock,
         TextWriter log,
         HostSecurity security,
-        IMediaThreadScheduling? scheduling = null
+        IMediaThreadScheduling? scheduling = null,
+        IStreamListener? listener = null,
+        IReadinessWait? readiness = null
     )
     {
         ArgumentNullException.ThrowIfNull(security);
+        if ((listener is null) != (readiness is null))
+        {
+            throw new ArgumentException("a listener and a readiness wait come together", nameof(readiness));
+        }
+
         _scheduling = scheduling;
+        _listener = listener;
+        _readiness = readiness;
         _socket = socket;
         _links = links;
         _clock = clock;
@@ -90,6 +107,7 @@ public sealed class HostEndpoint
         _policy = new PolicyDecisionPoint(security.Capabilities, security.Devices.Entries.Select(e => e.Id));
         _router = new MessageRouter(_policy);
         _admission = new HandshakeAdmission(clock);
+        _streams = new StreamAdmission(clock.Frequency);
         _pairing = new HostPairing(socket, clock, log, security, _policy);
         _router.Register(MessageType.Hello, OnHello);
         _router.Register(MessageType.Keepalive, OnKeepalive);
@@ -98,6 +116,9 @@ public sealed class HostEndpoint
     }
 
     public HostRequests Requests { get; } = new();
+
+    // Every TCP connection the endpoint reads, for the readiness wait; the receive thread's to read.
+    public IReadOnlyList<IStreamConnection> StreamConnections => _streamConnections;
 
     public long? SenderSteadyAllocatedBytes =>
         Volatile.Read(ref _lastMedia)?.SenderSteadyAllocatedBytes ?? Volatile.Read(ref _lastSession)?.SenderSteadyAllocatedBytes;
@@ -113,11 +134,28 @@ public sealed class HostEndpoint
         var from = new SocketAddress(_socket.LocalAddress.Family);
         try
         {
+            MarkTraffic();
             while (!stop.IsCancellationRequested)
             {
-                if (_socket.TryReceive(buffer, from, NextWait(), out int length))
+                if (_readiness is null)
                 {
-                    Handle(buffer.AsSpan(0, length), from, _clock.Now);
+                    if (_socket.TryReceive(buffer, from, NextWait(), out int length))
+                    {
+                        Handle(buffer.AsSpan(0, length), from, _clock.Now, null);
+                    }
+                }
+                else
+                {
+                    // One wait over the UDP socket, the listener and every connection; then each is read without
+                    // waiting.
+                    _readiness.Wait(NextWait(), stop);
+                    Accept();
+                    for (int i = 0; i < ReceiveBatch && _socket.TryReceive(buffer, from, TimeSpan.Zero, out int length); i++)
+                    {
+                        Handle(buffer.AsSpan(0, length), from, _clock.Now, null);
+                    }
+
+                    ReceiveStreams(buffer);
                 }
 
                 Poll();
@@ -133,7 +171,138 @@ public sealed class HostEndpoint
         }
         finally
         {
+            DisposeStreams();
             _socket.Dispose();
+        }
+    }
+
+    // The UDP socket and the listener are marked together, and one line says whether both took the mark.
+    private void MarkTraffic()
+    {
+        if (_listener is null)
+        {
+            return;
+        }
+
+        TrafficClassStatus datagrams = _socket.SetTrafficClass(Dscp);
+        TrafficClassStatus streams = _listener.SetTrafficClass(Dscp);
+        TrafficClassStatus first = datagrams != TrafficClassStatus.Marked ? datagrams : streams;
+        _log.WriteLine(
+            first switch
+            {
+                TrafficClassStatus.Marked => string.Create(CultureInfo.InvariantCulture, $"dscp {Dscp}"),
+                TrafficClassStatus.Unsupported => "dscp off unsupported",
+                _ => "dscp off failed",
+            }
+        );
+    }
+
+    private void Accept()
+    {
+        while (_listener!.TryAccept(out IStreamConnection? accepted))
+        {
+            IStreamConnection connection = accepted!;
+            if (_streams.Admit(connection, _clock.Now) is null)
+            {
+                _handshakesDropped++;
+                connection.Dispose();
+                continue;
+            }
+
+            connection.SetTrafficClass(Dscp);
+            _streamConnections.Add(connection);
+        }
+    }
+
+    private void ReceiveStreams(byte[] buffer)
+    {
+        IReadOnlyList<AcceptedStream> streams = _streams.Streams;
+        for (int i = streams.Count - 1; i >= 0; i--)
+        {
+            AcceptedStream stream = streams[i];
+            for (int n = 0; n < ReceiveBatch; n++)
+            {
+                StreamReceive received = stream.Connection.TryReceive(buffer, out int length);
+                if (received == StreamReceive.None)
+                {
+                    break;
+                }
+
+                if (received == StreamReceive.Closed)
+                {
+                    // The peer closed, or sent a length prefix of 0 or above 1,200.
+                    PeerClosed(stream);
+                    break;
+                }
+
+                // What arrives after the host closed its side is read and dropped.
+                if (stream.LingeringSince is null)
+                {
+                    Handle(buffer.AsSpan(0, length), stream.Peer, _clock.Now, stream);
+                }
+            }
+        }
+    }
+
+    private void PeerClosed(AcceptedStream stream)
+    {
+        if (stream.Host is { } connection && stream.LingeringSince is null)
+        {
+            End(connection, "client-lost");
+        }
+
+        DropStream(stream);
+    }
+
+    private void DropStream(AcceptedStream stream)
+    {
+        stream.ForgetHandshake();
+        _streams.Remove(stream);
+        _streamConnections.Remove(stream.Connection);
+        stream.Connection.Dispose();
+    }
+
+    private void DisposeStreams()
+    {
+        for (int i = _streams.Streams.Count - 1; i >= 0; i--)
+        {
+            DropStream(_streams.Streams[i]);
+        }
+
+        _listener?.Dispose();
+    }
+
+    // An unfinished connection is closed 5 s after accept; a closed one once what the host queued on it has left.
+    private void PollStreams()
+    {
+        long now = _clock.Now;
+        IReadOnlyList<AcceptedStream> streams = _streams.Streams;
+        for (int i = streams.Count - 1; i >= 0; i--)
+        {
+            AcceptedStream stream = streams[i];
+            if (_streams.HandshakeExpired(stream, now))
+            {
+                Line(HandshakeLine.Expired, stream.Peer, "-", "timeout");
+                DropStream(stream);
+            }
+            else if (_streams.LingerOver(stream, now))
+            {
+                DropStream(stream);
+            }
+        }
+    }
+
+    // What the stop queued on the TCP connections (StreamEnd, Closed) gets a second to leave before they close. The
+    // readiness wait is what writes a connection's buffer to its socket; the clock paces the loop when input the stop
+    // no longer reads keeps that wait from blocking.
+    private void DrainStreams()
+    {
+        long until = _clock.Now + _clock.Frequency;
+        while (_clock.Now < until && _streamConnections.Exists(c => c.QueuedBytes > 0))
+        {
+            long next = _clock.Now + _clock.Frequency / 1000;
+            _readiness!.Wait(TimeSpan.FromMilliseconds(1), CancellationToken.None);
+            _clock.WaitUntil(next, CancellationToken.None);
         }
     }
 
@@ -164,6 +333,7 @@ public sealed class HostEndpoint
 
         CloseConnections("stopped");
         ForgetHandshakes();
+        DrainStreams();
         _log.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
@@ -258,7 +428,8 @@ public sealed class HostEndpoint
     }
 #pragma warning restore CA1031
 
-    private void Handle(ReadOnlySpan<byte> datagram, SocketAddress from, long receivedAt)
+    // stream: the TCP connection the datagram arrived on as one record; null for a UDP datagram.
+    private void Handle(ReadOnlySpan<byte> datagram, SocketAddress from, long receivedAt, AcceptedStream? stream)
     {
         // Counted before any parsing, so short, magic and version never appear as rejected counts.
         if (!IsVersion1(datagram))
@@ -276,23 +447,39 @@ public sealed class HostEndpoint
 
         switch (message.Type)
         {
-            case SecureType.ClientHello:
+            case SecureType.ClientHello when stream is null:
                 ClientHello(datagram, message.Token, from);
                 break;
 
-            case SecureType.ClientFinish:
+            case SecureType.ClientHello:
+                StreamClientHello(datagram, stream);
+                break;
+
+            case SecureType.ClientFinish when stream is null:
                 ClientFinish(datagram, message.ConnectionId, from);
                 break;
 
-            case SecureType.Sealed:
-                Sealed(datagram, message.ConnectionId, from, receivedAt);
+            case SecureType.ClientFinish:
+                StreamClientFinish(datagram, message.ConnectionId, stream);
                 break;
 
+            case SecureType.Sealed:
+                Sealed(datagram, message.ConnectionId, from, receivedAt, stream);
+                break;
+
+            case SecureType.PairHello when stream is null:
+            case SecureType.PairNonce when stream is null:
+            case SecureType.PairConfirm when stream is null:
+            case SecureType.PairRefused when stream is null:
+                HandlePairing(datagram, message, from);
+                break;
+
+            // Pairing runs over UDP only.
             case SecureType.PairHello:
             case SecureType.PairNonce:
             case SecureType.PairConfirm:
             case SecureType.PairRefused:
-                HandlePairing(datagram, message, from);
+                _secureRejected[(int)SecureRejection.Type]++;
                 break;
 
             default:
@@ -429,7 +616,111 @@ public sealed class HostEndpoint
         Forget(index);
     }
 
-    private void Sealed(ReadOnlySpan<byte> datagram, uint id, SocketAddress from, long receivedAt)
+    // The handshake of a TCP connection: the same messages as over UDP, with no Retry (the TCP handshake proved the
+    // address), no admission of its own (StreamAdmission counted the connection at accept) and one handshake per
+    // connection.
+    private void StreamClientHello(ReadOnlySpan<byte> datagram, AcceptedStream stream)
+    {
+        if (!stream.Unfinished)
+        {
+            _handshakesDropped++;
+            return;
+        }
+
+        if (stream.Handshake is not null)
+        {
+            // A signature is randomised, so a repeat gets the HostHello already made; another ClientHello gets none.
+            if (datagram.SequenceEqual(stream.ClientHello))
+            {
+                stream.Connection.Send(stream.HostHello, reserved: true);
+            }
+            else
+            {
+                _handshakesDropped++;
+            }
+
+            return;
+        }
+
+        uint id = NewConnectionId();
+        HandshakeStatus status = HostHandshake.Start(
+            _security.Key,
+            datagram,
+            id,
+            _handshake,
+            out int length,
+            out HostHandshake? handshake
+        );
+        if (status == HandshakeStatus.Ok)
+        {
+            stream.HandshakeId = id;
+            stream.ClientHello = datagram.ToArray();
+            stream.HostHello = _handshake.AsSpan(0, length).ToArray();
+            stream.Handshake = handshake;
+            stream.Connection.Send(stream.HostHello, reserved: true);
+        }
+        else if (status == HandshakeStatus.NoCommonSuite)
+        {
+            int n = SecureWriter.WriteHelloRefused(_handshake, NoCommonSuiteReason);
+            stream.Connection.Send(_handshake.AsSpan(0, n), reserved: true);
+        }
+        else
+        {
+            Line(HandshakeLine.Failed, stream.Peer, "-", status == HandshakeStatus.SignFailed ? "sign-failed" : "open-failed");
+        }
+    }
+
+    // A handshake that does not complete leaves its connection to the 5 s limit: closing it here would drop the
+    // refusal still in its send buffer.
+    private void StreamClientFinish(ReadOnlySpan<byte> datagram, uint id, AcceptedStream stream)
+    {
+        if (!stream.Unfinished || stream.Handshake is not { } handshake || stream.HandshakeId != id)
+        {
+            return;
+        }
+
+        if (_connections.Count >= MaxConnections)
+        {
+            _handshakesDropped++;
+            stream.ForgetHandshake();
+            return;
+        }
+
+        HandshakeStatus status = handshake.Finish(datagram, out DeviceId device);
+        if (status == HandshakeStatus.Ok && _policy.Authorize(device, Channel.Control) == Decision.Allow)
+        {
+            var connection = new HostConnection(handshake.TakeKeys(), stream.Peer, _socket, _clock.Now, stream.Connection);
+            stream.ForgetHandshake();
+            stream.Host = connection;
+            _connections.Add(id, connection);
+            _log.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"connection {id:x8} open peer {connection.PeerText} device {device.Display}"
+                )
+            );
+            return;
+        }
+
+        if (status == HandshakeStatus.Ok)
+        {
+            int n = handshake.WriteRefused(NotPairedReason, _handshake);
+            stream.Connection.Send(_handshake.AsSpan(0, n), reserved: true);
+            Line(HandshakeLine.Refused, stream.Peer, device.Display, "not-paired");
+        }
+        else if (status == HandshakeStatus.BadSignature)
+        {
+            Line(HandshakeLine.Failed, stream.Peer, handshake.Claimed.Display, "bad-signature");
+        }
+        else
+        {
+            Line(HandshakeLine.Failed, stream.Peer, "-", "open-failed");
+        }
+
+        stream.ForgetHandshake();
+    }
+
+    private void Sealed(ReadOnlySpan<byte> datagram, uint id, SocketAddress from, long receivedAt, AcceptedStream? stream)
     {
         if (!_connections.TryGetValue(id, out HostConnection? connection))
         {
@@ -437,7 +728,11 @@ public sealed class HostEndpoint
             return;
         }
 
-        if (!from.Equals(connection.Peer))
+        // A record counts only on the carrier its connection was made on: its own TCP connection, or its UDP address.
+        bool carrier = connection.Stream is null
+            ? stream is null && from.Equals(connection.Peer)
+            : ReferenceEquals(connection.Stream, stream?.Connection);
+        if (!carrier)
         {
             connection.WrongPeer++;
             return;
@@ -472,6 +767,13 @@ public sealed class HostEndpoint
             // Only the host sends the other inner version-1 messages.
             SecureRejection inner = SecureParser.Parse(plaintext, out _);
             _secureRejected[(int)(inner == SecureRejection.None ? SecureRejection.Type : inner)]++;
+            return;
+        }
+
+        // Wire format 0 runs over UDP only: its session sends datagrams to the peer's address.
+        if (stream is not null)
+        {
+            _mediaRejected[(int)MediaRejection.Version]++;
             return;
         }
 
@@ -629,6 +931,8 @@ public sealed class HostEndpoint
             return;
         }
 
+        // Before the stream's first Media record: until then the connection holds its starting bound.
+        connection.Stream?.SetBufferBytes(StreamTransport.StreamBufferBytes(parameters));
         var session = new MediaSession(connection, parameters, _links(), _socket, _clock, _scheduling);
         MediaStartStatus status;
         try
@@ -806,6 +1110,7 @@ public sealed class HostEndpoint
         PollMedia();
         PollControl();
         PollConnections();
+        PollStreams();
 
         _pairing.Poll();
     }
@@ -921,6 +1226,12 @@ public sealed class HostEndpoint
         {
             // CloseMedia rethrows the sender's failure.
             CloseMedia("stopped", stopping: false);
+            return;
+        }
+
+        if (active.StreamClosed)
+        {
+            CloseMedia("client-lost", stopping: false);
             return;
         }
 
@@ -1157,6 +1468,15 @@ public sealed class HostEndpoint
             )
         );
         connection.Dispose();
+
+        // Its TCP connection stays until what was queued on it (a Closed, the ack of a Bye) has left.
+        foreach (AcceptedStream stream in _streams.Streams)
+        {
+            if (ReferenceEquals(stream.Host, connection))
+            {
+                stream.LingeringSince ??= _clock.Now;
+            }
+        }
     }
 
     private void CloseConnections(string end)
@@ -1199,12 +1519,25 @@ public sealed class HostEndpoint
         return -1;
     }
 
+    private bool StreamHandshake(uint id)
+    {
+        foreach (AcceptedStream stream in _streams.Streams)
+        {
+            if (stream.Handshake is not null && stream.HandshakeId == id)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private uint NewConnectionId()
     {
         while (true)
         {
             uint id = HostHandshake.NewConnectionId();
-            if (!_connections.ContainsKey(id) && PendingIndex(id) < 0)
+            if (!_connections.ContainsKey(id) && PendingIndex(id) < 0 && !StreamHandshake(id))
             {
                 return id;
             }

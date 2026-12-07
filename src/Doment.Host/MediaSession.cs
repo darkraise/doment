@@ -39,6 +39,7 @@ internal sealed class MediaSession : IDisposable
 
     private readonly IMediaLink _link;
     private readonly IDatagramSocket _socket;
+    private readonly IStreamConnection? _stream;
     private readonly IMonotonicClock _clock;
     private readonly IMediaThreadScheduling? _scheduling;
     private readonly HostTransport _transport;
@@ -67,6 +68,7 @@ internal sealed class MediaSession : IDisposable
     private int _workerReason;
     private bool _workerReported;
     private bool _halted;
+    private int _streamClosed;
     private long _steadyAllocatedBytes = -1;
     private ExceptionDispatchInfo? _failure;
 
@@ -83,10 +85,11 @@ internal sealed class MediaSession : IDisposable
         Granted = granted;
         _link = link;
         _socket = socket;
+        _stream = connection.Stream;
         _clock = clock;
         _scheduling = scheduling;
         _transport = new HostTransport(
-            new HostTransportSettings(granted, ErrorCorrection: true, clock.Frequency, SlotBytes(granted))
+            new HostTransportSettings(granted, ErrorCorrection: _stream is null, clock.Frequency, SlotBytes(granted))
         );
         _sender = new Thread(Send) { IsBackground = true, Name = "doment-host-sender" };
     }
@@ -103,6 +106,9 @@ internal sealed class MediaSession : IDisposable
 
     // What ended the sender thread abnormally, for the receive thread to close the session and rethrow.
     public ExceptionDispatchInfo? Failure => Volatile.Read(ref _failure);
+
+    // The TCP connection refused a Media or Timing record because it is closed.
+    public bool StreamClosed => Volatile.Read(ref _streamClosed) == 1;
 
     // Published by the sender thread after each frame's Timing.
     public int FramesSent => Volatile.Read(ref _framesSent);
@@ -324,6 +330,7 @@ internal sealed class MediaSession : IDisposable
         while (true)
         {
             long now = _clock.Now;
+            Queued(now);
             Drain(now);
             while (!linkEnded && _transport.HasRoom)
             {
@@ -353,8 +360,22 @@ internal sealed class MediaSession : IDisposable
                 }
 
                 int sealedLength = sealer.Seal(Connection.Id, _plaintext.AsSpan(0, length), _sealed);
-                _socket.Send(_sealed.AsSpan(0, sealedLength), peer);
+                if (_stream is null)
+                {
+                    _socket.Send(_sealed.AsSpan(0, sealedLength), peer);
+                }
+                else
+                {
+                    if (!Offer(sealedLength, stop))
+                    {
+                        return;
+                    }
+
+                    now = _clock.Now;
+                }
+
                 _transport.Sent(HostConnection.PacketNumber(_sealed), sealedLength, now);
+                Queued(now);
             }
 
             Publish(ref allocatedAtSteadyFrom);
@@ -389,6 +410,47 @@ internal sealed class MediaSession : IDisposable
         {
             _ended = Counts(reason);
             _hasEnded = true;
+        }
+    }
+
+    // Over TCP a record the send buffer has no room for is neither dropped nor sealed again: the same bytes are
+    // offered every millisecond until they fit, before any later record. Each wake reads the buffer's occupancy and
+    // what the receive thread posted, so a Feedback still lowers the rate while the buffer is full. False when the
+    // connection is closed or the session stops.
+    private bool Offer(int sealedLength, CancellationToken stop)
+    {
+        while (true)
+        {
+            StreamSend sent = _stream!.Send(_sealed.AsSpan(0, sealedLength), reserved: false);
+            if (sent == StreamSend.Queued)
+            {
+                return true;
+            }
+
+            if (sent == StreamSend.Closed)
+            {
+                Volatile.Write(ref _streamClosed, 1);
+                return false;
+            }
+
+            if (!_clock.WaitUntil(_clock.Now + _clock.Frequency / 1000, stop))
+            {
+                return false;
+            }
+
+            long now = _clock.Now;
+            Queued(now);
+            Drain(now);
+            Requests(now);
+        }
+    }
+
+    // The TCP skip rule reads the send buffer's occupancy after each send and each wake of this thread.
+    private void Queued(long now)
+    {
+        if (_stream is not null)
+        {
+            _transport.SetQueuedBytes(_stream.QueuedBytes, now);
         }
     }
 

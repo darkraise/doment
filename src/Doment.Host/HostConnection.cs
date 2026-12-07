@@ -14,6 +14,7 @@ public sealed class HostConnection : IDisposable
     private readonly SessionKeys? _keys;
     private readonly RecordSealer? _sealer;
     private readonly IDatagramSocket? _socket;
+    private readonly IStreamConnection? _stream;
     private readonly byte[] _sealed = [];
     private ControlStream? _control;
 
@@ -23,8 +24,15 @@ public sealed class HostConnection : IDisposable
         PeerText = "-";
     }
 
-    internal HostConnection(SessionKeys keys, SocketAddress peer, IDatagramSocket socket, long now)
+    internal HostConnection(
+        SessionKeys keys,
+        SocketAddress peer,
+        IDatagramSocket socket,
+        long now,
+        IStreamConnection? stream = null
+    )
     {
+        _stream = stream;
         _keys = keys;
         _sealer = keys.Send.NewSealer();
         _socket = socket;
@@ -45,6 +53,9 @@ public sealed class HostConnection : IDisposable
     internal string PeerText { get; }
 
     internal RecordDirection SendDirection => Keys.Send;
+
+    // The TCP connection that carries this connection's records; null over UDP.
+    internal IStreamConnection? Stream => _stream;
 
     // The last opened datagram from the client, for the idle rule of a connection without a session.
     internal long LastHeard { get; set; }
@@ -76,11 +87,20 @@ public sealed class HostConnection : IDisposable
     // One reliable ordered stream of control records per connection, called on the receive thread only.
     internal ControlStream OpenControl(long frequency) => _control ??= new ControlStream(frequency);
 
-    // Seals with the receive thread's sealer: only the receive thread calls it.
+    // Seals with the receive thread's sealer: only the receive thread calls it. Over TCP everything this thread sends
+    // (Control, ProbeReply, Closed, Denied) may use the send buffer's reserved room.
     internal void Send(ReadOnlySpan<byte> plaintext)
     {
         int length = _sealer!.Seal(Id, plaintext, _sealed);
-        _socket!.Send(_sealed.AsSpan(0, length), Peer!);
+        if (_stream is null)
+        {
+            _socket!.Send(_sealed.AsSpan(0, length), Peer!);
+        }
+        else
+        {
+            _stream.Send(_sealed.AsSpan(0, length), reserved: true);
+        }
+
         Media?.Sent(PacketNumber(_sealed), length);
     }
 

@@ -35,9 +35,10 @@ public sealed partial class MediaEndpointTests
         Assert.True(viewer.Run(() => viewer.End is not null, Generous), "no StreamEnd arrived");
 
         Assert.Equal(Stream, Assert.Single(viewer.Records, r => r.Kind == RecordKind.StreamAccept).Parameters);
+        Assert.Equal(Enumerable.Range(0, 120).Select(i => ((uint)i, TimingOutcome.Sent)), viewer.Timings);
+        Assert.Equal(0, viewer.Lost);
         Assert.Equal(Enumerable.Range(0, 120).Select(i => (uint)i), viewer.Frames);
         Assert.Equal(0, viewer.Unverified);
-        Assert.Equal(Enumerable.Range(0, 120).Select(i => ((uint)i, TimingOutcome.Sent)), viewer.Timings);
         Assert.Equal(new Got(RecordKind.StreamEnd, default, default, 120, 0, 0, 0, EndReason.Done), viewer.End);
         ProbeAnswer answer = Assert.Single(viewer.ProbeReplies);
         Assert.Equal((7u, 1000L), (answer.Sequence, answer.T1));
@@ -385,9 +386,9 @@ public sealed partial class MediaEndpointTests
         );
     }
 
-    private static ReadOnlySpan<byte> Body(byte[] record, int length) => record.AsSpan(3, length - 3);
+    internal static ReadOnlySpan<byte> Body(byte[] record, int length) => record.AsSpan(3, length - 3);
 
-    private sealed record Got(
+    internal sealed record Got(
         RecordKind Kind,
         StreamParameters Parameters,
         BusyReason Busy,
@@ -398,11 +399,11 @@ public sealed partial class MediaEndpointTests
         EndReason End
     );
 
-    private sealed record ProbeAnswer(uint Sequence, long T1, long T2, long T3);
+    internal sealed record ProbeAnswer(uint Sequence, long T1, long T2, long T3);
 
     // What a client does with a stream, written from the cores: it assembles and verifies frames, reports arrivals in
     // Feedback and reads the control stream's records.
-    private sealed class Viewer(SecureRawClient client, StreamParameters parameters)
+    internal sealed class Viewer(SecureRawClient client, StreamParameters parameters)
     {
         private readonly FrameAssembler _assembler = new(
             new ReedSolomon(),
@@ -421,6 +422,12 @@ public sealed partial class MediaEndpointTests
         public List<uint> Frames { get; } = [];
 
         public int Unverified { get; private set; }
+
+        // Frames this viewer's assembler gave up on.
+        public int Lost { get; private set; }
+
+        // The parity shards of every Media packet received, added up.
+        public int ParityShards { get; private set; }
 
         public List<(uint Frame, TimingOutcome Outcome)> Timings { get; } = [];
 
@@ -469,7 +476,11 @@ public sealed partial class MediaEndpointTests
                 }
 
                 _assembler.Advance(Now);
-                while (_assembler.TryTakeLost(out _)) { }
+                while (_assembler.TryTakeLost(out _))
+                {
+                    Lost++;
+                }
+
                 SendFeedback();
             }
 
@@ -483,6 +494,7 @@ public sealed partial class MediaEndpointTests
             switch (message.Type)
             {
                 case MediaType.Media:
+                    ParityShards += message.ParityShards;
                     _assembler.Add(message, client.PacketNumber, now);
                     while (_assembler.TryTakeComplete(out AssembledFrame frame))
                     {
@@ -623,7 +635,15 @@ internal sealed class MediaHost : IDisposable
     private int _linksCreated;
     private Exception? _runFailure;
 
-    public MediaHost(IDatagramSocket socket, HostSecurity security, IMonotonicClock clock, IMediaThreadScheduling? scheduling)
+    public MediaHost(
+        IDatagramSocket socket,
+        HostSecurity security,
+        IMonotonicClock clock,
+        IMediaThreadScheduling? scheduling,
+        IStreamListener? listener = null,
+        IReadinessWait? readiness = null,
+        Func<IMediaLink, IMediaLink>? wrap = null
+    )
     {
         Endpoint = new HostEndpoint(
             socket,
@@ -631,16 +651,19 @@ internal sealed class MediaHost : IDisposable
             {
                 Interlocked.Increment(ref _linksCreated);
                 var screen = new SimulatedScreen(SystemClock.Instance);
-                return new InProcessWorkerLink(
+                var link = new InProcessWorkerLink(
                     () => new SimulatedCapture(screen),
                     () => new ReferenceEncoder(screen.Clock, TimeSpan.Zero),
                     screen.Clock
                 );
+                return wrap is null ? link : wrap(link);
             },
             clock,
             Log,
             security,
-            scheduling
+            scheduling,
+            listener,
+            readiness
         );
         _thread = new Thread(() =>
         {
