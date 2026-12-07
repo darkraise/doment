@@ -5,6 +5,7 @@ using Doment.Core.Seams;
 using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Core.Transport.Congestion;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
@@ -28,6 +29,8 @@ public sealed class HostEndpoint
     private const byte NoCommonSuiteReason = 1;
     private const byte RevokedReason = 1;
     private const int RevokedClosedCount = 3;
+    private const int NoByeSeconds = 2;
+    private const int RecordHeaderBytes = 3;
 
     private readonly IDatagramSocket _socket;
     private readonly Func<IMediaLink> _links;
@@ -38,11 +41,15 @@ public sealed class HostEndpoint
     private readonly MessageRouter _router;
     private readonly HandshakeAdmission _admission;
     private readonly HostPairing _pairing;
+    private readonly IMediaThreadScheduling? _scheduling;
     private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
     private readonly byte[] _control = new byte[SkeletonLimits.MaxDatagram];
     private readonly byte[] _handshake = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _opened = new byte[SecureLimits.MaxDatagram];
+    private readonly long[] _mediaRejected = new long[(int)MediaRejection.TimingOutcome + 1];
+    private readonly byte[] _mediaOut = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _record = new byte[MediaLimits.MaxPlaintext];
     private readonly Dictionary<uint, HostConnection> _connections = [];
     private readonly List<PendingHandshake> _pending = [];
     private readonly List<RefusedFinish> _refused = [];
@@ -55,7 +62,12 @@ public sealed class HostEndpoint
     private HostSession? _lastSession;
     private uint _lastClosedId;
     private SocketAddress? _lastClosedPeer;
-    private HostSession? _measured;
+    private MediaSession? _media;
+    private MediaSession? _lastMedia;
+    private StreamEnded? _mediaEnded;
+    private bool _priorityPrinted;
+    private long _controlDue = long.MaxValue;
+    private object? _measured;
     private long _allocatedAtSteadyFrom = -1;
     private long _receiveSteadyAllocatedBytes = -1;
 
@@ -64,10 +76,12 @@ public sealed class HostEndpoint
         Func<IMediaLink> links,
         IMonotonicClock clock,
         TextWriter log,
-        HostSecurity security
+        HostSecurity security,
+        IMediaThreadScheduling? scheduling = null
     )
     {
         ArgumentNullException.ThrowIfNull(security);
+        _scheduling = scheduling;
         _socket = socket;
         _links = links;
         _clock = clock;
@@ -85,7 +99,8 @@ public sealed class HostEndpoint
 
     public HostRequests Requests { get; } = new();
 
-    public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _lastSession)?.SenderSteadyAllocatedBytes;
+    public long? SenderSteadyAllocatedBytes =>
+        Volatile.Read(ref _lastMedia)?.SenderSteadyAllocatedBytes ?? Volatile.Read(ref _lastSession)?.SenderSteadyAllocatedBytes;
 
     public long? ReceiveSteadyAllocatedBytes =>
         Volatile.Read(ref _receiveSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
@@ -100,7 +115,7 @@ public sealed class HostEndpoint
         {
             while (!stop.IsCancellationRequested)
             {
-                if (_socket.TryReceive(buffer, from, Tick, out int length))
+                if (_socket.TryReceive(buffer, from, NextWait(), out int length))
                 {
                     Handle(buffer.AsSpan(0, length), from, _clock.Now);
                 }
@@ -122,12 +137,29 @@ public sealed class HostEndpoint
         }
     }
 
+    // The receive loop wakes for the session's timed rules and, sooner, for a control stream's ack or resend.
+    private TimeSpan NextWait()
+    {
+        if (_controlDue == long.MaxValue)
+        {
+            return Tick;
+        }
+
+        long milliseconds = (_controlDue - _clock.Now) * 1000 / _clock.Frequency;
+        return TimeSpan.FromMilliseconds(Math.Clamp(milliseconds + 1, 1, (long)Tick.TotalMilliseconds));
+    }
+
     private void Stop()
     {
         _pairing.Stop();
         if (_session is not null)
         {
             Close("stopped", stopping: true);
+        }
+
+        if (_media is not null)
+        {
+            CloseMedia("stopped", stopping: true);
         }
 
         CloseConnections("stopped");
@@ -150,13 +182,28 @@ public sealed class HostEndpoint
                 );
             }
         }
+
+        // What was rejected on the media path since the last session closed.
+        for (int i = 0; i < _mediaRejected.Length; i++)
+        {
+            if (_mediaRejected[i] > 0)
+            {
+                _log.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"rejected {((MediaRejection)i).Identifier()} {_mediaRejected[i]}"
+                    )
+                );
+            }
+        }
     }
 
     // This thread handles a Probe every 200 ms, too few datagrams to count its own, so it reads its counter at its
     // first iteration after the session's 100th and 1,100th frame sent.
     private void MeasureSteady()
     {
-        if (_session is not { } active || Volatile.Read(ref _receiveSteadyAllocatedBytes) >= 0)
+        object? active = (object?)_session ?? _media;
+        if (active is null || Volatile.Read(ref _receiveSteadyAllocatedBytes) >= 0)
         {
             return;
         }
@@ -167,7 +214,7 @@ public sealed class HostEndpoint
             _allocatedAtSteadyFrom = -1;
         }
 
-        int sent = active.FramesSent;
+        int sent = _session?.FramesSent ?? _media!.FramesSent;
         if (_allocatedAtSteadyFrom < 0 && sent >= SteadyFrom)
         {
             _allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
@@ -188,6 +235,15 @@ public sealed class HostEndpoint
             if (_session is not null)
             {
                 Close("stopped", stopping: false);
+            }
+        }
+        catch (Exception) { }
+
+        try
+        {
+            if (_media is not null)
+            {
+                CloseMedia("stopped", stopping: false);
             }
         }
         catch (Exception) { }
@@ -407,7 +463,13 @@ public sealed class HostEndpoint
         ReadOnlySpan<byte> plaintext = _opened.AsSpan(0, length);
         if (IsVersion1(plaintext))
         {
-            // Only the host sends inner version-1 messages.
+            if (plaintext[3] is >= (byte)MediaType.Control and <= (byte)MediaType.Keepalive)
+            {
+                Media(plaintext, connection, receivedAt);
+                return;
+            }
+
+            // Only the host sends the other inner version-1 messages.
             SecureRejection inner = SecureParser.Parse(plaintext, out _);
             _secureRejected[(int)(inner == SecureRejection.None ? SecureRejection.Type : inner)]++;
             return;
@@ -433,6 +495,200 @@ public sealed class HostEndpoint
             int n = SecureWriter.WriteClosed(_control, RevokedReason);
             connection.Send(_control.AsSpan(0, n));
             End(connection, "revoked");
+        }
+    }
+
+    // A media-format plaintext: the type is authorised before anything it carries is used, and each control record
+    // before it is acted on.
+    private void Media(ReadOnlySpan<byte> plaintext, HostConnection connection, long receivedAt)
+    {
+        MediaRejection rejection = MediaParser.Parse(plaintext, out MediaMessage message);
+        if (rejection != MediaRejection.None)
+        {
+            _mediaRejected[(int)rejection]++;
+            return;
+        }
+
+        RouteOutcome outcome = _router.Route(message.Type, connection, out Channel channel);
+        if (outcome != RouteOutcome.Handled)
+        {
+            Refuse(outcome, channel, connection, MediaRejection.Type);
+            return;
+        }
+
+        switch (message.Type)
+        {
+            case MediaType.Probe:
+                long t2 = Nanoseconds.FromTicks(receivedAt, _clock.Frequency);
+                long t3 = Nanoseconds.FromTicks(_clock.Now, _clock.Frequency);
+                int n = MediaWriter.WriteProbeReply(_mediaOut, message.Sequence, message.T1, t2, t3);
+                connection.Send(_mediaOut.AsSpan(0, n));
+                break;
+
+            case MediaType.Control:
+                Control(message, connection);
+                break;
+
+            case MediaType.Feedback:
+            case MediaType.Recover:
+                connection.Media?.Post(plaintext);
+                break;
+
+            // A Keepalive carries nothing: opening it was the liveness.
+            default:
+                break;
+        }
+    }
+
+    // What a datagram or record that was not authorised gets; true when the connection is gone. Ignored is something
+    // only the host sends: it is dropped and counted under the given identifier.
+    private bool Refuse(RouteOutcome outcome, Channel channel, HostConnection connection, MediaRejection ignored)
+    {
+        if (outcome == RouteOutcome.Revoked)
+        {
+            int n = SecureWriter.WriteClosed(_control, RevokedReason);
+            connection.Send(_control.AsSpan(0, n));
+            End(connection, "revoked");
+            return true;
+        }
+
+        if (outcome == RouteOutcome.Denied)
+        {
+            connection.Denied++;
+            int n = SecureWriter.WriteDenied(_control, (byte)channel);
+            connection.Send(_control.AsSpan(0, n));
+        }
+        else
+        {
+            _mediaRejected[(int)ignored]++;
+        }
+
+        return false;
+    }
+
+    private void Control(in MediaMessage message, HostConnection connection)
+    {
+        ControlStream stream = connection.OpenControl(_clock.Frequency);
+        if (stream.OnControl(message, _clock.Now) != ControlStatus.Ok)
+        {
+            // The parser has read the records, so only a datagram larger than a media plaintext gets here.
+            _mediaRejected[(int)MediaRejection.Length]++;
+            return;
+        }
+
+        while (stream.TryTakeRecord(_record, out RecordKind kind, out int length))
+        {
+            RouteOutcome outcome = _router.AuthorizeRecord(kind, connection, out Channel channel);
+            if (outcome != RouteOutcome.Handled)
+            {
+                if (Refuse(outcome, channel, connection, MediaRejection.ControlRecordKind))
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            if (kind == RecordKind.Bye)
+            {
+                // The stream ends with the connection, so the ack it would send within 20 ms goes now: at a time past
+                // its ack timer TryWrite gives a datagram, and every Control datagram carries the ack.
+                if (stream.TryWrite(_clock.Now + _clock.Frequency, _mediaOut, out int n))
+                {
+                    connection.Send(_mediaOut.AsSpan(0, n));
+                }
+
+                End(connection, "bye");
+                return;
+            }
+
+            var reader = new RecordReader(_record.AsSpan(0, length));
+            MediaRejection rejection = reader.Next(out ControlRecord record, out _);
+            if (rejection != MediaRejection.None)
+            {
+                _mediaRejected[(int)rejection]++;
+            }
+            else if (kind == RecordKind.StreamRequest)
+            {
+                StreamRequest(record.Parameters, connection, stream);
+            }
+        }
+    }
+
+    private void StreamRequest(StreamParameters parameters, HostConnection connection, ControlStream stream)
+    {
+        if (_session is not null || _media is not null)
+        {
+            StreamBusy(BusyReason.Busy, connection, stream);
+            return;
+        }
+
+        if (!parameters.InBounds)
+        {
+            StreamBusy(BusyReason.OutOfRange, connection, stream);
+            return;
+        }
+
+        var session = new MediaSession(connection, parameters, _links(), _socket, _clock, _scheduling);
+        MediaStartStatus status;
+        try
+        {
+            status = session.StartLink();
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+
+        if (status != MediaStartStatus.Ok)
+        {
+            session.Dispose();
+            StreamBusy(
+                status == MediaStartStatus.Unsupported ? BusyReason.OutOfRange : BusyReason.CaptureUnavailable,
+                connection,
+                stream
+            );
+            return;
+        }
+
+        int n = MediaWriter.WriteRecord(_mediaOut, RecordKind.StreamAccept, parameters);
+        if (!stream.Enqueue(RecordKind.StreamAccept, _mediaOut.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes)))
+        {
+            // 64 of the host's control datagrams are unacknowledged: the stream cannot carry the grant, and its
+            // timeout closes the connection.
+            session.Dispose();
+            return;
+        }
+
+        // The session exists before the grant is sealed, so its send history holds the grant, and the grant leaves
+        // before the first Media packet.
+        connection.Media = session;
+        Flush(connection, stream);
+        session.Start();
+        _media = session;
+        Volatile.Write(ref _lastMedia, session);
+        _log.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"session {connection.Id:x8} open peer {connection.PeerText} {parameters.Width}x{parameters.Height} fps {parameters.FramesPerSecond} frames {parameters.Frames}"
+            )
+        );
+    }
+
+    private void StreamBusy(BusyReason reason, HostConnection connection, ControlStream stream)
+    {
+        int n = MediaWriter.WriteRecord(_mediaOut, RecordKind.StreamBusy, reason);
+        stream.Enqueue(RecordKind.StreamBusy, _mediaOut.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes));
+        _log.WriteLine(string.Create(CultureInfo.InvariantCulture, $"busy {(int)reason} peer {connection.PeerText}"));
+    }
+
+    private void Flush(HostConnection connection, ControlStream stream)
+    {
+        long now = _clock.Now;
+        while (stream.TryWrite(now, _mediaOut, out int n))
+        {
+            connection.Send(_mediaOut.AsSpan(0, n));
         }
     }
 
@@ -547,6 +803,8 @@ public sealed class HostEndpoint
         }
 
         PollSession();
+        PollMedia();
+        PollControl();
         PollConnections();
 
         _pairing.Poll();
@@ -610,7 +868,7 @@ public sealed class HostEndpoint
                 connection.Send(_control.AsSpan(0, n));
             }
 
-            if (ReferenceEquals(_session?.Connection, connection))
+            if (HasSession(connection))
             {
                 sessions++;
             }
@@ -650,16 +908,137 @@ public sealed class HostEndpoint
         }
     }
 
+    // The media session's timed rules (spec section 7): any opened datagram is liveness until the stream has ended;
+    // then StreamEnd goes on the control stream, and the connection closes 2 s after the client acknowledged it.
+    private void PollMedia()
+    {
+        if (_media is not { } active)
+        {
+            return;
+        }
+
+        if (active.Failure is not null)
+        {
+            // CloseMedia rethrows the sender's failure.
+            CloseMedia("stopped", stopping: false);
+            return;
+        }
+
+        if (!_priorityPrinted && active.Priority is { } priority)
+        {
+            _priorityPrinted = true;
+            _log.WriteLine(priority == SchedulingResult.Raised ? "media priority raised" : "media priority not-permitted");
+        }
+
+        if (active.TryTakeRateChange(out RateChange change))
+        {
+            _log.WriteLine(string.Create(CultureInfo.InvariantCulture, $"rate {change.Kbps} reason {ReasonText(change.Reason)}"));
+        }
+
+        HostConnection connection = active.Connection;
+        ControlStream stream = connection.OpenControl(_clock.Frequency);
+        long now = _clock.Now;
+        if (!active.EndEnqueued)
+        {
+            if (_mediaEnded is null && active.TryTakeEnded(out StreamEnded taken))
+            {
+                _mediaEnded = taken;
+            }
+
+            // The record waits while 64 of the host's control datagrams are unacknowledged.
+            if (_mediaEnded is { } ended && EnqueueEnd(stream, ended))
+            {
+                active.EndEnqueued = true;
+            }
+        }
+
+        active.ReportWorker(_log);
+        if (!active.EndEnqueued)
+        {
+            if (now - connection.LastHeard >= IdleSeconds * _clock.Frequency)
+            {
+                CloseMedia("client-lost", stopping: false);
+            }
+        }
+        else if (stream.AllAcknowledged)
+        {
+            active.EndAcknowledgedAt ??= now;
+            if (now - active.EndAcknowledgedAt >= NoByeSeconds * _clock.Frequency)
+            {
+                CloseMedia("no-bye", stopping: false);
+            }
+        }
+    }
+
+    private bool EnqueueEnd(ControlStream stream, StreamEnded ended)
+    {
+        int n = MediaWriter.WriteRecord(
+            _mediaOut,
+            RecordKind.StreamEnd,
+            ended.FramesSent,
+            ended.RingDrops,
+            ended.EncodeFailures,
+            ended.CongestionSkips,
+            ended.Reason
+        );
+        return stream.Enqueue(RecordKind.StreamEnd, _mediaOut.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes));
+    }
+
+    // Every control stream's new records, resends and acks; a datagram unacknowledged for 10 s closes its connection.
+    private void PollControl()
+    {
+        long now = _clock.Now;
+        long due = long.MaxValue;
+        foreach (HostConnection connection in _connections.Values)
+        {
+            if (connection.Control is not { } stream)
+            {
+                continue;
+            }
+
+            while (stream.TryWrite(now, _mediaOut, out int n))
+            {
+                connection.Send(_mediaOut.AsSpan(0, n));
+            }
+
+            if (stream.TimedOut(now))
+            {
+                _closing.Add(connection);
+            }
+            else
+            {
+                due = Math.Min(due, stream.NextDue);
+            }
+        }
+
+        _controlDue = due;
+        foreach (HostConnection connection in _closing)
+        {
+            End(connection, EndReason.ControlTimeout.Identifier());
+        }
+
+        _closing.Clear();
+    }
+
+    private static string ReasonText(RateReason reason) =>
+        reason switch
+        {
+            RateReason.Overuse => "overuse",
+            RateReason.Underuse => "underuse",
+            RateReason.Loss => "loss",
+            _ => "increase",
+        };
+
+    private bool HasSession(HostConnection connection) =>
+        ReferenceEquals(_session?.Connection, connection) || ReferenceEquals(_media?.Connection, connection);
+
     // A connection with a session closes only with its session, under the session's rules.
     private void PollConnections()
     {
         long now = _clock.Now;
         foreach (HostConnection connection in _connections.Values)
         {
-            if (
-                !ReferenceEquals(_session?.Connection, connection)
-                && now - connection.LastHeard >= IdleSeconds * _clock.Frequency
-            )
+            if (!HasSession(connection) && now - connection.LastHeard >= IdleSeconds * _clock.Frequency)
             {
                 _closing.Add(connection);
             }
@@ -722,11 +1101,45 @@ public sealed class HostEndpoint
         (failure ?? active.Failure)?.Throw();
     }
 
+    // As Close, for the media session. stopping: one StreamEnd with reason stopped goes out and no Bye is awaited.
+    private void CloseMedia(string end, bool stopping)
+    {
+        MediaSession active = _media!;
+        _media = null;
+        _mediaEnded = null;
+        HostConnection connection = active.Connection;
+        ExceptionDispatchInfo? failure = active.Failure;
+        string ended = failure is null ? end : "stopped";
+        try
+        {
+            StreamEnded counts = active.Halt();
+            if (stopping && !active.EndEnqueued && connection.Control is { } stream && EnqueueEnd(stream, counts))
+            {
+                Flush(connection, stream);
+            }
+
+            active.Report(ended, _mediaRejected, _log);
+        }
+        catch when (active.Failure is not null) { }
+        finally
+        {
+            connection.Media = null;
+            active.Dispose();
+            CloseConnection(connection, ended);
+        }
+
+        (failure ?? active.Failure)?.Throw();
+    }
+
     private void End(HostConnection connection, string end)
     {
         if (ReferenceEquals(_session?.Connection, connection))
         {
             Close(end, stopping: false);
+        }
+        else if (ReferenceEquals(_media?.Connection, connection))
+        {
+            CloseMedia(end, stopping: false);
         }
         else
         {

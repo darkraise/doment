@@ -1,8 +1,10 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using Doment.Core.Seams;
 using Doment.Core.Security;
 using Doment.Core.Transport;
+using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
 using Doment.Simulation;
 
@@ -17,7 +19,11 @@ internal sealed class SecureRawClient : IDisposable
     private readonly SocketAddress _from;
     private readonly ClientHandshake _handshake;
     private readonly bool _ownsSocket;
+    private static readonly TimeSpan ControlSlice = TimeSpan.FromMilliseconds(5);
+
     private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram * 2];
+    private readonly byte[] _media = new byte[SecureLimits.MaxDatagram];
+    private readonly byte[] _control = new byte[MediaLimits.MaxPlaintext];
     private SessionKeys? _keys;
     private RecordSealer? _sealer;
 
@@ -60,6 +66,18 @@ internal sealed class SecureRawClient : IDisposable
 
     // Every datagram this client received, in order.
     public List<byte[]> Received { get; } = [];
+
+    // This client's side of the control stream, on the system clock.
+    public ControlStream Control { get; } = new(Stopwatch.Frequency);
+
+    // False: a Control datagram from the host is returned but not given to the stream, so nothing is acknowledged.
+    public bool Acknowledges { get; set; } = true;
+
+    // The packet number of the datagram TryReceiveMedia returned last.
+    public ulong PacketNumber { get; private set; }
+
+    // Every opened plaintext TryReceiveMedia met that is not a media-format message (Closed, Denied), in order.
+    public List<byte[]> Other { get; } = [];
 
     private SessionKeys Keys => _keys ?? throw new InvalidOperationException("no HostHello has been accepted");
 
@@ -141,6 +159,68 @@ internal sealed class SecureRawClient : IDisposable
         }
 
         return _keys.Receive.Open(datagram, plaintext, out length);
+    }
+
+    // Enqueues the record on the control stream and sends what the stream has due.
+    public void SendRecord(RecordKind kind, ReadOnlySpan<byte> body)
+    {
+        if (!Control.Enqueue(kind, body))
+        {
+            throw new InvalidOperationException("64 control datagrams are unacknowledged");
+        }
+
+        PumpControl();
+    }
+
+    // New records, resends and acks of the control stream that are due now.
+    public void PumpControl()
+    {
+        while (Control.TryWrite(Stopwatch.GetTimestamp(), _control, out int length))
+        {
+            Send(_control.AsSpan(0, length));
+        }
+    }
+
+    // The next datagram from the host that opens and parses as a media-format message, over a private buffer the next
+    // call overwrites. A Control message has been given to the control stream, whose due datagrams go out while this
+    // waits.
+    public bool TryReceiveMedia(TimeSpan timeout, out MediaMessage message)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            PumpControl();
+            TimeSpan remaining = timeout - watch.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                message = default;
+                return false;
+            }
+
+            if (
+                !TryReceiveRaw(remaining < ControlSlice ? remaining : ControlSlice, out byte[]? datagram)
+                || _keys is null
+                || _keys.Receive.Open(datagram, _media, out int length) != OpenStatus.Opened
+            )
+            {
+                continue;
+            }
+
+            if (MediaParser.Parse(_media.AsSpan(0, length), out message) != MediaRejection.None)
+            {
+                Other.Add(_media.AsSpan(0, length).ToArray());
+                continue;
+            }
+
+            PacketNumber = BinaryPrimitives.ReadUInt64BigEndian(datagram.AsSpan(SecureLimits.SealedHeaderBytes - sizeof(ulong)));
+            if (message.Type == MediaType.Control && Acknowledges)
+            {
+                Control.OnControl(message, Stopwatch.GetTimestamp());
+                PumpControl();
+            }
+
+            return true;
+        }
     }
 
     public void SendRaw(ReadOnlySpan<byte> datagram)
