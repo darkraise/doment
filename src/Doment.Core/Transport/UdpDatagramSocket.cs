@@ -14,6 +14,10 @@ public sealed class UdpDatagramSocket : IDatagramSocket
 
     private UdpDatagramSocket(Socket socket) => _socket = socket;
 
+    internal Socket Socket => _socket;
+
+    internal bool Disposed => _disposed;
+
     public SocketAddress LocalAddress => (_socket.LocalEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.Any, 0)).Serialize();
 
     public static UdpDatagramSocket Open(IPEndPoint? bind)
@@ -101,33 +105,7 @@ public sealed class UdpDatagramSocket : IDatagramSocket
         return false;
     }
 
-    // Read back, because a stack may accept the option and keep another value.
-    public TrafficClassStatus SetTrafficClass(int dscp)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            // Windows ignores the option on the wire.
-            return TrafficClassStatus.Unsupported;
-        }
-
-        int typeOfService = dscp << 2;
-        try
-        {
-            _socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, typeOfService);
-            return
-                _socket.GetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService) is int set && set == typeOfService
-                ? TrafficClassStatus.Marked
-                : TrafficClassStatus.Failed;
-        }
-        catch (SocketException)
-        {
-            return TrafficClassStatus.Failed;
-        }
-        catch (ObjectDisposedException)
-        {
-            return TrafficClassStatus.Failed;
-        }
-    }
+    public TrafficClassStatus SetTrafficClass(int dscp) => TrafficClass.Mark(_socket, dscp);
 
     private static bool IsLoss(SocketError error) =>
         error
