@@ -1,8 +1,27 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using Doment.Core.Tests;
+using Doment.Core.Transport;
 
 namespace Doment.Simulation.Tests;
+
+public abstract class SimulatedTrafficClassContract(TrafficClassStatus marking) : TrafficClassContract
+{
+    private readonly SimulatedDatagramNetwork _network = new() { Marking = marking };
+
+    protected override TrafficClassStatus Expected => marking;
+
+    protected override IDatagramSocket CreateSocket() => _network.Open(new IPEndPoint(IPAddress.Parse("10.0.0.2"), 40000));
+
+    protected override IDatagramSocket CreatePeer() => _network.Open(new IPEndPoint(IPAddress.Parse("10.0.0.1"), 9300));
+}
+
+public sealed class SimulatedMarkedContract() : SimulatedTrafficClassContract(TrafficClassStatus.Marked);
+
+public sealed class SimulatedUnsupportedContract() : SimulatedTrafficClassContract(TrafficClassStatus.Unsupported);
+
+public sealed class SimulatedFailedContract() : SimulatedTrafficClassContract(TrafficClassStatus.Failed);
 
 public sealed class SimulatedDatagramNetworkTests
 {
@@ -44,6 +63,19 @@ public sealed class SimulatedDatagramNetworkTests
         Assert.False(b.TryReceive(buffer, from, Short, out _));
         Assert.True(watch.ElapsedMilliseconds >= 45, $"timed out after {watch.ElapsedMilliseconds} ms");
         Assert.False(a.TryReceive(buffer, from, TimeSpan.Zero, out _));
+    }
+
+    [Fact]
+    public void MarkingDefaultsToMarkedAndFollowsTheNetwork()
+    {
+        var network = new SimulatedDatagramNetwork();
+        using var a = network.Open(A);
+        Assert.Equal(TrafficClassStatus.Marked, network.Marking);
+        Assert.Equal(TrafficClassStatus.Marked, a.SetTrafficClass(34));
+
+        network.Marking = TrafficClassStatus.Failed;
+
+        Assert.Equal(TrafficClassStatus.Failed, a.SetTrafficClass(34));
     }
 
     [Fact]

@@ -16,6 +16,9 @@ public sealed class SimulatedDatagramNetwork
     private readonly Dictionary<(SocketAddress From, SocketAddress To), Direction> _directions = [];
     private readonly Stack<byte[]> _pool = new();
 
+    // What every socket of this network answers to SetTrafficClass.
+    public TrafficClassStatus Marking { get; set; } = TrafficClassStatus.Marked;
+
     public IDatagramSocket Open(IPEndPoint address)
     {
         ArgumentNullException.ThrowIfNull(address);
@@ -175,6 +178,8 @@ public sealed class SimulatedDatagramNetwork
             network.Return(item.Buffer);
             return true;
         }
+
+        public TrafficClassStatus SetTrafficClass(int dscp) => network.Marking;
 
         public void Enqueue(Queued item)
         {

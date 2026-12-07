@@ -1,9 +1,20 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using Doment.Core.Transport;
 
 namespace Doment.Core.Tests;
+
+public sealed class UdpTrafficClassContract : TrafficClassContract
+{
+    protected override TrafficClassStatus Expected =>
+        OperatingSystem.IsWindows() ? TrafficClassStatus.Unsupported : TrafficClassStatus.Marked;
+
+    protected override IDatagramSocket CreateSocket() => UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+
+    protected override IDatagramSocket CreatePeer() => UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+}
 
 public sealed class UdpDatagramSocketTests
 {
@@ -114,6 +125,36 @@ public sealed class UdpDatagramSocketTests
         }
 
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
+    public void MarksDscp34()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "the option is read back on Linux");
+        using var socket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+        Assert.Equal(0, TypeOfService(socket));
+
+        Assert.Equal(TrafficClassStatus.Marked, socket.SetTrafficClass(34));
+
+        Assert.Equal(0x88, TypeOfService(socket));
+    }
+
+    [Fact]
+    public void MarkingAClosedSocketFails()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows sets nothing");
+        var socket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+        socket.Dispose();
+
+        Assert.Equal(TrafficClassStatus.Failed, socket.SetTrafficClass(34));
+    }
+
+    // The option as the operating system holds it, not as the class reports it.
+    private static int TypeOfService(UdpDatagramSocket socket)
+    {
+        FieldInfo field = typeof(UdpDatagramSocket).GetField("_socket", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var inner = (Socket)field.GetValue(socket)!;
+        return (int)inner.GetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService)!;
     }
 
     private static int Port(SocketAddress address) => ((IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(address)).Port;

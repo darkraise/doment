@@ -101,6 +101,34 @@ public sealed class UdpDatagramSocket : IDatagramSocket
         return false;
     }
 
+    // Read back, because a stack may accept the option and keep another value.
+    public TrafficClassStatus SetTrafficClass(int dscp)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows ignores the option on the wire.
+            return TrafficClassStatus.Unsupported;
+        }
+
+        int typeOfService = dscp << 2;
+        try
+        {
+            _socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, typeOfService);
+            return
+                _socket.GetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService) is int set && set == typeOfService
+                ? TrafficClassStatus.Marked
+                : TrafficClassStatus.Failed;
+        }
+        catch (SocketException)
+        {
+            return TrafficClassStatus.Failed;
+        }
+        catch (ObjectDisposedException)
+        {
+            return TrafficClassStatus.Failed;
+        }
+    }
+
     private static bool IsLoss(SocketError error) =>
         error
             is SocketError.NoBufferSpaceAvailable
