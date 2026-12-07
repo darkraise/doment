@@ -22,5 +22,6 @@
 
   <ItemGroup>
     <Compile Include="../Doment.Core.Tests/MonotonicClockContract.cs" />
+    <Compile Include="../Doment.Core.Tests/ThreadSchedulingContract.cs" />
   </ItemGroup>
 </Project>

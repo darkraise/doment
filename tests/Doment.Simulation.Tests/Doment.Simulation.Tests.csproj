@@ -27,5 +27,6 @@
     <Compile Include="../Doment.Core.Tests/FramePresenterContract.cs" />
     <Compile Include="../Doment.Core.Tests/DeviceKeyStoreContract.cs" />
     <Compile Include="../Doment.Core.Tests/MonotonicClockContract.cs" />
+    <Compile Include="../Doment.Core.Tests/ThreadSchedulingContract.cs" />
   </ItemGroup>
 </Project>
