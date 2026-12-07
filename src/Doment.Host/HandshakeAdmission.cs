@@ -19,6 +19,33 @@ internal enum HandshakeLine
     Expired,
 }
 
+// Handshake starts of one transport: at most 64 a second, and 64 at once after a quiet second. UDP and TCP each have
+// one, so a flood on one transport leaves the other its starts.
+internal sealed class HandshakeStartBucket(long frequency, long now)
+{
+    private const int StartsPerSecond = 64;
+
+    // In 1/frequency parts of a start, so that the refill is exact at any clock frequency.
+    private long _bucket = StartsPerSecond * frequency;
+    private long _refilledAt = now;
+
+    // False when less than one whole start is left.
+    public bool Take(long now)
+    {
+        long elapsed = now - _refilledAt;
+        long capacity = StartsPerSecond * frequency;
+        _bucket = elapsed >= frequency ? capacity : Math.Min(capacity, _bucket + (elapsed * StartsPerSecond));
+        _refilledAt = now;
+        if (_bucket < frequency)
+        {
+            return false;
+        }
+
+        _bucket -= frequency;
+        return true;
+    }
+}
+
 // The receive thread's limits on new handshakes, and the rate of the handshake log lines. "Source" is the address with
 // its port.
 internal sealed class HandshakeAdmission
@@ -26,17 +53,13 @@ internal sealed class HandshakeAdmission
     private const int MaxPending = 64;
     private const int MaxPendingPerSource = 4;
     private const int RetryFrom = 16;
-    private const int StartsPerSecond = 64;
 
     private readonly IMonotonicClock _clock;
     private readonly RetryTokens _tokens;
+    private readonly HandshakeStartBucket _starts;
     private readonly long[] _lineAt = new long[(int)HandshakeLine.Expired + 1];
     private readonly long[] _heldBack = new long[(int)HandshakeLine.Expired + 1];
     private readonly bool[] _lineWritten = new bool[(int)HandshakeLine.Expired + 1];
-
-    // In 1/Frequency parts of a start, so that the refill is exact at any clock frequency.
-    private long _bucket;
-    private long _refilledAt;
     private long _droppedWritten;
     private long _droppedLineAt;
 
@@ -44,8 +67,7 @@ internal sealed class HandshakeAdmission
     {
         _clock = clock;
         _tokens = new RetryTokens(clock);
-        _bucket = StartsPerSecond * clock.Frequency;
-        _refilledAt = clock.Now;
+        _starts = new HandshakeStartBucket(clock.Frequency, clock.Now);
     }
 
     // A Retry takes no start from the bucket and no pending slot.
@@ -61,18 +83,7 @@ internal sealed class HandshakeAdmission
             return Admission.Retry;
         }
 
-        long now = _clock.Now;
-        long elapsed = now - _refilledAt;
-        long capacity = StartsPerSecond * _clock.Frequency;
-        _bucket = elapsed >= _clock.Frequency ? capacity : Math.Min(capacity, _bucket + (elapsed * StartsPerSecond));
-        _refilledAt = now;
-        if (_bucket < _clock.Frequency)
-        {
-            return Admission.Drop;
-        }
-
-        _bucket -= _clock.Frequency;
-        return Admission.Start;
+        return _starts.Take(_clock.Now) ? Admission.Start : Admission.Drop;
     }
 
     public int WriteRetry(SocketAddress from, Span<byte> datagram)

@@ -26,6 +26,9 @@ internal sealed class AcceptedStream(IStreamConnection connection, SocketAddress
 
     public HostHandshake? Handshake { get; set; }
 
+    // Set when the connection's one handshake started; forgetting the handshake does not clear it.
+    public bool HandshakeStarted { get; set; }
+
     // The connection this stream carries once its handshake completed.
     public HostConnection? Host { get; set; }
 
@@ -45,7 +48,8 @@ internal sealed class AcceptedStream(IStreamConnection connection, SocketAddress
 
 // The accepted TCP connections and the limits on those without a completed handshake (spec section 8): 64 in all, 4
 // per source address without its port, each closed 5 s after accept. UDP's pending handshakes are counted elsewhere.
-internal sealed class StreamAdmission(long frequency)
+// Handshake starts over TCP have a rate of their own, so a flood on one transport leaves the other its starts.
+internal sealed class StreamAdmission(long frequency, long now)
 {
     public const int MaxUnfinished = 64;
     public const int MaxUnfinishedPerSource = 4;
@@ -55,6 +59,7 @@ internal sealed class StreamAdmission(long frequency)
     public const int LingerSeconds = 5;
 
     private readonly List<AcceptedStream> _streams = [];
+    private readonly HandshakeStartBucket _starts = new(frequency, now);
 
     public IReadOnlyList<AcceptedStream> Streams => _streams;
 
@@ -85,6 +90,8 @@ internal sealed class StreamAdmission(long frequency)
     }
 
     public void Remove(AcceptedStream stream) => _streams.Remove(stream);
+
+    public bool TakeStart(long now) => _starts.Take(now);
 
     public bool HandshakeExpired(AcceptedStream stream, long now) =>
         stream.Unfinished && now - stream.AcceptedAt >= HandshakeSeconds * frequency;

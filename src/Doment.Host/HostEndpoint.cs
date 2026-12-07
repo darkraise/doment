@@ -107,7 +107,7 @@ public sealed class HostEndpoint
         _policy = new PolicyDecisionPoint(security.Capabilities, security.Devices.Entries.Select(e => e.Id));
         _router = new MessageRouter(_policy);
         _admission = new HandshakeAdmission(clock);
-        _streams = new StreamAdmission(clock.Frequency);
+        _streams = new StreamAdmission(clock.Frequency, clock.Now);
         _pairing = new HostPairing(socket, clock, log, security, _policy);
         _router.Register(MessageType.Hello, OnHello);
         _router.Register(MessageType.Keepalive, OnKeepalive);
@@ -617,8 +617,8 @@ public sealed class HostEndpoint
     }
 
     // The handshake of a TCP connection: the same messages as over UDP, with no Retry (the TCP handshake proved the
-    // address), no admission of its own (StreamAdmission counted the connection at accept) and one handshake per
-    // connection.
+    // address). StreamAdmission counted the connection at accept and limits how often a handshake starts; a
+    // connection starts one handshake, whether or not it completes.
     private void StreamClientHello(ReadOnlySpan<byte> datagram, AcceptedStream stream)
     {
         if (!stream.Unfinished)
@@ -627,10 +627,11 @@ public sealed class HostEndpoint
             return;
         }
 
-        if (stream.Handshake is not null)
+        if (stream.HandshakeStarted)
         {
-            // A signature is randomised, so a repeat gets the HostHello already made; another ClientHello gets none.
-            if (datagram.SequenceEqual(stream.ClientHello))
+            // A signature is randomised, so a repeat gets the HostHello already made while the handshake is open;
+            // any other ClientHello gets none.
+            if (stream.Handshake is not null && datagram.SequenceEqual(stream.ClientHello))
             {
                 stream.Connection.Send(stream.HostHello, reserved: true);
             }
@@ -642,6 +643,13 @@ public sealed class HostEndpoint
             return;
         }
 
+        if (!_streams.TakeStart(_clock.Now))
+        {
+            _handshakesDropped++;
+            return;
+        }
+
+        stream.HandshakeStarted = true;
         uint id = NewConnectionId();
         HandshakeStatus status = HostHandshake.Start(
             _security.Key,

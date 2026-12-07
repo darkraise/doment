@@ -18,6 +18,7 @@ namespace Doment.Host.Tests;
 [Collection(HostGroup.Name)]
 public sealed class StreamEndpointTests
 {
+    private const int StartsAtOnce = 64;
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(20);
     private static readonly StreamParameters Stream = new(120, 60, 64, 64, 8000, 8000);
     private static readonly StreamParameters Short = new(30, 60, 64, 64, 8000, 8000);
@@ -109,6 +110,59 @@ public sealed class StreamEndpointTests
             );
             Assert.EndsWith(" failedOpen 0 replayed 0 wrongPeer 1 denied 0 end stopped", close, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void HandshakeStarts()
+    {
+        // One connection starts one handshake: after a ClientFinish that does not open, another ClientHello gets nothing.
+        using (var one = new Rig(clock: new ManualClock()))
+        {
+            SecureRawClient client = one.Tcp(0);
+            byte[] first = client.SendClientHello();
+            Assert.True(client.TryReceiveRaw(Generous, out byte[]? hostHello));
+            one.Socket(0).Corrupt = true;
+            Assert.Equal(HostHelloResult.Accepted, client.Finish(hostHello!));
+            one.Socket(0).Corrupt = false;
+            one.Host.Log.WaitLine(l => l.StartsWith("handshake failed ", StringComparison.Ordinal), Generous);
+            SecureRawClient again = one.Again(0);
+            Assert.NotEqual(first, again.SendClientHello());
+            Assert.False(again.TryReceiveRaw(TimeSpan.FromMilliseconds(300), out _));
+
+            Assert.True(one.Host.Stop(Generous));
+            Assert.Contains(one.Host.Log.Texts(), l => l.EndsWith(" handshakesDropped 1", StringComparison.Ordinal));
+            Assert.DoesNotContain(one.Host.Log.Texts(), l => l.Contains(" open peer ", StringComparison.Ordinal));
+        }
+
+        // 64 starts with the clock held, each on a connection from an address of its own.
+        var clock = new ManualClock();
+        using var rig = new Rig(clock: clock);
+        var sockets = new StreamSocket[StartsAtOnce];
+        for (int i = 0; i < StartsAtOnce; i++)
+        {
+            SecureRawClient started = rig.Tcp(new IPEndPoint(new IPAddress([10, 1, 0, (byte)(i + 1)]), 2000), out sockets[i]);
+            started.SendClientHello();
+            Assert.True(started.TryReceiveRaw(Generous, out _), $"start {i} got no HostHello");
+        }
+
+        // A closed connection leaves room for a 65th, which stays open but finds no start left; UDP has its own.
+        sockets[0].Dispose();
+        Assert.True(Wait(() => rig.Host.Endpoint.StreamConnections.Count == StartsAtOnce - 1, Generous));
+        SecureRawClient late = rig.Tcp(new IPEndPoint(IPAddress.Parse("10.1.1.1"), 2000), out StreamSocket lateSocket);
+        byte[] hello = late.SendClientHello();
+        Assert.False(late.TryReceiveRaw(TimeSpan.FromMilliseconds(300), out _));
+        Assert.False(lateSocket.Closed);
+        SecureRawClient udp = rig.Udp(0);
+        udp.SendClientHello();
+        Assert.True(udp.TryReceiveRaw(Generous, out _), "UDP got no start while TCP had none left");
+
+        // The drop used up nothing of the connection: the same ClientHello starts its handshake after the refill.
+        clock.WaitUntil(clock.Now + clock.Frequency / 50, CancellationToken.None);
+        late.SendRaw(hello);
+        Assert.True(late.TryReceiveRaw(Generous, out _), "no start after the refill");
+
+        Assert.True(rig.Host.Stop(Generous));
+        Assert.Contains(rig.Host.Log.Texts(), l => l.EndsWith(" handshakesDropped 1", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -405,6 +459,9 @@ public sealed class StreamEndpointTests
         private readonly SocketAddress _remote = remote.Serialize();
         private int _closed;
 
+        // While set, the last byte of each record sent is changed.
+        public bool Corrupt { get; set; }
+
         public bool Closed
         {
             get
@@ -420,7 +477,18 @@ public sealed class StreamEndpointTests
 
         public SocketAddress LocalAddress => local.Serialize();
 
-        public void Send(ReadOnlySpan<byte> datagram, SocketAddress to) => connection.Send(datagram, reserved: true);
+        public void Send(ReadOnlySpan<byte> datagram, SocketAddress to)
+        {
+            if (Corrupt)
+            {
+                byte[] changed = datagram.ToArray();
+                changed[^1] ^= 1;
+                connection.Send(changed, reserved: true);
+                return;
+            }
+
+            connection.Send(datagram, reserved: true);
+        }
 
         public bool TryReceive(Span<byte> buffer, SocketAddress from, TimeSpan timeout, out int length)
         {
@@ -606,9 +674,29 @@ public sealed class StreamEndpointTests
 
         public SecureRawClient Tcp(int index)
         {
-            var socket = new StreamSocket(Streams.Connect(Client(index), HostAddress)!, Client(index), HostAddress);
+            SecureRawClient client = Tcp(Client(index), out StreamSocket socket, index);
             _sockets[index] = socket;
-            var client = new SecureRawClient(socket, HostAddress.Serialize(), _hostKey.PublicKey, Key(index));
+            return client;
+        }
+
+        public SecureRawClient Tcp(IPEndPoint from, out StreamSocket socket, int key = 0)
+        {
+            socket = new StreamSocket(Streams.Connect(from, HostAddress)!, from, HostAddress);
+            var client = new SecureRawClient(socket, HostAddress.Serialize(), _hostKey.PublicKey, Key(key));
+            _opened.Add(client);
+            return client;
+        }
+
+        // A second client on the connection Tcp(index) opened: its ClientHello differs from the first's.
+        public SecureRawClient Again(int index)
+        {
+            var client = new SecureRawClient(
+                Socket(index),
+                HostAddress.Serialize(),
+                _hostKey.PublicKey,
+                Key(index),
+                ownsSocket: false
+            );
             _opened.Add(client);
             return client;
         }
