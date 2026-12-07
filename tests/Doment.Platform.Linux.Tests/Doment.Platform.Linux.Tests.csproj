@@ -19,4 +19,8 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Doment.Platform.Linux/Doment.Platform.Linux.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Doment.Core.Tests/MonotonicClockContract.cs" />
+  </ItemGroup>
 </Project>

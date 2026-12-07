@@ -737,7 +737,8 @@ t_A30() {
   [[ -f $REPO_ROOT/build/timing-tests.txt ]] || { note "build/timing-tests.txt is missing"; return; }
   while IFS= read -r entry; do
     [[ -z $entry || $entry == \#* ]] && continue
-    asm=$(cut -d. -f1-3 <<<"$entry")
+    # The module is the entry without its class and method: a module name has three or four parts.
+    asm=${entry%.*.*}
     method=${entry##*.}
     grep -rqF -- "void $method(" "$REPO_ROOT/tests/$asm" 2> /dev/null || note "no 'void $method(' under tests/$asm for $entry"
   done < "$REPO_ROOT/build/timing-tests.txt"

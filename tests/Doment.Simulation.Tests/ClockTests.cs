@@ -1,7 +1,14 @@
 using System.Diagnostics;
 using Doment.Core;
+using Doment.Core.Seams;
+using Doment.Core.Tests;
 
 namespace Doment.Simulation.Tests;
+
+public sealed class ManualClockContract : MonotonicClockContract
+{
+    protected override IMonotonicClock CreateClock() => new ManualClock();
+}
 
 public sealed class ClockTests
 {
