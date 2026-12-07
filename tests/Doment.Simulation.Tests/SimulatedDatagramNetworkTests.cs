@@ -245,6 +245,59 @@ public sealed class SimulatedDatagramNetworkTests
     }
 
     [Fact]
+    public void ReadinessWakesTheConnectingSide()
+    {
+        var network = new SimulatedDatagramNetwork();
+        var streams = new SimulatedStreamNetwork(SystemClock.Instance, network);
+        using var a = network.Open(A);
+        using IStreamListener listener = streams.Listen(B);
+        IReadinessWait readiness = network.Readiness(a);
+        var buffer = new byte[MediaLimits.MaxDatagram];
+
+        using IStreamConnection client = streams.Connect(A, B)!;
+        Assert.True(listener.TryAccept(out IStreamConnection? accepted));
+        Assert.Equal(StreamSend.Queued, client.Send([1], reserved: false));
+        Assert.False(readiness.Wait(Short, CancellationToken.None));
+
+        AssertWakes(readiness, () => Assert.Equal(StreamSend.Queued, accepted!.Send([5, 6], reserved: false)));
+        Assert.True(readiness.Wait(TimeSpan.Zero, CancellationToken.None));
+        Assert.Equal(StreamReceive.Record, client.TryReceive(buffer, out int length));
+        Assert.Equal(new byte[] { 5, 6 }, buffer[..length]);
+        Assert.False(readiness.Wait(Short, CancellationToken.None));
+
+        AssertWakes(readiness, () => accepted!.Dispose());
+        Assert.Equal(StreamReceive.Closed, client.TryReceive(buffer, out _));
+        client.Dispose();
+        Assert.False(readiness.Wait(Short, CancellationToken.None));
+    }
+
+    [Fact]
+    public void ReadinessWaitsOnTheClockForARecordToTheConnectingSide()
+    {
+        var clock = new ManualClock();
+        var network = new SimulatedDatagramNetwork(clock);
+        var streams = new SimulatedStreamNetwork(clock, network);
+        using var a = network.Open(A);
+        using IStreamListener listener = streams.Listen(B);
+        streams.Pipe(B, A, 8, 65_536);
+        using IStreamConnection client = streams.Connect(A, B)!;
+        Assert.True(listener.TryAccept(out IStreamConnection? accepted));
+        using IStreamConnection host = accepted!;
+        IReadinessWait readiness = network.Readiness(a);
+
+        // Eight bytes and their prefix at 1,000 bytes per second.
+        Assert.Equal(StreamSend.Queued, host.Send(new byte[8], reserved: false));
+
+        Assert.False(readiness.Wait(TimeSpan.FromMilliseconds(3), CancellationToken.None));
+        Assert.Equal(3 * clock.Frequency / 1000, clock.Now);
+        Assert.Equal(StreamReceive.None, client.TryReceive(new byte[MediaLimits.MaxDatagram], out _));
+        Assert.True(readiness.Wait(TimeSpan.FromMilliseconds(50), CancellationToken.None));
+        Assert.Equal(clock.Frequency / 100, clock.Now);
+        Assert.Equal(StreamReceive.Record, client.TryReceive(new byte[MediaLimits.MaxDatagram], out int length));
+        Assert.Equal(8, length);
+    }
+
+    [Fact]
     public void ReadinessWaitsOnTheClockForADatagramInFlight()
     {
         var clock = new ManualClock();

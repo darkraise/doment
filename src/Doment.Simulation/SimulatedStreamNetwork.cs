@@ -10,7 +10,8 @@ namespace Doment.Simulation;
 // buffer, which is what QueuedBytes counts. A pipe never loses or reorders, and delivers a record once its last
 // byte has left. Nothing runs between calls: every call brings the pipes it touches up to the clock's time.
 //
-// Built over a datagram network, it wakes that network's readiness wait for the socket at a listener's address.
+// Built over a datagram network, it wakes that network's readiness wait for the socket at a listener's address and for
+// the socket at the address a connection was made from.
 public sealed class SimulatedStreamNetwork
 {
     private const int DefaultKernelBytes = 64 * 1024;
@@ -19,6 +20,7 @@ public sealed class SimulatedStreamNetwork
     private readonly IMonotonicClock _clock;
     private readonly SimulatedDatagramNetwork? _signals;
     private readonly Dictionary<SocketAddress, Listener> _listeners = [];
+    private readonly Dictionary<SocketAddress, List<Connection>> _connected = [];
     private readonly Dictionary<(SocketAddress From, SocketAddress To), PipeSettings> _settings = [];
     private readonly Stack<byte[]> _pool = new();
 
@@ -67,8 +69,17 @@ public sealed class SimulatedStreamNetwork
 
             var up = new PipeState(SettingsOf(source, target), _clock.Frequency, _clock.Now);
             var down = new PipeState(SettingsOf(target, source), _clock.Frequency, _clock.Now);
-            client = new Connection(this, target, outbound: up, inbound: down, wakes: target);
-            listener.Pending.Enqueue(new Connection(this, source, outbound: down, inbound: up, wakes: null) { From = listener });
+            client = new Connection(this, target, outbound: up, inbound: down, wakes: target) { ConnectedFrom = source };
+            listener.Pending.Enqueue(
+                new Connection(this, source, outbound: down, inbound: up, wakes: source) { From = listener }
+            );
+            if (!_connected.TryGetValue(source, out List<Connection>? connected))
+            {
+                connected = [];
+                _connected[source] = connected;
+            }
+
+            connected.Add(client);
         }
 
         _signals?.Signal(target);
@@ -110,15 +121,24 @@ public sealed class SimulatedStreamNetwork
         }
     }
 
-    // When the listener at the address next has something to accept or read: at or before now when it has it already,
-    // long.MaxValue when nothing is on its way.
+    // When the listener at the address next has something to accept or read, or a connection made from the address
+    // something to read: at or before now when it is there already, long.MaxValue when nothing is on its way.
     internal long NextDue(SocketAddress address, long now)
     {
         lock (_gate)
         {
+            long due = long.MaxValue;
+            if (_connected.TryGetValue(address, out List<Connection>? connected))
+            {
+                foreach (Connection connection in connected)
+                {
+                    due = Math.Min(due, connection.Inbound.NextDue(now));
+                }
+            }
+
             if (!_listeners.TryGetValue(address, out Listener? listener))
             {
-                return long.MaxValue;
+                return due;
             }
 
             if (listener.Pending.Count > 0)
@@ -126,7 +146,6 @@ public sealed class SimulatedStreamNetwork
                 return now;
             }
 
-            long due = long.MaxValue;
             foreach (Connection connection in listener.Accepted)
             {
                 due = Math.Min(due, connection.Inbound.NextDue(now));
@@ -396,7 +415,8 @@ public sealed class SimulatedStreamNetwork
         }
     }
 
-    // One end. A host end knows the listener it came from; a client end knows the address whose wait it wakes.
+    // One end, with the address whose wait its records and its close wake: the other end's. A host end knows the
+    // listener it came from, a client end the address it was connected from.
     private sealed class Connection(
         SimulatedStreamNetwork network,
         SocketAddress peer,
@@ -409,6 +429,8 @@ public sealed class SimulatedStreamNetwork
         private bool _disposed;
 
         public Listener? From { get; init; }
+
+        public SocketAddress? ConnectedFrom { get; init; }
 
         public PipeState Inbound => inbound;
 
@@ -516,6 +538,14 @@ public sealed class SimulatedStreamNetwork
                 outbound.CloseSender(network._clock.Now, network._pool.Push);
                 inbound.CloseReceiver(network._pool.Push);
                 From?.Accepted.Remove(this);
+                if (ConnectedFrom is not null && network._connected.TryGetValue(ConnectedFrom, out List<Connection>? connected))
+                {
+                    connected.Remove(this);
+                    if (connected.Count == 0)
+                    {
+                        network._connected.Remove(ConnectedFrom);
+                    }
+                }
             }
 
             Wake();
