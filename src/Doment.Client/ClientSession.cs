@@ -11,6 +11,15 @@ using Doment.Protocol.Skeleton;
 
 namespace Doment.Client;
 
+// Auto sends the UDP ClientHello first and opens TCP when no HostHello came within 500 ms (media transport spec
+// section 8).
+public enum ClientTransportChoice
+{
+    Udp,
+    Tcp,
+    Auto,
+}
+
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Design",
     "CA1001",
@@ -87,6 +96,18 @@ public sealed class ClientSession(
     // True: wire format 0. False: Run plays the session in the media format (MediaClient).
     public bool WireFormat0 { get; init; } = true;
 
+    // The transport of a session in the media format. Tcp and Auto need OpenTcp.
+    public ClientTransportChoice Transport { get; init; }
+
+    // Opens the TCP connection to the host, or null when it cannot be opened. The session closes what it opened.
+    public Func<CancellationToken, IStreamConnection?>? OpenTcp { get; init; }
+
+    // The wait of a session over TCP for a record or a datagram. Null: one over the operating system's sockets.
+    public IReadinessWait? Readiness { get; init; }
+
+    // Gets the session's `session <id> transport udp|tcp` line and its `dscp` line. Null: neither is written.
+    public TextWriter? Log { get; init; }
+
     // Read after Run returns.
     public FrameTimeline Timeline => _media.Timeline;
 
@@ -113,7 +134,13 @@ public sealed class ClientSession(
     {
         if (!WireFormat0)
         {
-            var client = new MediaClient(socket, host, requested, _media, present, clock, timeout, security);
+            var client = new MediaClient(socket, host, requested, _media, present, clock, timeout, security)
+            {
+                Transport = Transport,
+                OpenTcp = OpenTcp,
+                Readiness = Readiness,
+                Log = Log,
+            };
             Volatile.Write(ref _mediaClient, client);
             return client.Run(interrupt);
         }

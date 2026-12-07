@@ -772,8 +772,16 @@ public sealed class HostEndpoint
                 return;
             }
 
-            // Only the host sends the other inner version-1 messages.
-            SecureRejection inner = SecureParser.Parse(plaintext, out _);
+            // A client ends a connection it will not use with Closed (the loser of its transport race, media
+            // transport spec section 8): the connection is freed at once. Only the host sends the other inner
+            // version-1 messages.
+            SecureRejection inner = SecureParser.Parse(plaintext, out SecureMessage innerMessage);
+            if (inner == SecureRejection.None && innerMessage.Type == SecureType.Closed)
+            {
+                End(connection, "closed");
+                return;
+            }
+
             _secureRejected[(int)(inner == SecureRejection.None ? SecureRejection.Type : inner)]++;
             return;
         }

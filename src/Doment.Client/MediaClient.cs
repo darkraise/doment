@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using Doment.Core.Seams;
 using Doment.Core.Security;
@@ -35,6 +36,8 @@ internal sealed class MediaClient(
     private const int AnswerSeconds = 5;
     private const int MaxWaitMilliseconds = 5;
     private const byte VideoChannel = 2;
+    private const int TrafficClassDscp = 34;
+    private const byte ClosedReason = 1;
     private static readonly TimeSpan ReceiveSlice = TimeSpan.FromMilliseconds(20);
 
     private readonly SocketAddress _host = host.Serialize();
@@ -97,6 +100,28 @@ internal sealed class MediaClient(
     private long _hostHellosDropped;
     private long _sealedDropped;
 
+    // The UDP ClientHello and its resend state.
+    private readonly byte[] _hello = new byte[SecureLimits.MaxDatagram];
+    private int _helloLength;
+    private int _attempts;
+    private long _nextHello = long.MaxValue;
+    private bool _retried;
+
+    // Set by the handshake when TCP carries the session: the connection, the wait for its records, and the UDP
+    // handshake that lost the race while it can still complete.
+    private IStreamConnection? _stream;
+    private IReadinessWait? _readiness;
+    private ClientHandshake? _udpLoser;
+    private volatile bool _carrierClosed;
+
+    public ClientTransportChoice Transport { get; init; }
+
+    public Func<CancellationToken, IStreamConnection?>? OpenTcp { get; init; }
+
+    public IReadinessWait? Readiness { get; init; }
+
+    public TextWriter? Log { get; init; }
+
     private enum Handshaken
     {
         Accepted,
@@ -127,6 +152,8 @@ internal sealed class MediaClient(
             _sealer?.Dispose();
             _keys?.Dispose();
             _handshake?.Dispose();
+            _udpLoser?.Dispose();
+            _stream?.Dispose();
             _wake.Dispose();
         }
     }
@@ -162,7 +189,34 @@ internal sealed class MediaClient(
         }
 
         _sealer = _keys!.Send.NewSealer();
-        socket.Send(_clientFinish, _host);
+        IStreamConnection? stream = _stream;
+        if (stream is null)
+        {
+            socket.Send(_clientFinish, _host);
+        }
+        else
+        {
+            stream.Send(_clientFinish, reserved: true);
+            IStreamConnection[] streams = [stream];
+            _readiness = Readiness ?? new SocketReadiness(socket, null, () => streams);
+        }
+
+        TrafficClassStatus marked = stream?.SetTrafficClass(TrafficClassDscp) ?? socket.SetTrafficClass(TrafficClassDscp);
+        if (Log is { } log)
+        {
+            log.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"session {_keys.ConnectionId:x8} transport {(stream is null ? "udp" : "tcp")}"
+                )
+            );
+            log.WriteLine(
+                marked == TrafficClassStatus.Marked
+                    ? string.Create(CultureInfo.InvariantCulture, $"dscp {TrafficClassDscp}")
+                    : "dscp off " + (marked == TrafficClassStatus.Failed ? "failed" : "unsupported")
+            );
+        }
+
         int request = MediaWriter.WriteRecord(_out, RecordKind.StreamRequest, requested);
         lock (_gate)
         {
@@ -176,7 +230,11 @@ internal sealed class MediaClient(
         int finishes = 1;
         long nextProbe = long.MaxValue;
         uint probes = 0;
-        var receiver = new Thread(Receive) { IsBackground = true, Name = "doment-client-receive" };
+        var receiver = new Thread(stream is null ? Receive : ReceiveStream)
+        {
+            IsBackground = true,
+            Name = "doment-client-receive",
+        };
         receiver.Start();
         media.StartPresenting();
 
@@ -192,6 +250,7 @@ internal sealed class MediaClient(
                     interrupt.IsCancellationRequested
                     || Volatile.Read(ref _busy) != 0
                     || _refused
+                    || _carrierClosed
                     || now >= deadline
                     || Volatile.Read(ref _firstEndAt) >= 0
                 )
@@ -202,7 +261,8 @@ internal sealed class MediaClient(
                 if (!_started)
                 {
                     // ClientFinish goes again until the host's first sealed datagram (device-identity spec section 6).
-                    if (!_sealedHeard && now >= nextFinish && finishes < Hellos)
+                    // Over TCP it cannot be lost.
+                    if (stream is null && !_sealedHeard && now >= nextFinish && finishes < Hellos)
                     {
                         socket.Send(_clientFinish!, _host);
                         finishes++;
@@ -259,7 +319,7 @@ internal sealed class MediaClient(
                 Wait(worked, now);
             }
 
-            if (_started && Volatile.Read(ref _busy) == 0 && !_refused)
+            if (_started && Volatile.Read(ref _busy) == 0 && !_refused && !_carrierClosed)
             {
                 SayBye();
             }
@@ -356,7 +416,7 @@ internal sealed class MediaClient(
                 }
             }
 
-            Send(length, now);
+            Send(length, now, reserved: true);
             worked = true;
         }
 
@@ -435,11 +495,20 @@ internal sealed class MediaClient(
         _wake.Wait((int)milliseconds);
     }
 
-    // On the main thread only: the plaintext is in _out.
-    private void Send(int length, long now)
+    // On the main thread only: the plaintext is in _out. Over TCP only a Control datagram may use the send buffer's
+    // reserved room; anything else that finds the buffer full is dropped (spec section 8).
+    private void Send(int length, long now, bool reserved = false)
     {
         int sealedLength = _sealer!.Seal(_keys!.ConnectionId, _out.AsSpan(0, length), _sealed);
-        socket.Send(_sealed.AsSpan(0, sealedLength), _host);
+        if (_stream is { } stream)
+        {
+            stream.Send(_sealed.AsSpan(0, sealedLength), reserved);
+        }
+        else
+        {
+            socket.Send(_sealed.AsSpan(0, sealedLength), _host);
+        }
+
         _lastSent = now;
     }
 
@@ -524,7 +593,7 @@ internal sealed class MediaClient(
             failure,
             _untrustedKey,
             _noCommonSuite,
-            "udp",
+            _stream is null ? "udp" : "tcp",
             _transport.KeyFrames,
             _transport.RecoveryFrames,
             _transport.FecRecoveredFrames,
@@ -533,111 +602,261 @@ internal sealed class MediaClient(
         );
     }
 
-    // Device-identity spec section 6, on the main thread before the receive thread starts: ClientHello every 200 ms at
-    // most 25 times, HelloRefused ignored until the attempts run out, the first Retry only (its attempts not reset),
-    // the first HostHello that opens and verifies accepted, one that does not open dropped and counted.
+    // Device-identity spec section 6 and media transport spec section 8, on the main thread before the receive thread
+    // starts. Over UDP: ClientHello every 200 ms at most 25 times, HelloRefused ignored until the attempts run out,
+    // the first Retry only (its attempts not reset), the first HostHello that opens and verifies accepted, one that
+    // does not open dropped and counted. Auto opens TCP when 500 ms brought no HostHello and sends a ClientHello of
+    // its own there; from then on both handshakes are looked at every 10 ms and the first to complete wins, UDP when
+    // both completed since the last look. Tcp sends no datagram and gives up after the 5 s the UDP attempts take.
     private Handshaken Handshake(long deadline, CancellationToken interrupt)
     {
-        _handshake = new ClientHandshake(security.Key, security.HostKey);
-        var hello = new byte[SecureLimits.MaxDatagram];
-        var finish = new byte[SecureLimits.MaxDatagram];
-        var from = new SocketAddress(_host.Family);
-        long interval = clock.Frequency / 5;
-        bool retried = false;
-        int helloLength = _handshake.WriteClientHello(hello, default);
-        socket.Send(hello.AsSpan(0, helloLength), _host);
-        int attempts = 1;
-        long nextHello = clock.Now + interval;
-        while (true)
+        if (Transport != ClientTransportChoice.Udp && OpenTcp is null)
         {
-            long now = clock.Now;
-            if (interrupt.IsCancellationRequested || now >= deadline)
+            throw new InvalidOperationException("the tcp and auto transports need OpenTcp");
+        }
+
+        long interval = clock.Frequency / 5;
+        long check = clock.Frequency / 100;
+        long start = clock.Now;
+        var from = new SocketAddress(_host.Family);
+        ClientHandshake? udp = null;
+        ClientHandshake? tcp = null;
+        IStreamConnection? stream = null;
+        long openAt = Transport switch
+        {
+            ClientTransportChoice.Tcp => start,
+            ClientTransportChoice.Auto => start + clock.Frequency / 2,
+            _ => long.MaxValue,
+        };
+        long nextCheck = long.MaxValue;
+        try
+        {
+            if (Transport != ClientTransportChoice.Tcp)
             {
-                return Handshaken.Stopped;
+                udp = new ClientHandshake(security.Key, security.HostKey);
+                _helloLength = udp.WriteClientHello(_hello, default);
+                socket.Send(_hello.AsSpan(0, _helloLength), _host);
+                _attempts = 1;
+                _nextHello = start + interval;
             }
 
-            if (now >= nextHello)
+            while (true)
             {
-                if (attempts == Hellos)
+                long now = clock.Now;
+                if (interrupt.IsCancellationRequested || now >= deadline)
+                {
+                    return Handshaken.Stopped;
+                }
+
+                if (now >= openAt)
+                {
+                    // Called on this thread: a HostHello that arrives over UDP meanwhile waits in the socket and
+                    // still wins at the first look.
+                    openAt = long.MaxValue;
+                    stream = OpenTcp!(interrupt);
+                    if (stream is not null)
+                    {
+                        tcp = new ClientHandshake(security.Key, security.HostKey);
+                        var hello = new byte[SecureLimits.MaxDatagram];
+                        int length = tcp.WriteClientHello(hello, default);
+                        stream.Send(hello.AsSpan(0, length), reserved: true);
+                        nextCheck = clock.Now + check;
+                    }
+
+                    continue;
+                }
+
+                if (now >= _nextHello)
+                {
+                    if (_attempts == Hellos)
+                    {
+                        _noCommonSuite = _helloRefused;
+                        return Handshaken.NoAnswer;
+                    }
+
+                    socket.Send(_hello.AsSpan(0, _helloLength), _host);
+                    _attempts++;
+                    _nextHello += interval;
+                    continue;
+                }
+
+                if (udp is null && (stream is null || now - start >= Hellos * interval))
                 {
                     _noCommonSuite = _helloRefused;
                     return Handshaken.NoAnswer;
                 }
 
-                socket.Send(hello.AsSpan(0, helloLength), _host);
-                attempts++;
-                nextHello += interval;
-                continue;
-            }
-
-            TimeSpan wait = TimeSpan.FromSeconds((double)(Math.Min(nextHello, deadline) - now) / clock.Frequency);
-            if (
-                !socket.TryReceive(_receiveBuffer, from, wait < ReceiveSlice ? wait : ReceiveSlice, out int length)
-                || !from.Equals(_host)
-            )
-            {
-                continue;
-            }
-
-            ReadOnlySpan<byte> datagram = _receiveBuffer.AsSpan(0, length);
-            if (SecureParser.Parse(datagram, out SecureMessage message) != SecureRejection.None)
-            {
-                continue;
-            }
-
-            switch (message.Type)
-            {
-                case SecureType.HelloRefused:
-                    _helloRefused = true;
-                    break;
-
-                case SecureType.Retry when !retried:
-                    retried = true;
-                    helloLength = _handshake.WriteClientHello(hello, message.Token);
-                    if (attempts < Hellos)
+                Handshaken? done = null;
+                if (stream is null)
+                {
+                    long until = Math.Min(Math.Min(_nextHello, deadline), openAt);
+                    TimeSpan wait = TimeSpan.FromSeconds((double)(until - now) / clock.Frequency);
+                    if (
+                        socket.TryReceive(_receiveBuffer, from, wait < ReceiveSlice ? wait : ReceiveSlice, out int length)
+                        && from.Equals(_host)
+                    )
                     {
-                        socket.Send(hello.AsSpan(0, helloLength), _host);
-                        attempts++;
-                        nextHello = now + interval;
+                        done = Answer(udp!, _receiveBuffer.AsSpan(0, length), overUdp: true, now);
+                    }
+                }
+                else if (now < nextCheck)
+                {
+                    clock.WaitUntil(Math.Min(nextCheck, Math.Min(_nextHello, deadline)), interrupt);
+                }
+                else
+                {
+                    nextCheck += check;
+                    while (
+                        udp is not null && done is null && socket.TryReceive(_receiveBuffer, from, TimeSpan.Zero, out int length)
+                    )
+                    {
+                        if (from.Equals(_host))
+                        {
+                            done = Answer(udp, _receiveBuffer.AsSpan(0, length), overUdp: true, now);
+                        }
                     }
 
-                    break;
-
-                case SecureType.HostHello:
-                    HostHelloResult result = _handshake.OnHostHello(
-                        datagram,
-                        finish,
-                        out int finishLength,
-                        out DeviceId received
-                    );
-                    switch (result)
+                    // UDP is looked at first and wins when it completed; TCP only otherwise.
+                    while (done is null)
                     {
-                        case HostHelloResult.Accepted:
-                            _keys = _handshake.Keys;
-                            _clientFinish = finish[..finishLength];
-                            return Handshaken.Accepted;
+                        StreamReceive received = stream.TryReceive(_receiveBuffer, out int length);
+                        if (received == StreamReceive.Record)
+                        {
+                            done = Answer(tcp!, _receiveBuffer.AsSpan(0, length), overUdp: false, now);
+                            if (done == Handshaken.Accepted)
+                            {
+                                _stream = stream;
+                                _udpLoser = udp;
+                            }
+                        }
+                        else
+                        {
+                            if (received == StreamReceive.Closed)
+                            {
+                                stream.Dispose();
+                                stream = null;
+                                nextCheck = long.MaxValue;
+                            }
 
-                        case HostHelloResult.Untrusted
-                        or HostHelloResult.BadSignature:
-                            _untrusted = true;
-                            _untrustedKey = received == default ? null : received.Display;
-                            return Handshaken.Untrusted;
-
-                        case HostHelloResult.SignFailed:
-                            _keyFailure = "key Failed";
-                            return Handshaken.KeyFailed;
-
-                        default:
-                            _hostHellosDropped++;
                             break;
+                        }
                     }
+                }
 
-                    break;
-
-                default:
-                    break;
+                if (done is { } result)
+                {
+                    return result;
+                }
             }
         }
+        finally
+        {
+            if (udp is not null && !ReferenceEquals(udp, _handshake) && !ReferenceEquals(udp, _udpLoser))
+            {
+                udp.Dispose();
+            }
+
+            if (tcp is not null && !ReferenceEquals(tcp, _handshake))
+            {
+                tcp.Dispose();
+            }
+
+            if (stream is not null && !ReferenceEquals(stream, _stream))
+            {
+                stream.Dispose();
+            }
+        }
+    }
+
+    // One handshake datagram from the host. Null while that handshake stays open; Accepted leaves its keys and its
+    // ClientFinish in the fields.
+    private Handshaken? Answer(ClientHandshake handshake, ReadOnlySpan<byte> datagram, bool overUdp, long now)
+    {
+        if (SecureParser.Parse(datagram, out SecureMessage message) != SecureRejection.None)
+        {
+            return null;
+        }
+
+        switch (message.Type)
+        {
+            case SecureType.HelloRefused:
+                _helloRefused = true;
+                return null;
+
+            // The host sends no Retry over TCP.
+            case SecureType.Retry when overUdp && !_retried:
+                _retried = true;
+                _helloLength = handshake.WriteClientHello(_hello, message.Token);
+                if (_attempts < Hellos)
+                {
+                    socket.Send(_hello.AsSpan(0, _helloLength), _host);
+                    _attempts++;
+                    _nextHello = now + (clock.Frequency / 5);
+                }
+
+                return null;
+
+            case SecureType.HostHello:
+                var finish = new byte[SecureLimits.MaxDatagram];
+                switch (handshake.OnHostHello(datagram, finish, out int finishLength, out DeviceId received))
+                {
+                    case HostHelloResult.Accepted:
+                        _handshake = handshake;
+                        _keys = handshake.Keys;
+                        _clientFinish = finish[..finishLength];
+                        return Handshaken.Accepted;
+
+                    case HostHelloResult.Untrusted
+                    or HostHelloResult.BadSignature:
+                        _untrusted = true;
+                        _untrustedKey = received == default ? null : received.Display;
+                        return Handshaken.Untrusted;
+
+                    case HostHelloResult.SignFailed:
+                        _keyFailure = "key Failed";
+                        return Handshaken.KeyFailed;
+
+                    default:
+                        _hostHellosDropped++;
+                        return null;
+                }
+
+            default:
+                return null;
+        }
+    }
+
+    // After TCP won the race the UDP handshake can still complete at the host. The first HostHello that completes it
+    // here is answered with ClientFinish and one Closed, so the host frees that connection at once (spec section 8).
+    private void LoserDatagram(ReadOnlySpan<byte> datagram)
+    {
+        if (
+            _udpLoser is not { } loser
+            || SecureParser.Parse(datagram, out SecureMessage message) != SecureRejection.None
+            || message.Type != SecureType.HostHello
+        )
+        {
+            return;
+        }
+
+        var finish = new byte[SecureLimits.MaxDatagram];
+        if (loser.OnHostHello(datagram, finish, out int finishLength, out _) != HostHelloResult.Accepted)
+        {
+            return;
+        }
+
+        socket.Send(finish.AsSpan(0, finishLength), _host);
+        using (SessionKeys keys = loser.Keys)
+        using (RecordSealer sealer = keys.Send.NewSealer())
+        {
+            var closed = new byte[SecureLimits.MaxDatagram];
+            int length = SecureWriter.WriteClosed(finish, ClosedReason);
+            int sealedLength = sealer.Seal(keys.ConnectionId, finish.AsSpan(0, length), closed);
+            socket.Send(closed.AsSpan(0, sealedLength), _host);
+        }
+
+        _udpLoser = null;
+        loser.Dispose();
     }
 
     // Opens a datagram after the handshake into _plaintext. A HandshakeRefused that opens refuses the connection;
@@ -687,65 +906,7 @@ internal sealed class MediaClient(
                 continue;
             }
 
-            ReadOnlySpan<byte> datagram = _receiveBuffer.AsSpan(0, length);
-            if (!Unseal(datagram, out int opened))
-            {
-                continue;
-            }
-
-            // Any opened datagram from the host counts as liveness (spec section 7).
-            Volatile.Write(ref _lastHeard, now);
-            ReadOnlySpan<byte> plaintext = _plaintext.AsSpan(0, opened);
-            MediaRejection rejection = MediaParser.Parse(plaintext, out MediaMessage message);
-            if (rejection != MediaRejection.None)
-            {
-                Unparsed(rejection, plaintext);
-                continue;
-            }
-
-            // The packet number is the transport sequence number Feedback names (spec section 2).
-            ulong packet = BinaryPrimitives.ReadUInt64BigEndian(datagram[(SecureLimits.SealedHeaderBytes - sizeof(ulong))..]);
-            switch (message.Type)
-            {
-                case MediaType.Media:
-                    lock (_gate)
-                    {
-                        _transport.OnMedia(message, packet, now);
-                    }
-
-                    _wake.Set();
-                    break;
-
-                case MediaType.Timing:
-                    lock (_gate)
-                    {
-                        _transport.Arrived(packet, now);
-                        _transport.OnTiming(message, now);
-                    }
-
-                    if (message.Outcome == TimingOutcome.Sent)
-                    {
-                        media.Timeline.HostInstants(message.Frame, message.CaptureNs, message.EncodedNs, message.SentNs);
-                    }
-
-                    _wake.Set();
-                    break;
-
-                case MediaType.ProbeReply:
-                    ProbeReply(message, packet, now);
-                    break;
-
-                case MediaType.Control:
-                    Control(message, packet, now);
-                    _wake.Set();
-                    break;
-
-                default:
-                    // The other types are the client's own: a host does not send them.
-                    _sealedDropped++;
-                    break;
-            }
-
+            Handle(_receiveBuffer.AsSpan(0, length), now);
             if (Volatile.Read(ref _receiveSteadyAllocatedBytes) < 0)
             {
                 long completed = Volatile.Read(ref _framesCompleted);
@@ -761,6 +922,102 @@ internal sealed class MediaClient(
                     );
                 }
             }
+        }
+    }
+
+    // Over TCP: records as they come, and between them the datagrams the UDP socket still gets (the handshake that
+    // lost the race). The connection closing ends the session.
+    private void ReceiveStream()
+    {
+        IStreamConnection stream = _stream!;
+        var from = new SocketAddress(_host.Family);
+        while (!_stopReceiving)
+        {
+            StreamReceive received = stream.TryReceive(_receiveBuffer, out int length);
+            if (received == StreamReceive.Record)
+            {
+                Handle(_receiveBuffer.AsSpan(0, length), clock.Now);
+                continue;
+            }
+
+            if (received == StreamReceive.Closed)
+            {
+                _carrierClosed = true;
+                _wake.Set();
+                return;
+            }
+
+            while (socket.TryReceive(_receiveBuffer, from, TimeSpan.Zero, out length))
+            {
+                if (from.Equals(_host))
+                {
+                    LoserDatagram(_receiveBuffer.AsSpan(0, length));
+                }
+            }
+
+            _readiness!.Wait(ReceiveSlice, CancellationToken.None);
+        }
+    }
+
+    // One datagram or record from the host after the handshake.
+    private void Handle(ReadOnlySpan<byte> datagram, long now)
+    {
+        if (!Unseal(datagram, out int opened))
+        {
+            return;
+        }
+
+        // Any opened datagram from the host counts as liveness (spec section 7).
+        Volatile.Write(ref _lastHeard, now);
+        ReadOnlySpan<byte> plaintext = _plaintext.AsSpan(0, opened);
+        MediaRejection rejection = MediaParser.Parse(plaintext, out MediaMessage message);
+        if (rejection != MediaRejection.None)
+        {
+            Unparsed(rejection, plaintext);
+            return;
+        }
+
+        // The packet number is the transport sequence number Feedback names (spec section 2).
+        ulong packet = BinaryPrimitives.ReadUInt64BigEndian(datagram[(SecureLimits.SealedHeaderBytes - sizeof(ulong))..]);
+        switch (message.Type)
+        {
+            case MediaType.Media:
+                lock (_gate)
+                {
+                    _transport.OnMedia(message, packet, now);
+                }
+
+                _wake.Set();
+                break;
+
+            case MediaType.Timing:
+                lock (_gate)
+                {
+                    _transport.Arrived(packet, now);
+                    _transport.OnTiming(message, now);
+                }
+
+                if (message.Outcome == TimingOutcome.Sent)
+                {
+                    media.Timeline.HostInstants(message.Frame, message.CaptureNs, message.EncodedNs, message.SentNs);
+                }
+
+                _wake.Set();
+                break;
+
+            case MediaType.ProbeReply:
+                ProbeReply(message, packet, now);
+                break;
+
+            case MediaType.Control:
+                Control(message, packet, now);
+                _wake.Set();
+                break;
+
+            default:
+                // The other types are the client's own: a host does not send them.
+                _sealedDropped++;
+                break;
         }
     }
 
