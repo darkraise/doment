@@ -27,7 +27,8 @@ public interface IStreamListener : IDisposable
 }
 
 // One connection carrying sealed records, each behind a u16 length (spec section 8). Send may be called from any
-// thread; TryReceive from one thread at a time.
+// thread; TryReceive from one thread at a time. Dispose drops the records still queued: a last record is delivered
+// only once QueuedBytes is 0.
 public interface IStreamConnection : IDisposable
 {
     SocketAddress Peer { get; }
@@ -42,8 +43,9 @@ public interface IStreamConnection : IDisposable
     // The record buffer holds at least 1,200 bytes.
     StreamReceive TryReceive(Span<byte> record, out int length);
 
-    // The send buffer's bound, StreamTransport.StreamBufferBytes of a granted stream. A connection starts with
-    // StreamTransport.InitialBufferBytes, so one that never authenticates holds no more.
+    // The send buffer's bound, StreamTransport.StreamBufferBytes of a granted stream: anywhere from
+    // StreamTransport.MinimumBufferBytes up. A connection starts with StreamTransport.InitialBufferBytes, so one that
+    // never authenticates holds no more.
     void SetBufferBytes(int bytes);
 
     TrafficClassStatus SetTrafficClass(int dscp);
@@ -68,6 +70,9 @@ public static class StreamTransport
     public const int ReservedBytes = 16 * 1024;
 
     public const int InitialBufferBytes = 2 * ReservedBytes;
+
+    // The reserved room and one record of any kind.
+    public const int MinimumBufferBytes = ReservedBytes + PrefixBytes + MediaLimits.MaxDatagram;
 
     // One key frame at the granted maximum bitrate and one frame interval at that bitrate, as sealed records with
     // their prefixes and no parity, plus the reserved room (spec section 8).

@@ -118,6 +118,27 @@ public sealed class TcpStreamTests
     }
 
     [Fact]
+    public void LowestGrantBoundsTheBufferBelowItsStart()
+    {
+        using TcpStreamListener listener = Listen();
+        using TcpStreamConnection sender = Connect(listener);
+        using IStreamConnection idle = Accept(listener);
+        var record = new byte[MediaLimits.MaxDatagram];
+        int bound = StreamTransport.StreamBufferBytes(Granted with { BitrateKbps = 500, MaxBitrateKbps = 500 });
+        Assert.InRange(bound, StreamTransport.MinimumBufferBytes, StreamTransport.InitialBufferBytes - 1);
+        Assert.Equal(16 * 1024 + PrefixBytes + 1200, StreamTransport.MinimumBufferBytes);
+
+        sender.SetBufferBytes(bound);
+
+        int unreserved = FillUntilFull(sender, record, reserved: false, bound - StreamTransport.ReservedBytes);
+        Assert.Equal(StreamSend.Queued, sender.Send(record, reserved: true));
+        Assert.Equal(unreserved + PrefixBytes + record.Length, sender.QueuedBytes);
+        FillUntilFull(sender, record, reserved: true, bound);
+        sender.SetBufferBytes(StreamTransport.MinimumBufferBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => sender.SetBufferBytes(StreamTransport.MinimumBufferBytes - 1));
+    }
+
+    [Fact]
     public void BufferSizeFollowsTheGrant()
     {
         // 20,000 kbit/s at 120 fps: a key frame's budget is 83,333 sealed bytes, one frame interval 20,834 bytes.

@@ -236,7 +236,7 @@ public sealed class TcpStreamConnection : IStreamConnection
 
     public void SetBufferBytes(int bytes)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(bytes, StreamTransport.InitialBufferBytes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(bytes, StreamTransport.MinimumBufferBytes);
         lock (_sendGate)
         {
             if (bytes > _ring.Length)
