@@ -353,6 +353,215 @@ public sealed class MediaTransportAcceptance
         Assert.True(presentedAt - droppedAt <= 102 * Ms, $"presented {presentedAt - droppedAt} ns after the drop");
     }
 
+    // StepDown's run: capacity 50,000 kbit/s to 10 s and 20,000 kbit/s after. The send rate counts every sealed byte
+    // the host sent, over each 200 ms window starting every 10 ms.
+    [Fact]
+    public void a12_after_a_step_down_to_20000_the_send_rate_is_at_most_21000_within_1_s()
+    {
+        ScenarioResult result = StepDown();
+
+        int before = MostSentKbps(result, 9 * Second, 10 * Second);
+        int after = MostSentKbps(result, 11 * Second, 30 * Second);
+        Assert.True(before > 30_000, $"{before} kbit/s before the step");
+        Assert.True(after <= 21_000, $"{after} kbit/s from 11 s; {Describe(result)}");
+    }
+
+    // A12's run: from 2 s after the step no presented frame took more than 100 ms from capture to receive.
+    [Fact]
+    public void a35_after_a_step_down_delay_stays_under_100_ms_from_2_s_after_the_step()
+    {
+        ScenarioResult result = StepDown();
+
+        (uint frame, long delay) = Slowest(result, 12 * Second);
+        Assert.True(delay <= 100 * Ms, $"frame {frame} took {delay} ns; {Describe(result)}");
+        Assert.True(result.Presented[^1] >= 3590, Describe(result));
+    }
+
+    // A down link of 20,000 kbit/s to 10 s and 50,000 kbit/s after, with a queue of one second at 50,000 kbit/s, the
+    // default up link, seed 13, start 20,000 and maximum 100,000 kbit/s, 120 fps, 90 s. Samples are 10 ms apart.
+    [Fact]
+    public void a13_after_a_step_up_the_target_rises_within_1_s_and_does_not_fall_back_for_10_s()
+    {
+        ScenarioResult result = new TransportScenario(
+            new ScenarioSettings
+            {
+                Frames = 10_800,
+                MaxBitrateKbps = 100_000,
+                Down = Limited(20_000),
+                Capacity = [(TimeSpan.FromSeconds(10), 50_000)],
+                Seed = 13,
+            }
+        ).Run();
+
+        int atStep = result.SendTargetKbps[1000];
+        int oneSecondOn = result.SendTargetKbps[1100];
+        int lowest = result.SendTargetKbps.Skip(1100).Take(1001).Min();
+        Assert.True(oneSecondOn > atStep, $"{atStep} kbit/s at the step, {oneSecondOn} kbit/s a second on");
+        Assert.True(lowest >= oneSecondOn, $"{oneSecondOn} kbit/s a second on, {lowest} kbit/s in the 10 s after");
+
+        int passed = result.SendTargetKbps.Skip(1000).TakeWhile(target => target <= 40_000).Count();
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            passed + 1000 < result.SendTargetKbps.Count
+                ? $"the send target passed 40,000 kbit/s {passed / 100.0:F2} s after the step (from {atStep} kbit/s)"
+                : $"the send target did not pass 40,000 kbit/s in the {passed / 100.0:F2} s after the step"
+        );
+    }
+
+    // A down link of 50,000 kbit/s to 5 s and 30,000 kbit/s after, with a queue of one second at 50,000 kbit/s, the
+    // default up link, seed 14, fixed bitrate 20,000 kbit/s, 120 fps, 10 s. One data packet of frame 300 is dropped,
+    // and frame 900 whole.
+    [Fact]
+    public void a14_a_fixed_bitrate_holds_through_a_capacity_step_with_correction_and_recovery_running()
+    {
+        bool one = false;
+        bool Drop(ScenarioPacket packet)
+        {
+            if (!packet.Down || packet.Type != MediaType.Media)
+            {
+                return false;
+            }
+            if (packet.Frame == 300 && !one)
+            {
+                one = true;
+                return true;
+            }
+            return packet.Frame == 900;
+        }
+
+        ScenarioResult result = new TransportScenario(
+            new ScenarioSettings
+            {
+                Frames = 1200,
+                Fixed = true,
+                Down = Limited(50_000),
+                Capacity = [(TimeSpan.FromSeconds(5), 30_000)],
+                Seed = 14,
+                Drop = Drop,
+            }
+        ).Run();
+
+        Assert.NotEmpty(result.EncoderTargetsKbps);
+        Assert.All(result.EncoderTargetsKbps, target => Assert.Equal(20_000, target));
+        Assert.True(result.Host.FixedTotalKbps is > 20_000 and < 30_000, Describe(result));
+        Assert.Equal(0, result.Host.CongestionSkips);
+
+        // A delta frame is the fixed bitrate's frame size, 20,833 bytes in 19 data shards, and carries parity.
+        const int FrameBytes = 20_000 * 125 / 120;
+        int shards = (FrameBytes + MediaLimits.MaxShardBytes - 1) / MediaLimits.MaxShardBytes;
+        int shardBytes = (FrameBytes + shards - 1) / shards;
+        foreach (
+            IGrouping<uint, TracePacket> frame in result
+                .PacketTrace.Where(packet => packet is { Down: true, Type: MediaType.Media, Key: false, Recovery: false })
+                .GroupBy(packet => packet.Frame)
+        )
+        {
+            Assert.True(frame.Count(packet => !packet.Parity) == shards, $"frame {frame.Key} has other data shards");
+            Assert.True(frame.Any(packet => packet.Parity), $"frame {frame.Key} carries no parity");
+            Assert.All(frame, packet => Assert.Equal(shardBytes + MediaLimits.MediaHeaderBytes + 32, packet.Bytes));
+        }
+
+        Assert.Contains(300u, result.Presented);
+        Assert.True(result.Client.FecRecoveredFrames >= 1, Describe(result));
+        (uint before, uint after) = Assert.Single(Gaps(result));
+        Assert.True(before == 899 && Media(result, after).Recovery, $"frame {after} after {before}: {Media(result, after)}");
+        Assert.Equal(0, result.Host.KeyFrames);
+        Assert.Equal(0, result.Unverified);
+    }
+
+    // A down link of 10,000 kbit/s with a queue of one second at that rate, the default up link, seed 15, fixed
+    // bitrate 20,000 kbit/s, 120 fps, 10 s.
+    [Fact]
+    public void a15_a_fixed_bitrate_twice_the_capacity_keeps_delay_under_100_ms_by_skipping()
+    {
+        ScenarioResult result = new TransportScenario(
+            new ScenarioSettings
+            {
+                Frames = 1200,
+                Fixed = true,
+                Down = Limited(10_000),
+                Seed = 15,
+            }
+        ).Run();
+
+        (uint frame, long delay) = Slowest(result, 2 * Second);
+        Assert.True(delay <= 100 * Ms, $"frame {frame} took {delay} ns; {Describe(result)}");
+
+        long last = 2 * Second;
+        for (int i = 0; i < result.Presented.Count; i++)
+        {
+            long presentedAt = result.Presented[i] * Second / 120 + result.CaptureToReceive[i];
+            if (presentedAt >= 2 * Second)
+            {
+                Assert.True(presentedAt - last <= 100 * Ms, $"no frame presented from {last} to {presentedAt} ns");
+                last = presentedAt;
+            }
+        }
+        Assert.True(10 * Second - last <= 100 * Ms, $"no frame presented after {last} ns; {Describe(result)}");
+        Assert.True(result.Host.CongestionSkips > 0, Describe(result));
+        Assert.Equal(0, result.Unverified);
+    }
+
+    // A12's and A35's run: a down link of 50,000 kbit/s to 10 s and 20,000 kbit/s after, with a queue of one second at
+    // 50,000 kbit/s, the default up link, seed 12, start 50,000 and maximum 100,000 kbit/s, 120 fps, 30 s.
+    private static ScenarioResult StepDown() =>
+        new TransportScenario(
+            new ScenarioSettings
+            {
+                Frames = 3600,
+                BitrateKbps = 50_000,
+                MaxBitrateKbps = 100_000,
+                Down = Limited(50_000),
+                Capacity = [(TimeSpan.FromSeconds(10), 20_000)],
+                Seed = 12,
+            }
+        ).Run();
+
+    // The default link with a rate and a queue that holds one second at 50,000 kbit/s, which is at least a second at
+    // every rate these runs use.
+    private static LinkProfile Limited(int rateKbps) =>
+        LinkProfile.Default with
+        {
+            RateKbps = rateKbps,
+            QueueBytes = 50_000 * 125,
+        };
+
+    // The most the host sent, in kbit/s, over any 200 ms window that starts a multiple of 10 ms after `from` and ends
+    // by `to`.
+    private static int MostSentKbps(ScenarioResult result, long from, long to)
+    {
+        long[] bins = new long[(to - from) / (10 * Ms)];
+        foreach (TracePacket packet in result.PacketTrace)
+        {
+            if (packet.Down && packet.SentAt >= from && packet.SentAt < to)
+            {
+                bins[(packet.SentAt - from) / (10 * Ms)] += packet.Bytes;
+            }
+        }
+        long most = 0;
+        long window = 0;
+        for (int i = 0; i < bins.Length; i++)
+        {
+            window += bins[i] - (i >= 20 ? bins[i - 20] : 0);
+            most = i >= 19 ? Math.Max(most, window) : most;
+        }
+        return (int)(most * 8 * 5 / 1000);
+    }
+
+    // The presented frame captured at or after `from` that took longest from capture to receive.
+    private static (uint Frame, long Delay) Slowest(ScenarioResult result, long from)
+    {
+        (uint Frame, long Delay) slowest = default;
+        for (int i = 0; i < result.Presented.Count; i++)
+        {
+            uint frame = result.Presented[i];
+            if (frame * Second / 120 >= from && result.CaptureToReceive[i] >= slowest.Delay)
+            {
+                slowest = (frame, result.CaptureToReceive[i]);
+            }
+        }
+        return slowest;
+    }
+
     private static ScenarioResult Outage(int milliseconds) =>
         new TransportScenario(
             new ScenarioSettings

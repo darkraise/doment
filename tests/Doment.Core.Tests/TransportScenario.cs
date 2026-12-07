@@ -31,6 +31,12 @@ public sealed record ScenarioSettings
     // Records each side enqueues on its control stream, spread evenly over the run; the client's last is followed by
     // a Bye. Their Control datagrams share the links and the packet numbers.
     public int ControlRecords { get; init; }
+
+    // BitrateKbps is a fixed bitrate: the encoder target stays there.
+    public bool Fixed { get; init; }
+
+    // The down link's rate from each time on; the rest of its profile stays as Down gives it.
+    public IReadOnlyList<(TimeSpan At, int RateKbps)> Capacity { get; init; } = [];
 }
 
 public readonly record struct ScenarioPacket(
@@ -44,7 +50,7 @@ public readonly record struct ScenarioPacket(
 );
 
 // One sealed packet of a run, in send order. DeliveredAt is 0 for a dropped packet; Frame is a Media or Timing packet's,
-// Key, Recovery and Reference a Media packet's.
+// Key, Recovery, Reference and Parity (a parity shard) a Media packet's. Bytes is the sealed size.
 public readonly record struct TracePacket(
     ulong Number,
     bool Down,
@@ -55,7 +61,9 @@ public readonly record struct TracePacket(
     uint Frame,
     bool Key,
     bool Recovery,
-    uint Reference
+    uint Reference,
+    int Bytes,
+    bool Parity
 );
 
 public readonly record struct HostCounters(
@@ -81,7 +89,8 @@ public readonly record struct ClientCounters(
 // packet that completed it unless the frame waited for its reference. HostAllocatedBytes and ClientAllocatedBytes hold,
 // per frame interval, the bytes allocated inside calls to that side's transport core. Unverified counts frames the
 // reference sink refused. HostRecords and ClientRecords are the numbers of the control records each side's control
-// stream delivered, in the order it delivered them.
+// stream delivered, in the order it delivered them. EncoderTargetsKbps holds every target the host requested of the
+// encoder, in order.
 public sealed record ScenarioResult(
     IReadOnlyList<TracePacket> PacketTrace,
     IReadOnlyList<uint> Presented,
@@ -94,7 +103,8 @@ public sealed record ScenarioResult(
     ClientCounters Client,
     IReadOnlyList<uint> HostRecords,
     IReadOnlyList<uint> ClientRecords,
-    bool ByeDelivered
+    bool ByeDelivered,
+    IReadOnlyList<int> EncoderTargetsKbps
 );
 
 // Steps a host transport fed by a reference encoder's capture loop and a client transport that presents every
@@ -145,6 +155,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
         private readonly List<uint> _presented = [];
         private readonly List<int> _targets = [];
         private readonly List<long> _captureToReceive = [];
+        private readonly List<int> _encoderTargets = [];
         private readonly long[] _hostAllocated;
         private readonly long[] _clientAllocated;
         private long _now;
@@ -166,13 +177,18 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 256,
                 256,
                 (uint)settings.BitrateKbps,
-                (uint)settings.MaxBitrateKbps
+                (uint)settings.MaxBitrateKbps,
+                settings.Fixed
             );
             int maxFrameBytes = 4 * (settings.MaxBitrateKbps * 125 / _fps);
             _frame = new byte[maxFrameBytes];
             _host = new HostTransport(new HostTransportSettings(granted, true, Frequency, maxFrameBytes));
             _client = new ClientTransport(new ClientTransportSettings(granted, Frequency, maxFrameBytes));
             _down = new LinkModel(settings.Down, settings.Seed, Frequency);
+            foreach ((TimeSpan at, int rateKbps) in settings.Capacity)
+            {
+                _down.Schedule(Ticks(at), settings.Down with { RateKbps = rateKbps });
+            }
             _up = new LinkModel(settings.Up, settings.Seed ^ 0x9E37_79B9_7F4A_7C15, Frequency);
             _hostAllocated = new long[_frames];
             _clientAllocated = new long[_frames];
@@ -254,7 +270,8 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 ),
                 _hostRecords,
                 _clientRecords,
-                _byeDelivered
+                _byeDelivered,
+                _encoderTargets
             );
         }
 
@@ -322,6 +339,10 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 if (!any)
                 {
                     return;
+                }
+                if (request.TargetKbps is { } target)
+                {
+                    _encoderTargets.Add(target);
                 }
                 _requests.Merge(request);
             }
@@ -598,7 +619,9 @@ public sealed class TransportScenario(ScenarioSettings settings)
                     frame,
                     key,
                     recovery,
-                    media ? message.Reference : 0
+                    media ? message.Reference : 0,
+                    length + Envelope,
+                    media && message.Shard >= message.DataShards
                 )
             );
             if (delivered)

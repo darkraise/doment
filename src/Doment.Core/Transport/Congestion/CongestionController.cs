@@ -335,7 +335,7 @@ public sealed class CongestionController
     }
 
     // The trend-line estimator of WebRTC's GCC, in milliseconds: the least-squares slope of the smoothed accumulated
-    // delay variation over the last 20 groups, scaled and compared with an adaptive threshold.
+    // delay variation over the last 20 groups (fewer until 20 exist), scaled and compared with an adaptive threshold.
     private sealed class Trendline
     {
         private const int Window = 20;
@@ -382,7 +382,9 @@ public sealed class CongestionController
             _delays[slot] = _smoothed;
 
             double previous = _slope;
-            if (_count == Window)
+            // A line fits from two groups on. Waiting for all 20 leaves a stream that starts above what the path
+            // carries queueing for the whole wait.
+            if (_count >= 2)
             {
                 _slope = Slope(previous);
             }
@@ -393,16 +395,16 @@ public sealed class CongestionController
         {
             double meanTime = 0;
             double meanDelay = 0;
-            for (int i = 0; i < Window; i++)
+            for (int i = 0; i < _count; i++)
             {
                 meanTime += _times[i];
                 meanDelay += _delays[i];
             }
-            meanTime /= Window;
-            meanDelay /= Window;
+            meanTime /= _count;
+            meanDelay /= _count;
             double numerator = 0;
             double denominator = 0;
-            for (int i = 0; i < Window; i++)
+            for (int i = 0; i < _count; i++)
             {
                 numerator += (_times[i] - meanTime) * (_delays[i] - meanDelay);
                 denominator += (_times[i] - meanTime) * (_times[i] - meanTime);
