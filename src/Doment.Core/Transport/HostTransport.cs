@@ -184,7 +184,7 @@ public sealed class HostTransport
         int skip = _skipTest.SkipFor(_interval, now);
         if (!_settings.ErrorCorrection)
         {
-            skip = Math.Max(skip, SendBufferSkip());
+            skip = Math.Max(skip, SendBufferSkip(plan.SealedBytes + StreamTransport.PrefixBytes * plan.Packets));
         }
 
         if (skip > 0)
@@ -409,21 +409,25 @@ public sealed class HostTransport
         _sentSinceQueued = 0;
     }
 
-    // Whole frame intervals of the send buffer at its measured drain rate, less one.
-    private int SendBufferSkip()
+    // The TCP skip count (spec sections 5 and 8): the send buffer with the leased frame's records in it, in whole frame
+    // intervals at the buffer's measured drain rate, less one. An empty buffer asks for nothing whatever the frame's
+    // size: the last frame drained inside its interval, and the measured rate may be older than the path, since time
+    // with an empty buffer does not count toward it.
+    private int SendBufferSkip(int leased)
     {
-        if (_drainTotalTicks == 0)
+        if (_drainTotalTicks == 0 || _queuedBytes == 0)
         {
             return 0;
         }
 
         double interval = (double)_drainTotalBytes * _interval / _drainTotalTicks;
-        if (interval <= 0 || _queuedBytes <= interval)
+        double backlog = (double)_queuedBytes + leased;
+        if (interval <= 0 || backlog <= interval)
         {
             return 0;
         }
 
-        return (int)Math.Min(int.MaxValue, Math.Floor(_queuedBytes / interval) - 1);
+        return (int)Math.Min(int.MaxValue, Math.Floor(backlog / interval) - 1);
     }
 
     private int FixedTotal()

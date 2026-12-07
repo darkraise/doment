@@ -233,7 +233,7 @@ public sealed class HostTransportTests
         rig.DrainBytesPerMs = Drain;
         int refilled = rig.Leases.Count;
         rig.Run(rig.Now + 300 * Ms);
-        Assert.Contains(rig.Leases.Skip(refilled), l => l.Reported > 2 * interval);
+        Assert.Contains(rig.Leases.Skip(refilled), l => l.Reported > interval);
         AssertBufferSkips(rig, refilled);
 
         Assert.True(rig.Skipped > 0);
@@ -244,15 +244,17 @@ public sealed class HostTransportTests
         {
             foreach (Lease lease in from.Leases.Skip(start))
             {
+                FramePlan plan = Packetiser.Plan(lease.Bytes, 0, false);
+                double intervals = (lease.Reported + plan.SealedBytes + StreamTransport.PrefixBytes * plan.Packets) / interval;
+
                 // The buffer's last millisecond before it emptied drained less than 1,250 bytes, so the measured rate
                 // is a fraction of a percent under the true one.
-                double intervals = lease.Reported / interval;
                 if (Math.Abs(intervals - Math.Round(intervals)) < 0.01)
                 {
                     continue;
                 }
 
-                int expected = intervals > 1 ? (int)Math.Floor(intervals) - 1 : 0;
+                int expected = lease.Reported > 0 && intervals > 1 ? (int)Math.Floor(intervals) - 1 : 0;
                 int? skip = from
                     .Requests.Where(r => r.At == lease.At)
                     .Select(r => r.Request.Skip)
