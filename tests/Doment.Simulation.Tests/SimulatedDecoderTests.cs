@@ -1,5 +1,7 @@
 using Doment.Core.Seams;
 using Doment.Core.Tests;
+using Doment.Core.TestStream;
+using Doment.Core.Transport;
 
 namespace Doment.Simulation.Tests;
 
@@ -46,6 +48,31 @@ public sealed class SimulatedDecoderCases
         Assert.Equal(CodecStatus.Ok, decoder.Start(Format));
 
         Assert.Equal(CodecStatus.InvalidData, decoder.Decode(0, new byte[length], out _));
+    }
+
+    [Fact]
+    public void DecodesReferenceFrames()
+    {
+        using var decoder = new SimulatedDecoder(_clock, TimeSpan.FromMilliseconds(3), _family);
+        Assert.Equal(CodecStatus.Ok, decoder.Start(Format));
+        byte[] reference = new byte[20_833];
+        ReferenceFrames.Write(5, 4, FrameKind.Delta, reference);
+        long began = _clock.Now;
+
+        Assert.Equal(CodecStatus.Ok, decoder.Decode(5, reference, out var frame));
+
+        Assert.Equal(began + 3_000, _clock.Now);
+        Assert.Equal(5u, frame.FrameNumber);
+        Assert.Equal(64, frame.Width);
+        Assert.Equal(64, frame.Height);
+        Assert.NotNull(frame.Surface);
+
+        Assert.Equal(CodecStatus.InvalidData, decoder.Decode(6, reference, out _));
+        byte[] changed = [.. reference];
+        changed[^1] ^= 1;
+        Assert.Equal(CodecStatus.InvalidData, decoder.Decode(5, changed, out _));
+
+        Assert.Equal(CodecStatus.Ok, decoder.Decode(5, _bitstream, out _));
     }
 
     [Fact]

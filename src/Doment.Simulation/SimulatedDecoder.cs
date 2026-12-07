@@ -1,5 +1,6 @@
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation;
 
@@ -58,7 +59,10 @@ public sealed class SimulatedDecoder(
             return CodecStatus.DeviceLost;
         }
 
-        if (_faults.InvalidAt(frameNumber) || bitstream.Length != _format.Width * _format.Height * 4)
+        if (
+            _faults.InvalidAt(frameNumber)
+            || (bitstream.Length != _format.Width * _format.Height * 4 && !ReferenceFrames.Verify(frameNumber, bitstream))
+        )
         {
             return CodecStatus.InvalidData;
         }
