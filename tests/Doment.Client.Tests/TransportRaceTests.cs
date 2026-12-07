@@ -118,6 +118,40 @@ public sealed partial class TransportRaceTests
         }
     }
 
+    // The connect blocks the client's main thread from 500 ms to 5,100 ms. The first two ClientHellos are lost, so the
+    // host answers the one sent at 400 ms and its HostHello, held back 600 ms, waits in the socket from 1,001 ms on. The
+    // 22 resends that fell due during the block are not counted: the HostHello is read when the connect returns and
+    // UDP wins, 300 ms before the host would drop the handshake.
+    [Fact]
+    public void SlowOpenTcpLeavesUdpItsAnswer()
+    {
+        var parameters = new StreamParameters(60, 120, 64, 64, 8000, 8000);
+        var clock = new SteppedClock();
+        using var rig = new Rig(parameters, ClientTransportChoice.Auto, clock) { OpenDelayTicks = 4600 * 1000 };
+        var toHost = new LinkModel(LinkProfile.Default with { Loss = 1 }, 1, clock.Frequency);
+        toHost.Schedule(300 * 1000, LinkProfile.Default);
+        rig.Network.Link(ClientAddress, HostAddress, toHost);
+        rig.Network.Link(HostAddress, ClientAddress, LinkProfile.Default with { Delay = TimeSpan.FromMilliseconds(600) });
+
+        ClientResult? result = null;
+        var client = new Thread(() => result = rig.Session.Run(CancellationToken.None)) { IsBackground = true };
+        client.Start();
+        var watch = Stopwatch.StartNew();
+        while (client.IsAlive && watch.Elapsed < TimeSpan.FromSeconds(60))
+        {
+            Thread.Sleep(1);
+            clock.Advance(1000);
+        }
+
+        Assert.True(client.Join(Generous), "the client did not end");
+        Assert.NotNull(result);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("udp", result.Transport);
+        Assert.True(result.Ended);
+        TrackedConnection opened = Assert.Single(rig.Opened);
+        Assert.InRange(opened.DisposedAt / 1000, 5100, 5102);
+    }
+
     // A request of 20,000 kbit/s at 120 fps for 40 s through a pipe of 10,000 kbit/s. The send target takes 15 to 20 s to
     // climb back to the pipe's capacity after its first cut, and only then does a lease find anything in the buffer.
     [Fact]
@@ -593,8 +627,13 @@ public sealed partial class TransportRaceTests
             {
                 WireFormat0 = false,
                 Transport = choice,
-                OpenTcp = _ =>
+                OpenTcp = interrupt =>
                 {
+                    if (OpenDelayTicks > 0)
+                    {
+                        clock.WaitUntil(clock.Now + OpenDelayTicks, interrupt);
+                    }
+
                     if (Streams.Connect(ClientAddress, HostAddress) is not { } connection)
                     {
                         return null;
@@ -612,6 +651,9 @@ public sealed partial class TransportRaceTests
                 Log = Log,
             };
         }
+
+        // How long the connect of OpenTcp blocks its caller, in clock ticks.
+        public long OpenDelayTicks { get; init; }
 
         public SimulatedDatagramNetwork Network { get; }
 

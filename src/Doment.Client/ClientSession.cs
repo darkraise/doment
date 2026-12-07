@@ -99,7 +99,8 @@ public sealed class ClientSession(
     // The transport of a session in the media format. Tcp and Auto need OpenTcp.
     public ClientTransportChoice Transport { get; init; }
 
-    // Opens the TCP connection to the host, or null when it cannot be opened. The session closes what it opened.
+    // Opens the TCP connection to the host, or null when it cannot be opened. The session closes what it opened. The
+    // call blocks the handshake over UDP, which the host gives 5 s: it must return within about 4 s.
     public Func<CancellationToken, IStreamConnection?>? OpenTcp { get; init; }
 
     // The wait of a session over TCP for a record or a datagram. Null: one over the operating system's sockets.

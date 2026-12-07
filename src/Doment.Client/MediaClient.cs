@@ -650,17 +650,26 @@ internal sealed class MediaClient(
 
                 if (now >= openAt)
                 {
-                    // Called on this thread: a HostHello that arrives over UDP meanwhile waits in the socket and
-                    // still wins at the first look.
+                    // Called on this thread, which sends no ClientHello and reads nothing until the call returns. The
+                    // resends that fell due meanwhile are neither sent late nor counted: one goes out when the call
+                    // is back and UDP is looked at right after it, so a HostHello that arrived during the call still
+                    // wins. The host drops a handshake 5 s after its first ClientHello: a connect that blocks longer
+                    // than about 4 s leaves that HostHello without a host to finish with.
                     openAt = long.MaxValue;
                     stream = OpenTcp!(interrupt);
+                    long opened = clock.Now;
+                    if (udp is not null && _nextHello < opened)
+                    {
+                        _nextHello = opened;
+                    }
+
                     if (stream is not null)
                     {
                         tcp = new ClientHandshake(security.Key, security.HostKey);
                         var hello = new byte[SecureLimits.MaxDatagram];
                         int length = tcp.WriteClientHello(hello, default);
                         stream.Send(hello.AsSpan(0, length), reserved: true);
-                        nextCheck = clock.Now + check;
+                        nextCheck = opened;
                     }
 
                     continue;
