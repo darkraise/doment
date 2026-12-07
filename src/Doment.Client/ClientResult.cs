@@ -26,11 +26,17 @@ public sealed record ClientResult(
     HarnessReportModel Report,
     string? Failure,
     string? UntrustedKey = null,
-    bool NoCommonSuite = false
+    bool NoCommonSuite = false,
+    string Transport = "udp",
+    long KeyFrames = 0,
+    long RecoveryFrames = 0,
+    long FecRecoveredFrames = 0,
+    long ReferenceLost = 0,
+    long CongestionSkips = 0
 )
 {
-    // One line, the thirteen fields in the spec's order; ExitCode, Busy, Report, Failure, UntrustedKey and NoCommonSuite are
-    // not written.
+    // One line, the thirteen fields in the spec's order; ExitCode, Busy, Report, Failure, UntrustedKey, NoCommonSuite and
+    // the fields after it are not written.
     public string ToJson()
     {
         using var stream = new MemoryStream();

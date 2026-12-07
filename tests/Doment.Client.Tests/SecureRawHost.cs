@@ -20,6 +20,7 @@ internal delegate void PlaintextHandler(ReadOnlySpan<byte> plaintext, long at);
 internal sealed class SecureRawHost : IDisposable
 {
     public const uint ConnectionId = 0x0c0c0c0c;
+    private static readonly TimeSpan MediaSlice = TimeSpan.FromMilliseconds(5);
 
     private readonly IDatagramSocket _socket;
     private readonly SocketAddress _client;
@@ -29,6 +30,9 @@ internal sealed class SecureRawHost : IDisposable
     private readonly Thread _receiver;
     private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram * 2];
     private readonly byte[] _plaintext = new byte[SecureLimits.MaxDatagram];
+    private readonly BlockingCollection<(byte[] Plaintext, long At)> _media = [];
+    private readonly byte[] _mediaIn = new byte[SecureLimits.MaxDatagram];
+    private readonly byte[] _controlOut = new byte[MediaLimits.MaxPlaintext];
     private HostHandshake? _pending;
     private PlaintextHandler? _serve;
     private byte[]? _clientHello;
@@ -169,6 +173,72 @@ internal sealed class SecureRawHost : IDisposable
         }
     }
 
+    // The host's side of the control stream, for the media-format members below.
+    public ControlStream Control { get; } = new(Stopwatch.Frequency);
+
+    // The Stopwatch timestamp the message TryReceiveMedia returned last arrived at.
+    public long ReceivedAt { get; private set; }
+
+    // The receive thread runs the handshake and queues each opened plaintext for TryReceiveMedia.
+    public void ServeMedia() => Serve = (plaintext, at) => _media.Add((plaintext.ToArray(), at));
+
+    // Enqueues the record on the control stream and sends what the stream has due.
+    public void SendRecord(RecordKind kind, ReadOnlySpan<byte> body)
+    {
+        if (!Control.Enqueue(kind, body))
+        {
+            throw new InvalidOperationException("64 control datagrams are unacknowledged");
+        }
+
+        PumpControl();
+    }
+
+    // New records, resends and acks of the control stream that are due now.
+    public void PumpControl()
+    {
+        while (Control.TryWrite(Stopwatch.GetTimestamp(), _controlOut, out int length))
+        {
+            Sealed(_controlOut.AsSpan(0, length));
+        }
+    }
+
+    // The next plaintext from the client that parses as a media-format message, over a private buffer the next call
+    // overwrites. A Control message has been given to the control stream, whose due datagrams go out while this waits.
+    public bool TryReceiveMedia(TimeSpan timeout, out MediaMessage message)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            PumpControl();
+            TimeSpan remaining = timeout - watch.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                message = default;
+                return false;
+            }
+
+            if (!_media.TryTake(out (byte[] Plaintext, long At) item, remaining < MediaSlice ? remaining : MediaSlice))
+            {
+                continue;
+            }
+
+            item.Plaintext.CopyTo(_mediaIn, 0);
+            if (MediaParser.Parse(_mediaIn.AsSpan(0, item.Plaintext.Length), out message) != MediaRejection.None)
+            {
+                continue;
+            }
+
+            ReceivedAt = item.At;
+            if (message.Type == MediaType.Control)
+            {
+                Control.OnControl(message, Stopwatch.GetTimestamp());
+                PumpControl();
+            }
+
+            return true;
+        }
+    }
+
     public void Sealed(ReadOnlySpan<byte> plaintext)
     {
         var datagram = new byte[SecureLimits.MaxDatagram];
@@ -216,6 +286,7 @@ internal sealed class SecureRawHost : IDisposable
         _keys?.Dispose();
         _pending?.Dispose();
         _socket.Dispose();
+        _media.Dispose();
     }
 
     public static bool IsType(ReadOnlySpan<byte> datagram, SecureType type) =>

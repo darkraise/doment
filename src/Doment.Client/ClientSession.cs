@@ -30,8 +30,8 @@ public sealed class ClientSession(
 )
 {
     private const int Hellos = 25;
-    private const int SteadyFrom = 100;
-    private const int SteadyTo = 1100;
+    private const int SteadyFrom = MediaPath.SteadyFrom;
+    private const int SteadyTo = MediaPath.SteadyTo;
     private const int EstimatorSamples = 64;
     private const byte VideoChannel = 2;
     private static readonly TimeSpan ReceiveSlice = TimeSpan.FromMilliseconds(20);
@@ -82,25 +82,42 @@ public sealed class ClientSession(
     private string? _keyFailure;
     private long _hostHellosDropped;
     private long _sealedDropped;
+    private MediaClient? _mediaClient;
+
+    // True: wire format 0. False: Run plays the session in the media format (MediaClient).
+    public bool WireFormat0 { get; init; } = true;
 
     // Read after Run returns.
     public FrameTimeline Timeline => _media.Timeline;
 
-    public long? MainSteadyAllocatedBytes => Volatile.Read(ref _mainSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
+    public long? MainSteadyAllocatedBytes =>
+        Volatile.Read(ref _mediaClient) is { } client ? client.MainSteadyAllocatedBytes
+        : Volatile.Read(ref _mainSteadyAllocatedBytes) is >= 0 and var bytes ? bytes
+        : null;
 
     public long? PresentSteadyAllocatedBytes => _media.PresentSteadyAllocatedBytes;
 
-    public long? ReceiveSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
+    public long? ReceiveSteadyAllocatedBytes =>
+        Volatile.Read(ref _mediaClient) is { } client ? client.ReceiveSteadyAllocatedBytes
+        : Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes
+        : null;
 
     // Read after Run returns: HostHellos that did not open or came after the accepted one.
-    public long HostHellosDropped => Volatile.Read(ref _hostHellosDropped);
+    public long HostHellosDropped => _mediaClient?.HostHellosDropped ?? Volatile.Read(ref _hostHellosDropped);
 
     // Read after Run returns: datagrams after the handshake that did not open, were replayed or were not Sealed.
-    public long SealedDropped => Volatile.Read(ref _sealedDropped);
+    public long SealedDropped => _mediaClient?.SealedDropped ?? Volatile.Read(ref _sealedDropped);
 
     // The socket stays open: it belongs to the caller.
     public ClientResult Run(CancellationToken interrupt)
     {
+        if (!WireFormat0)
+        {
+            var client = new MediaClient(socket, host, requested, _media, present, clock, timeout, security);
+            Volatile.Write(ref _mediaClient, client);
+            return client.Run(interrupt);
+        }
+
         try
         {
             return RunSession(interrupt);
@@ -694,291 +711,5 @@ public sealed class ClientSession(
 
         _seenReplies |= 1UL << (int)age;
         return true;
-    }
-
-    // The decode and present path (spec sections 4 and 8). The reassembler hands it each complete frame on the receive
-    // thread; one dedicated present thread takes the refreshes.
-    private sealed class MediaPath : IFrameSink
-    {
-        private const int LossesInARow = 3;
-        private static readonly TimeSpan RefreshSlice = TimeSpan.FromMilliseconds(250);
-
-        private readonly IFrameSink _sink;
-        private readonly Func<IVideoDecoder> _decoders;
-        private readonly Func<IFramePresenter> _presenters;
-        private readonly VideoFormat _format;
-        private readonly int _refreshHz;
-        private readonly IMonotonicClock _clock;
-
-        // Taken by Submit on the receive thread, by the present thread when it replaces the presenter or drains, and by
-        // Close on the thread that finishes the session.
-        private readonly Lock _presentLock = new();
-        private IVideoDecoder? _decoder;
-        private IFramePresenter? _presenter;
-        private bool _decoding;
-        private int _decoderLosses;
-        private int _presenterLosses;
-        private string? _failure;
-        private bool _presenting;
-        private bool _submitted;
-        private long _refreshes;
-        private long _allocatedAtSteadyFrom;
-        private long _presentSteadyAllocatedBytes = -1;
-        private long _lastSubmit;
-        private volatile bool _draining;
-        private Thread? _thread;
-
-        public MediaPath(
-            StreamParameters requested,
-            IFrameSink sink,
-            Func<IVideoDecoder> decoders,
-            Func<IFramePresenter> presenters,
-            PresentOptions present,
-            IMonotonicClock clock
-        )
-        {
-            _sink = sink;
-            _decoders = decoders;
-            _presenters = presenters;
-            _format = new VideoFormat(requested.Width, requested.Height, requested.FramesPerSecond);
-            _refreshHz = present.RefreshHz;
-            _clock = clock;
-            Timeline = new FrameTimeline(requested.Frames, present.DeadlineMs);
-            Reassembler = new Reassembler(requested.Frames, requested.FrameBytes, this);
-        }
-
-        public FrameTimeline Timeline { get; }
-
-        public Reassembler Reassembler { get; }
-
-        // "decoder <status>" or "presenter <status>": set when a start fails or a seam is lost for good; the first wins.
-        public string? Failure => Volatile.Read(ref _failure);
-
-        public bool Start()
-        {
-            _decoder = _decoders();
-            CodecStatus status = _decoder.Start(_format);
-            if (status != CodecStatus.Ok)
-            {
-                Fail("decoder", status);
-                Close();
-                return false;
-            }
-
-            _presenter = _presenters();
-            status = _presenter.Start(_format, _refreshHz);
-            if (status != CodecStatus.Ok)
-            {
-                Fail("presenter", status);
-                Close();
-                return false;
-            }
-
-            _decoding = true;
-            _presenting = true;
-            return true;
-        }
-
-        public void StartPresenting()
-        {
-            _thread = new Thread(Present) { IsBackground = true, Name = "doment-client-present" };
-            _thread.Start();
-        }
-
-        // Called once the receive thread has stopped: no Submit follows.
-        public void Finish()
-        {
-            _draining = true;
-            _thread?.Join();
-            Close();
-        }
-
-        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
-        {
-            if (!_sink.Frame(frameNumber, bytes))
-            {
-                Timeline.DecodeFailed(frameNumber);
-                return false;
-            }
-
-            if (!_decoding || _decoder is null)
-            {
-                Timeline.DecodeFailed(frameNumber);
-                return true;
-            }
-
-            CodecStatus status = _decoder.Decode(frameNumber, bytes, out DecodedFrame decoded);
-            if (status != CodecStatus.Ok)
-            {
-                Timeline.DecodeFailed(frameNumber);
-                if (status == CodecStatus.DeviceLost)
-                {
-                    ReplaceDecoder();
-                }
-
-                return true;
-            }
-
-            _decoderLosses = 0;
-            Timeline.Decoded(frameNumber, Nanoseconds.FromTicks(_clock.Now, _clock.Frequency));
-            lock (_presentLock)
-            {
-                if (_presenting && _presenter is not null)
-                {
-                    _presenter.Submit(decoded);
-                    _submitted = true;
-                    _lastSubmit = _clock.Now;
-                }
-                else
-                {
-                    // Decoded after presentation stopped: released unsubmitted, so it counts as replaced.
-                    _decoder.Release(decoded);
-                }
-            }
-
-            return true;
-        }
-
-        private void Present()
-        {
-            bool refreshed = false;
-            long lastRefresh = 0;
-            while (true)
-            {
-                if (_draining && Drained(refreshed, lastRefresh))
-                {
-                    return;
-                }
-
-                IFramePresenter? presenter = _presenter;
-                if (presenter is null)
-                {
-                    return;
-                }
-
-                PresentStatus status = presenter.WaitRefresh(RefreshSlice, CancellationToken.None, out RefreshEvent refresh);
-                switch (status)
-                {
-                    case PresentStatus.Ok:
-                        Timeline.Refreshed(
-                            Nanoseconds.FromTicks(refresh.Ticks, _clock.Frequency),
-                            refresh.FrameNumber,
-                            refresh.IsNew
-                        );
-                        refreshed = true;
-                        lastRefresh = refresh.Ticks;
-                        _presenterLosses = 0;
-                        MeasureSteady();
-                        break;
-
-                    case PresentStatus.Timeout when !_draining:
-                        break;
-
-                    case PresentStatus.DeviceLost when ReplacePresenter():
-                        break;
-
-                    default:
-                        // Stopped, lost for good, or no refresh within a slice while draining: nothing more will show.
-                        return;
-                }
-            }
-        }
-
-        public long? PresentSteadyAllocatedBytes =>
-            Volatile.Read(ref _presentSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
-
-        private void MeasureSteady()
-        {
-            long refreshes = ++_refreshes;
-            if (refreshes == SteadyFrom)
-            {
-                _allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
-            }
-            else if (refreshes == SteadyTo)
-            {
-                Volatile.Write(ref _presentSteadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - _allocatedAtSteadyFrom);
-            }
-        }
-
-        // The end of presentation (spec section 8): the first refresh at or after the last Submit.
-        private bool Drained(bool refreshed, long lastRefresh)
-        {
-            lock (_presentLock)
-            {
-                return !_presenting || !_submitted || (refreshed && lastRefresh >= _lastSubmit);
-            }
-        }
-
-        // On the receive thread. Frames already submitted stay valid: their surfaces belong to the family.
-        private void ReplaceDecoder()
-        {
-            _decoder?.Dispose();
-            _decoder = null;
-            if (++_decoderLosses == LossesInARow)
-            {
-                _decoding = false;
-                Fail("decoder", CodecStatus.DeviceLost);
-                return;
-            }
-
-            IVideoDecoder next = _decoders();
-            CodecStatus status = next.Start(_format);
-            if (status != CodecStatus.Ok)
-            {
-                next.Dispose();
-                _decoding = false;
-                Fail("decoder", status);
-                return;
-            }
-
-            _decoder = next;
-        }
-
-        // On the present thread, under the lock Submit takes. The old presenter releases the frames it held unshown,
-        // which count as replaced; false when presentation stops for good.
-        private bool ReplacePresenter()
-        {
-            lock (_presentLock)
-            {
-                _presenter?.Dispose();
-                _presenter = null;
-                _submitted = false;
-                if (++_presenterLosses == LossesInARow)
-                {
-                    _presenting = false;
-                    Fail("presenter", CodecStatus.DeviceLost);
-                    return false;
-                }
-
-                IFramePresenter next = _presenters();
-                CodecStatus status = next.Start(_format, _refreshHz);
-                if (status != CodecStatus.Ok)
-                {
-                    next.Dispose();
-                    _presenting = false;
-                    Fail("presenter", status);
-                    return false;
-                }
-
-                _presenter = next;
-                return true;
-            }
-        }
-
-        private void Fail(string seam, CodecStatus status) =>
-            Interlocked.CompareExchange(ref _failure, seam + " " + status.ToString(), null);
-
-        private void Close()
-        {
-            lock (_presentLock)
-            {
-                _presenting = false;
-                _presenter?.Dispose();
-                _presenter = null;
-            }
-
-            _decoder?.Dispose();
-            _decoder = null;
-        }
     }
 }
