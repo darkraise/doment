@@ -56,6 +56,9 @@ public sealed class MediaClientTests
         // The host got the Bye: its session closed on it, not after the 2 s it waits for one, and the worker was done.
         Assert.Contains(" frames 600 ", close, StringComparison.Ordinal);
         Assert.EndsWith(" end bye worker done", close, StringComparison.Ordinal);
+
+        // Every packet the host sealed was reported back, a Timing too: one left out reads as lost at the host.
+        Assert.DoesNotContain(pair.HostLines(), l => l.EndsWith(" reason loss", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -379,6 +382,8 @@ public sealed class MediaClientTests
         public CountingSink Sink { get; } = new();
 
         public ClientSession Session { get; }
+
+        public List<string> HostLines() => _log.Lines();
 
         // The host's line for the end of its media session.
         public string WaitClose(TimeSpan timeout)
