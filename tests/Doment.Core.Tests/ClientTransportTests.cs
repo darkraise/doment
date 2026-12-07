@@ -160,6 +160,29 @@ public sealed class ClientTransportTests
     }
 
     [Fact]
+    public void EndOfStreamCountsWhatIsIncomplete()
+    {
+        var rig = new Rig();
+        rig.Deliver(0, FrameKind.Key, 0);
+        Assert.Equal([0u], rig.DecodeAll());
+
+        // Frame 1 keeps two of its four shards, one fewer than k; frame 2 is whole and waits for it; frame 3, the
+        // newest, keeps two of four and no later packet starts its loss timer.
+        rig.Now = 2 * Ms;
+        rig.Deliver(1, FrameKind.Delta, 0, drop: i => i is 1 or 2);
+        rig.Deliver(2, FrameKind.Delta, 1);
+        rig.Deliver(3, FrameKind.Delta, 2, drop: i => i is 1 or 2);
+        Assert.Empty(rig.DecodeAll());
+        Assert.Equal(0, rig.Transport.LostInNetwork);
+
+        rig.Transport.EndOfStream(rig.Now);
+
+        Assert.Equal(2, rig.Transport.LostInNetwork);
+        Assert.Equal(1, rig.Transport.ReferenceLost);
+        Assert.Empty(rig.DecodeAll());
+    }
+
+    [Fact]
     public void FeedbackFlows()
     {
         var rig = new Rig();

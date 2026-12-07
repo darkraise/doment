@@ -198,6 +198,28 @@ public sealed class FrameAssembler
         }
     }
 
+    // The stream is over and nothing more arrives: every frame still incomplete is lost, oldest first, whether its
+    // loss timer runs or not (the newest frame's never starts).
+    public void EndOfStream()
+    {
+        while (true)
+        {
+            Slot? oldest = null;
+            foreach (Slot slot in _slots)
+            {
+                if (slot.InUse && !slot.Complete && (oldest is null || slot.Frame < oldest.Frame))
+                {
+                    oldest = slot;
+                }
+            }
+            if (oldest is null)
+            {
+                return;
+            }
+            Lose(oldest);
+        }
+    }
+
     public bool TryTakeComplete(out AssembledFrame frame)
     {
         while (_completeCount > 0)

@@ -74,6 +74,14 @@ public sealed class ClientTransport
 
     public void Advance(long now) => Settle(now);
 
+    // The stream is over and the shell takes no more packets: a frame still incomplete is lost in the network, and
+    // the frames that waited for it are undecodable.
+    public void EndOfStream(long now)
+    {
+        _assembler.EndOfStream();
+        Settle(now);
+    }
+
     // The frame's bytes stay valid until Release. The next frame is on offer once this one was passed to Decoded or
     // DecodeFailed.
     public bool TryTakeFrame(out AssembledFrame frame)

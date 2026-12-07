@@ -151,6 +151,39 @@ public sealed class FrameAssemblerTests
     }
 
     [Fact]
+    public void EndOfStreamLosesWhatIsIncomplete()
+    {
+        var assembler = new FrameAssembler(new ReedSolomon(), SmallFrame, Frequency);
+        for (byte shard = 0; shard < 3; shard++)
+        {
+            Assert.Equal(AssembleStatus.Accepted, Add(assembler, Media(1, shard), shard, 0));
+        }
+        Assert.Equal(AssembleStatus.Accepted, Add(assembler, Media(2, 0), 3, 0));
+        Assert.Equal(AssembleStatus.Accepted, Add(assembler, Media(3, 0), 4, 0));
+        Assert.Equal(AssembleStatus.Accepted, Add(assembler, Media(4, 0), 5, 0));
+
+        // Frame 4 is the newest: no later packet starts its loss timer, so time alone never loses it.
+        assembler.Advance(1000 * Ms);
+        Assert.True(assembler.TryTakeLost(out uint lost));
+        Assert.Equal(2u, lost);
+        Assert.True(assembler.TryTakeLost(out lost));
+        Assert.Equal(3u, lost);
+        Assert.False(assembler.TryTakeLost(out _));
+        Assert.Equal(long.MaxValue, assembler.NextDue);
+
+        assembler.EndOfStream();
+
+        Assert.True(assembler.TryTakeLost(out lost));
+        Assert.Equal(4u, lost);
+        Assert.False(assembler.TryTakeLost(out _));
+        Assert.Equal(AssembleStatus.Duplicate, Add(assembler, Media(4, 1), 6, 1000 * Ms));
+        Assert.True(assembler.TryTakeComplete(out AssembledFrame complete));
+        Assert.Equal(1u, complete.Frame);
+        assembler.EndOfStream();
+        Assert.False(assembler.TryTakeLost(out _));
+    }
+
+    [Fact]
     public void EightBuffers()
     {
         var assembler = new FrameAssembler(new ReedSolomon(), SmallFrame, Frequency);
