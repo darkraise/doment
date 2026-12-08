@@ -184,7 +184,16 @@ internal sealed class MediaClient(
         long stall = 3 * frequency;
         long deadline = clock.Now + (long)(timeout.TotalSeconds * frequency);
 
-        Handshaken handshaken = Handshake(deadline, interrupt);
+        Handshaken handshaken;
+        try
+        {
+            handshaken = Handshake(deadline, interrupt);
+        }
+        catch
+        {
+            media.Finish();
+            throw;
+        }
 
         if (handshaken != Handshaken.Accepted)
         {
