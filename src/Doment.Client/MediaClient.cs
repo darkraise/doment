@@ -78,6 +78,8 @@ internal sealed class MediaClient(
     private uint _congestionSkips;
     private EndReason? _workerEnd;
     private long _acceptMismatch;
+    private long _busyReason;
+    private long _endReason;
     private long _probesSent;
     private long _probesAnswered;
     private long _minRoundTripNs = long.MaxValue;
@@ -183,6 +185,7 @@ internal sealed class MediaClient(
         long deadline = clock.Now + (long)(timeout.TotalSeconds * frequency);
 
         Handshaken handshaken = Handshake(deadline, interrupt);
+
         if (handshaken != Handshaken.Accepted)
         {
             media.Finish();
@@ -539,6 +542,16 @@ internal sealed class MediaClient(
         if (_acceptMismatch > 0)
         {
             rejected.Add(new KeyValuePair<string, long>("accept-mismatch", _acceptMismatch));
+        }
+
+        if (_busyReason > 0)
+        {
+            rejected.Add(new KeyValuePair<string, long>("busy-reason", _busyReason));
+        }
+
+        if (_endReason > 0)
+        {
+            rejected.Add(new KeyValuePair<string, long>("end-reason", _endReason));
         }
 
         uint session = _keys?.ConnectionId ?? 0;
@@ -1124,7 +1137,15 @@ internal sealed class MediaClient(
                 _started = true;
                 break;
 
+            // RecordReader hands the reason bytes on unchecked, and EndReason.Identifier throws outside its range, so a
+            // reason no version-1 host sends is dropped here like any malformed record.
             case RecordKind.StreamBusy:
+                if (record.Busy is < BusyReason.Busy or > BusyReason.CaptureUnavailable)
+                {
+                    _busyReason++;
+                    break;
+                }
+
                 if (!_started)
                 {
                     Interlocked.CompareExchange(ref _busy, (int)record.Busy, 0);
@@ -1133,6 +1154,12 @@ internal sealed class MediaClient(
                 break;
 
             case RecordKind.StreamEnd:
+                if (record.End is < EndReason.Done or > EndReason.ControlTimeout)
+                {
+                    _endReason++;
+                    break;
+                }
+
                 if (Volatile.Read(ref _firstEndAt) < 0)
                 {
                     _framesSent = record.FramesSent;

@@ -340,6 +340,34 @@ public sealed class ClientSessionTests
     }
 
     [Fact]
+    public void ReasonsOutsideTheirRangeAreRejected()
+    {
+        using var pair = new ScriptedPair(Three);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+
+        // Reason bytes no version-1 host sends, as a later version's host might: neither record ends the session.
+        pair.Host.Busy(0);
+        pair.Host.Accept(Three);
+        for (uint f = 0; f < 3; f++)
+        {
+            pair.Host.Frame(f);
+        }
+
+        pair.Host.End(3, 0, (EndReason)9);
+        pair.Host.End(3, 0);
+        ClientResult result = pair.Finish(Generous);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.Ended);
+        Assert.Null(result.Busy);
+        Assert.Equal(EndReason.Done, result.Report.WorkerEnd);
+        Assert.Equal(
+            [new KeyValuePair<string, long>("busy-reason", 1), new KeyValuePair<string, long>("end-reason", 1)],
+            result.Rejected
+        );
+    }
+
+    [Fact]
     public void EndWithoutAcceptEnds()
     {
         using var pair = new ScriptedPair(Three);
@@ -672,11 +700,8 @@ internal sealed class ScriptedHost : IDisposable
     public void Busy(BusyReason reason) =>
         Record(RecordKind.StreamBusy, MediaWriter.WriteRecord(_buffer, RecordKind.StreamBusy, reason));
 
-    public void End(uint framesSent, uint ringDrops) =>
-        Record(
-            RecordKind.StreamEnd,
-            MediaWriter.WriteRecord(_buffer, RecordKind.StreamEnd, framesSent, ringDrops, 0, 0, EndReason.Done)
-        );
+    public void End(uint framesSent, uint ringDrops, EndReason reason = EndReason.Done) =>
+        Record(RecordKind.StreamEnd, MediaWriter.WriteRecord(_buffer, RecordKind.StreamEnd, framesSent, ringDrops, 0, 0, reason));
 
     // A record only a client sends, which the client counts and drops.
     public void Bye() => Record(RecordKind.Bye, MediaWriter.WriteRecord(_buffer, RecordKind.Bye));
