@@ -654,7 +654,10 @@ public sealed class WalkingSkeletonAcceptance
 
         worker.Stop();
         Assert.NotNull(worker.SteadyAllocatedBytes);
-        Assert.Equal(0, worker.SteadyAllocatedBytes);
+        Assert.True(
+            worker.SteadyAllocatedBytes == 0,
+            $"media worker thread allocated {worker.SteadyAllocatedBytes} bytes over frames 100 to 1,100"
+        );
 
         // The host's sender thread and the client's receive thread, over loopback UDP.
         UdpDatagramSocket hostSocket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
@@ -714,17 +717,32 @@ public sealed class WalkingSkeletonAcceptance
 
         Assert.True(result.Accepted);
         Assert.NotNull(endpoint.SenderSteadyAllocatedBytes);
-        Assert.Equal(0, endpoint.SenderSteadyAllocatedBytes);
+        Assert.True(
+            endpoint.SenderSteadyAllocatedBytes == 0,
+            $"host sender thread allocated {endpoint.SenderSteadyAllocatedBytes} bytes over frames 100 to 1,100"
+        );
         Assert.NotNull(session.ReceiveSteadyAllocatedBytes);
-        Assert.Equal(0, session.ReceiveSteadyAllocatedBytes);
+        Assert.True(
+            session.ReceiveSteadyAllocatedBytes == 0,
+            $"client receive thread allocated {session.ReceiveSteadyAllocatedBytes} bytes over frames 100 to 1,100"
+        );
         // This spec's A13 over the same span: the host's receive thread answering Probes, the client's main thread
         // sending them, and the present thread over refreshes 100 to 1,100.
         Assert.NotNull(endpoint.ReceiveSteadyAllocatedBytes);
-        Assert.Equal(0, endpoint.ReceiveSteadyAllocatedBytes);
+        Assert.True(
+            endpoint.ReceiveSteadyAllocatedBytes == 0,
+            $"host receive thread allocated {endpoint.ReceiveSteadyAllocatedBytes} bytes over frames 100 to 1,100"
+        );
         Assert.NotNull(session.MainSteadyAllocatedBytes);
-        Assert.Equal(0, session.MainSteadyAllocatedBytes);
+        Assert.True(
+            session.MainSteadyAllocatedBytes == 0,
+            $"client main thread allocated {session.MainSteadyAllocatedBytes} bytes over frames 100 to 1,100"
+        );
         Assert.NotNull(session.PresentSteadyAllocatedBytes);
-        Assert.Equal(0, session.PresentSteadyAllocatedBytes);
+        Assert.True(
+            session.PresentSteadyAllocatedBytes == 0,
+            $"client present thread allocated {session.PresentSteadyAllocatedBytes} bytes over frames 100 to 1,100"
+        );
     }
 
     // ---------------------------------------------------------------------------------------------------------
