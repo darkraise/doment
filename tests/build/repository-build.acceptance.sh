@@ -235,7 +235,7 @@ t_A4() {
     OUT=$stdout$'\n'$(cat "$T/a4.err")
     rc_is 2
     OUT=$(cat "$T/a4.err")
-    has "^usage: ${name} \\[--version \\| --help\\]\$"
+    has "^usage: ${name} \\[--version \\| --help\\]( \\| |\$)"
     OUT=$stdout
     hasnt '^usage:'
   done

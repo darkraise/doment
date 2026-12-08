@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Net.Sockets;
 using System.Text;
 using Doment.Protocol.Control;
@@ -124,4 +123,3 @@ internal sealed class ControlClient : IDisposable
 
     public void Dispose() => _socket.Dispose();
 }
-#endif

@@ -520,28 +520,22 @@ public sealed class DeviceIdentitySessionsEndToEndAcceptance(SimulationBuild bui
         Assert.Matches($"^{Id} paired ", Agent("devices", "--state-dir", agentState).Output);
         Assert.Matches($"^{Id} 127\\.0\\.0\\.1:\\d+ paired ", Cli("hosts", "--state-dir", clientState).Output);
 
+        // Release builds: the commands run, and --yes alone is answered with the usage line.
         string output = Directory.CreateDirectory(Fresh("release")).FullName;
-        CheckRelease(
-            output,
-            "src/Doment.Agent/Doment.Agent.csproj",
-            "doment-agent",
-            ["pair"],
-            ["devices"],
-            ["pair", "--yes"],
-            ["--yes"]
-        );
-        CheckRelease(
-            output,
-            "src/Doment.Cli/Doment.Cli.csproj",
-            "doment",
-            ["pair", "127.0.0.1:1"],
-            ["hosts"],
-            ["pair", "127.0.0.1:1", "--yes"],
-            ["--yes"]
-        );
+        string agent = BuildRelease(output, "src/Doment.Agent/Doment.Agent.csproj", "doment-agent");
+        string cli = BuildRelease(output, "src/Doment.Cli/Doment.Cli.csproj", "doment");
+        RejectsWithUsage(agent, "doment-agent", ["pair", "--yes"], ["--yes"]);
+        RejectsWithUsage(cli, "doment", ["pair", "127.0.0.1:1", "--yes"], ["--yes"]);
+
+        ProcessResult devices = SimulationBuild.Run(agent, ["devices", "--state-dir", Fresh("release-agent")], Wait);
+        Assert.True(devices.ExitCode == 0, Listing(devices));
+        Assert.Equal(string.Empty, devices.Output);
+        ProcessResult hosts = SimulationBuild.Run(cli, ["hosts", "--state-dir", Fresh("release-client")], Wait);
+        Assert.True(hosts.ExitCode == 0, Listing(hosts));
+        Assert.Equal(string.Empty, hosts.Output);
     }
 
-    private void CheckRelease(string output, string project, string executable, params string[][] invocations)
+    private string BuildRelease(string output, string project, string executable)
     {
         string directory = Path.Combine(output, executable);
         ProcessResult built = SimulationBuild.Run(
@@ -561,10 +555,15 @@ public sealed class DeviceIdentitySessionsEndToEndAcceptance(SimulationBuild bui
             TimeSpan.FromSeconds(580)
         );
         Assert.True(built.ExitCode == 0, Listing(built));
-        string exe = Path.Combine(directory, executable);
+        return Path.Combine(directory, executable);
+    }
+
+    private static void RejectsWithUsage(string exe, string executable, params string[][] invocations)
+    {
         ProcessResult usage = SimulationBuild.Run(exe, ["bogus-argument"], Wait);
         Assert.Equal(2, usage.ExitCode);
         Assert.StartsWith("usage: " + executable, usage.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("--yes", usage.Error, StringComparison.Ordinal);
         foreach (string[] invocation in invocations)
         {
             ProcessResult result = SimulationBuild.Run(exe, invocation, Wait);

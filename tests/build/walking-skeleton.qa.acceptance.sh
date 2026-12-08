@@ -21,7 +21,8 @@ OUTSIDE=$(mktemp -d "${TMPDIR:-/tmp}/doment-skeleton-qa-acc.XXXXXX") && [[ -n $O
   echo "cannot create a temporary directory" >&2
   exit 1
 }
-trap 'rm -rf "$OUTSIDE" "$XDG_DATA_HOME"' EXIT
+LISTEN_PID=
+trap '[[ -z $LISTEN_PID ]] || kill "$LISTEN_PID" 2>/dev/null; rm -rf "$OUTSIDE" "$XDG_DATA_HOME"' EXIT
 trap 'exit 143' TERM INT
 
 DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")")
@@ -50,26 +51,69 @@ timed() {
   ELAPSED_MS=$(((end - start) / 1000))
 }
 
+# runs <exit code> <command...>: the command exits with that code and does not answer with a usage line.
+runs() {
+  local code=$1
+  shift
+  timed 20 "$@" </dev/null
+  eq "$RC" "$code" "exit code of $*; standard error: $ERR"
+  [[ $ERR != usage:* ]] || note "$* answered with its usage line"
+}
+
 t_A16() {
-  local proj name rest dir
+  local line proj name dir agent cli port i
   local -a args
-  for line in "src/Doment.Agent/Doment.Agent.csproj doment-agent listen --port 9300" \
-    "src/Doment.Cli/Doment.Cli.csproj doment connect 127.0.0.1:9300 --frames 1"; do
-    read -r proj name rest <<<"$line"
-    read -r -a args <<<"$rest"
-    case_ "A16: release $name ${args[*]}"
+  for line in "src/Doment.Agent/Doment.Agent.csproj doment-agent" "src/Doment.Cli/Doment.Cli.csproj doment"; do
+    read -r proj name <<<"$line"
+    case_ "A16: release build of $name"
     dir=$OUTSIDE/release-$name
     if ! (cd "$REPO_ROOT" && timeout 900 dotnet build "$proj" -c Release -o "$dir" --disable-build-servers -nologo -v q) \
       >"$OUTSIDE/build.log" 2>&1; then
       note "the release build of $proj failed: $(tail -n 5 "$OUTSIDE/build.log" | cut -c1-300)"
-      continue
+      return
     fi
-    timed 10 "$dir/$name" "${args[@]}"
-    eq "$RC" 2 "exit code of $name ${args[*]}"
-    eq "$ERR" "usage: $name [--version | --help]" "standard error of $name ${args[*]}"
-    eq "$OUT" "" "standard output of $name ${args[*]}"
-    ((ELAPSED_MS < 1000)) || note "$name ${args[*]} took $ELAPSED_MS ms"
   done
+  agent=$OUTSIDE/release-doment-agent/doment-agent
+  cli=$OUTSIDE/release-doment/doment
+
+  for line in "$agent pair --yes" "$agent --yes" "$cli pair 127.0.0.1:1 --yes" "$cli --yes"; do
+    read -r -a args <<<"$line"
+    name=$(basename "${args[0]}")
+    case_ "A16: release $name ${args[*]:1}"
+    timed 10 "${args[@]}"
+    eq "$RC" 2 "exit code"
+    [[ $ERR == "usage: $name [--version | --help] | "* ]] || note "standard error is not the usage line: $ERR"
+    [[ $ERR != *--yes* ]] || note "the release usage line names --yes: $ERR"
+    eq "$OUT" "" "standard output"
+    ((ELAPSED_MS < 1000)) || note "$name ${args[*]:1} took $ELAPSED_MS ms"
+  done
+
+  case_ "A16: release listen, connect, pair, devices and hosts"
+  # A background command of a script ignores SIGINT unless its disposition is put back.
+  env --default-signal=INT "$agent" listen --port 0 --bind 127.0.0.1 --state-dir "$OUTSIDE/a16-agent" 2>"$OUTSIDE/listen.err" &
+  LISTEN_PID=$!
+  for ((i = 0; i < 150; i++)); do
+    grep -q '^dscp ' "$OUTSIDE/listen.err" 2>/dev/null && break
+    kill -0 "$LISTEN_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  port=$(sed -n 's/^listening 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$OUTSIDE/listen.err")
+  grep -Eq '^dscp (34|off (unsupported|failed))$' "$OUTSIDE/listen.err" || note "listen printed no dscp line"
+  if [[ -n $port ]]; then
+    # Nothing is paired: the host is untrusted (7), and no pairing window is open (5).
+    runs 7 "$cli" connect "127.0.0.1:$port" --frames 1 --state-dir "$OUTSIDE/a16-client"
+    [[ $OUT == '{'*'}' ]] || note "connect printed no summary: $OUT"
+    runs 5 "$cli" pair "127.0.0.1:$port" --state-dir "$OUTSIDE/a16-client"
+  else
+    note "listen printed no listening line: $(head -n 5 "$OUTSIDE/listen.err" | cut -c1-300)"
+  fi
+  runs 0 "$agent" devices --state-dir "$OUTSIDE/a16-agent"
+  runs 0 "$cli" hosts --state-dir "$OUTSIDE/a16-client"
+  runs 1 "$agent" pair --state-dir "$OUTSIDE/a16-none"
+  kill -INT "$LISTEN_PID" 2>/dev/null || note "listen did not keep running"
+  wait "$LISTEN_PID" && RC=0 || RC=$?
+  LISTEN_PID=
+  eq "$RC" 0 "exit code of listen after SIGINT; standard error: $(tail -n 3 "$OUTSIDE/listen.err" | cut -c1-300)"
 }
 
 t_A19() {

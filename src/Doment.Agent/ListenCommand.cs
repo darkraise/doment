@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
@@ -11,7 +10,6 @@ using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Platform.Linux;
 using Doment.Protocol.Secure;
-using Doment.Simulation;
 using Doment.Worker;
 
 namespace Doment.Agent;
@@ -20,7 +18,19 @@ internal static class ListenCommand
 {
     public const string Usage =
         "usage: doment-agent [--version | --help] | listen --port <n> [--bind <ipv4>] [--encode-ms <n>] [--state-dir <dir>]\n"
-        + "       | pair [--timeout <s>] [--yes] [--state-dir <dir>] | devices [revoke <id>] [--state-dir <dir>]\n";
+        + "       | pair [--timeout <s>] "
+        + Yes
+        + "[--state-dir <dir>] | devices [revoke <id>] [--state-dir <dir>]\n";
+
+#if DOMENT_SIMULATION
+    private const string Yes = "[--yes] ";
+#else
+    private const string Yes = "";
+#endif
+
+    // With --port 0 the system picks the UDP port without regard to TCP: a port whose TCP side is taken is tried
+    // again.
+    private const int PortAttempts = 16;
 
     // arguments: everything after "listen".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stderr)
@@ -40,28 +50,34 @@ internal static class ListenCommand
         using (state)
         {
             stderr.Write($"device {state!.Key.Id.Display} {Encoding.UTF8.GetString(name)}\n");
-            UdpDatagramSocket socket;
-            try
+            if (!TryOpen(bind, stderr, out UdpDatagramSocket? socket, out TcpStreamListener? listener))
             {
-                socket = UdpDatagramSocket.Open(bind);
-            }
-            catch (SocketException e)
-            {
-                stderr.Write(
-                    string.Create(CultureInfo.InvariantCulture, $"bind {bind} failed: {e.SocketErrorCode} ({e.Message})\n")
-                );
                 return 1;
             }
 
             var security = new HostSecurity(state.Key, name, state.Devices);
             TimeSpan encode = TimeSpan.FromMilliseconds(encodeMs);
-            var endpoint = new HostEndpoint(socket, () => NewLink(encode), SystemClock.Instance, stderr, security);
+            PreciseClock clock = PreciseClock.Instance;
+            HostEndpoint? endpoint = null;
+            // The wait is used only inside endpoint.Run.
+            var readiness = new SocketReadiness(socket, listener, () => endpoint!.StreamConnections);
+            endpoint = new HostEndpoint(
+                socket,
+                () => NewLink(clock, encode),
+                clock,
+                stderr,
+                security,
+                new LinuxThreadScheduling(),
+                listener,
+                readiness
+            );
             string controlPath = state.ControlSocketPath;
             using var control = new HostControl(controlPath, endpoint.Requests, AgentState.Admit, FileModes.OwnerOnly, stderr);
             switch (control.Start())
             {
                 case ControlStart.PathTooLong:
                     socket.Dispose();
+                    listener.Dispose();
                     stderr.Write(
                         string.Create(
                             CultureInfo.InvariantCulture,
@@ -72,6 +88,7 @@ internal static class ListenCommand
 
                 case ControlStart.Failed:
                     socket.Dispose();
+                    listener.Dispose();
                     stderr.Write($"{controlPath}: {control.FailureDetail}\n");
                     return AgentState.StateError;
             }
@@ -93,14 +110,56 @@ internal static class ListenCommand
         }
     }
 
-    private static InProcessWorkerLink NewLink(TimeSpan encode)
+    private static InProcessWorkerLink NewLink(PreciseClock clock, TimeSpan encode)
     {
-        var screen = new SimulatedScreen(SystemClock.Instance);
-        return new InProcessWorkerLink(
-            () => new SimulatedCapture(screen),
-            () => new ReferenceEncoder(screen.Clock, encode),
-            screen.Clock
-        );
+        var screen = new TestScreen(clock);
+        return new InProcessWorkerLink(() => new TestCapture(screen), () => new ReferenceEncoder(clock, encode), clock);
+    }
+
+    // The TCP listener takes the UDP socket's port number (spec section 8).
+    private static bool TryOpen(
+        IPEndPoint bind,
+        TextWriter stderr,
+        [NotNullWhen(true)] out UdpDatagramSocket? socket,
+        [NotNullWhen(true)] out TcpStreamListener? listener
+    )
+    {
+        listener = null;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                socket = UdpDatagramSocket.Open(bind);
+            }
+            catch (SocketException e)
+            {
+                socket = null;
+                stderr.Write(
+                    string.Create(CultureInfo.InvariantCulture, $"bind {bind} failed: {e.SocketErrorCode} ({e.Message})\n")
+                );
+                return false;
+            }
+
+            var bound = (IPEndPoint)bind.Create(socket.LocalAddress);
+            try
+            {
+                listener = TcpStreamListener.Open(bound);
+                return true;
+            }
+            catch (SocketException e)
+            {
+                socket.Dispose();
+                if (bind.Port == 0 && e.SocketErrorCode == SocketError.AddressAlreadyInUse && attempt < PortAttempts)
+                {
+                    continue;
+                }
+
+                stderr.Write(
+                    string.Create(CultureInfo.InvariantCulture, $"bind tcp {bound} failed: {e.SocketErrorCode} ({e.Message})\n")
+                );
+                return false;
+            }
+        }
     }
 
     private static bool TryParse(
@@ -202,4 +261,3 @@ internal static class ListenCommand
         return true;
     }
 }
-#endif

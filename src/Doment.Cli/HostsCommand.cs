@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Globalization;
 using Doment.Core.Seams;
 using Doment.Core.Security;
@@ -93,4 +92,3 @@ internal static class HostsCommand
         return true;
     }
 }
-#endif

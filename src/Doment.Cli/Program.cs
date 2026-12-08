@@ -1,6 +1,5 @@
-using Doment.Core;
-#if DOMENT_SIMULATION
 using Doment.Cli;
+using Doment.Core;
 
 if (args is ["connect", ..])
 {
@@ -30,6 +29,3 @@ if (args is ["--help"])
 
 Console.Error.Write(ConnectCommand.Usage);
 return 2;
-#else
-return StandardOptions.Run("doment", args, Console.Out, Console.Error);
-#endif

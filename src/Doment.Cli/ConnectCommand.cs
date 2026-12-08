@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Globalization;
 using Doment.Client;
 using Doment.Core;
@@ -7,7 +6,6 @@ using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
-using Doment.Simulation;
 
 namespace Doment.Cli;
 
@@ -15,7 +13,15 @@ internal static class ConnectCommand
 {
     public const string Usage =
         "usage: doment [--version | --help] | connect <ipv4>:<port> (--frames <n> | --duration <s>) [--fps <n>] [--size <w>x<h>] [--timeout <s>] [--refresh <hz>] [--deadline-ms <n>] [--decode-ms <n>] [--transport auto|udp|tcp] [--bitrate <kbps>] [--max-bitrate <kbps>] [--fixed-bitrate <kbps>] [--report <path> [--report-frames]] [--host <id>] [--state-dir <dir>]\n"
-        + "       | pair <ipv4>:<port> [--name <text>] [--yes] [--state-dir <dir>] | hosts [remove <id>] [--state-dir <dir>]\n";
+        + "       | pair <ipv4>:<port> [--name <text>] "
+        + Yes
+        + "[--state-dir <dir>] | hosts [remove <id>] [--state-dir <dir>]\n";
+
+#if DOMENT_SIMULATION
+    private const string Yes = "[--yes] ";
+#else
+    private const string Yes = "";
+#endif
 
     // arguments: everything after "connect".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stdout, TextWriter stderr)
@@ -122,7 +128,7 @@ internal static class ConnectCommand
         try
         {
             StreamParameters parameters = options.Parameters;
-            var family = new SimulatedVideoFamily();
+            var family = new TestVideoFamily();
             uint anchor = (uint)(parameters.FramesPerSecond / 2);
             TimeSpan decode = TimeSpan.FromMilliseconds(options.DecodeMs);
             var session = new ClientSession(
@@ -130,8 +136,8 @@ internal static class ConnectCommand
                 options.Host,
                 parameters,
                 new ReferenceSink(),
-                () => new SimulatedDecoder(SystemClock.Instance, decode, family),
-                () => new SimulatedPresenter(SystemClock.Instance, family, anchor),
+                () => new TestDecoder(SystemClock.Instance, decode, family),
+                () => new TestPresenter(SystemClock.Instance, family, anchor),
                 new PresentOptions(options.RefreshHz, options.DeadlineMs),
                 SystemClock.Instance,
                 options.Timeout,
@@ -188,4 +194,3 @@ internal static class ConnectCommand
         }
     }
 }
-#endif

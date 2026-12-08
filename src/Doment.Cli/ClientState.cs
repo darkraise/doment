@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using Doment.Core.Seams;
 using Doment.Core.Security;
 
@@ -79,4 +78,3 @@ internal sealed class ClientState : IDisposable
         return StateError;
     }
 }
-#endif

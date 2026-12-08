@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Globalization;
 using System.Text;
 using Doment.Core.Seams;
@@ -244,4 +243,3 @@ internal static class DevicesCommand
         return true;
     }
 }
-#endif

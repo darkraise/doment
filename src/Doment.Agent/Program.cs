@@ -1,6 +1,5 @@
-using Doment.Core;
-#if DOMENT_SIMULATION
 using Doment.Agent;
+using Doment.Core;
 
 if (args is ["listen", ..])
 {
@@ -30,6 +29,3 @@ if (args is ["--help"])
 
 Console.Error.Write(ListenCommand.Usage);
 return 2;
-#else
-return StandardOptions.Run("doment-agent", args, Console.Out, Console.Error);
-#endif

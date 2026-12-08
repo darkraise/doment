@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Net.Sockets;
 using Doment.Core.Seams;
 using Doment.Core.Security;
@@ -123,4 +122,3 @@ internal sealed class AgentState : IDisposable
         return StateError;
     }
 }
-#endif

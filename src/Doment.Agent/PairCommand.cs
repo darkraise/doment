@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Globalization;
 using Doment.Core.Security;
 using Doment.Protocol.Control;
@@ -166,9 +165,12 @@ internal static class PairCommand
         {
             switch (arguments[i])
             {
+#if DOMENT_SIMULATION
+                // --yes accepts a pairing without a person comparing the code, so only simulation builds take it.
                 case "--yes" when !yes:
                     yes = true;
                     break;
+#endif
 
                 case "--timeout"
                     when !timed
@@ -192,4 +194,3 @@ internal static class PairCommand
         return true;
     }
 }
-#endif

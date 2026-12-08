@@ -1,4 +1,3 @@
-#if DOMENT_SIMULATION
 using System.Net;
 using Doment.Client;
 using Doment.Core;
@@ -147,9 +146,12 @@ internal static class PairCommand
         {
             switch (arguments[i])
             {
+#if DOMENT_SIMULATION
+                // --yes accepts a pairing without a person comparing the code, so only simulation builds take it.
                 case "--yes" when !yes:
                     yes = true;
                     break;
+#endif
 
                 case "--name" when nameText is null && i + 1 < arguments.Length:
                     nameText = arguments[++i];
@@ -174,4 +176,3 @@ internal static class PairCommand
         return name.Length > 0;
     }
 }
-#endif
