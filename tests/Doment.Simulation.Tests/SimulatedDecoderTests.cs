@@ -19,6 +19,19 @@ public sealed class SimulatedDecoderContract : VideoDecoderContract
     }
 }
 
+public sealed class TestDecoderContract : VideoDecoderContract
+{
+    private readonly byte[] _bitstream = new byte[1024];
+
+    protected override IVideoDecoder CreateDecoder() => new TestDecoder(new ManualClock(), TimeSpan.Zero, new TestVideoFamily());
+
+    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
+    }
+}
+
 public sealed class SimulatedDecoderCases
 {
     private static readonly VideoFormat Format = new(64, 64, 60);

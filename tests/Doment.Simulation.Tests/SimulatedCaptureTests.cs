@@ -1,11 +1,17 @@
 using Doment.Core.Seams;
 using Doment.Core.Tests;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation.Tests;
 
 public sealed class SimulatedCaptureContract : FrameCaptureContract
 {
     protected override IFrameCapture CreateCapture() => new SimulatedCapture(new SimulatedScreen(new ManualClock()));
+}
+
+public sealed class TestCaptureContract : FrameCaptureContract
+{
+    protected override IFrameCapture CreateCapture() => new TestCapture(new TestScreen(new ManualClock()));
 }
 
 public sealed class SimulationOnlyCases

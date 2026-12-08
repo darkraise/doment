@@ -62,7 +62,7 @@ public sealed class SimulatedEncoder(
             return CodecStatus.DeviceLost;
         }
 
-        if (frame.Surface is not SimulatedCapture.Surface)
+        if (!TestCapture.Owns(frame))
         {
             return CodecStatus.Unsupported;
         }

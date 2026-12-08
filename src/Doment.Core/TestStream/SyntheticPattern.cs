@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace Doment.Simulation;
+namespace Doment.Core.TestStream;
 
 public static class SyntheticPattern
 {

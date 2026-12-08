@@ -25,6 +25,27 @@ public sealed class SimulatedPresenterContract : FramePresenterContract
     }
 }
 
+public sealed class TestPresenterContract : FramePresenterContract
+{
+    private readonly byte[] _bitstream = new byte[1024];
+
+    protected override PresenterFamily CreateFamily(IMonotonicClock clock)
+    {
+        var family = new TestVideoFamily();
+        return new PresenterFamily(
+            new TestDecoder(clock, TimeSpan.Zero, family),
+            new TestPresenter(clock, family, anchor: 0),
+            () => family.Released
+        );
+    }
+
+    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
+    }
+}
+
 public sealed class SimulatedPresenterCases : IDisposable
 {
     private const int Hz = 60;

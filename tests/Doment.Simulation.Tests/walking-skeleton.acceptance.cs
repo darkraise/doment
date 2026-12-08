@@ -1,5 +1,6 @@
 using Doment.Core.Seams;
 using Doment.Core.Tests;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation.Tests;
 

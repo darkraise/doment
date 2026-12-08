@@ -1,37 +1,34 @@
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation;
 
+/// <summary>The test stream's capture with its screen's faults applied.</summary>
 public sealed class SimulatedCapture(SimulatedScreen screen) : IFrameCapture, IPixelReadback
 {
-    private readonly Surface _surface = new();
+    private readonly TestCapture _inner = new(screen.Inner);
     private bool _started;
     private bool _stopped;
     private bool _lost;
 
-    public CaptureCapabilities Capabilities { get; } = new(256, 256, 120);
+    public CaptureCapabilities Capabilities => _inner.Capabilities;
 
     public CaptureStatus Start(CaptureFormat format)
     {
-        if (
-            format.Width < 1
-            || format.Height < 1
-            || format.FramesPerSecond < 1
-            || format.Width > Capabilities.MaxWidth
-            || format.Height > Capabilities.MaxHeight
-            || format.FramesPerSecond > Capabilities.MaxFramesPerSecond
-        )
+        // The inner start comes first, so that an unsupported format is refused as such whatever the faults.
+        CaptureStatus status = _inner.Start(format);
+        if (status != CaptureStatus.Ok)
         {
-            return CaptureStatus.Unsupported;
+            return status;
         }
 
         if (screen.Faults.StartUnavailable)
         {
+            _inner.Stop();
             return CaptureStatus.Unavailable;
         }
 
-        screen.Started(format);
         _started = true;
         _stopped = false;
         return CaptureStatus.Ok;
@@ -45,51 +42,53 @@ public sealed class SimulatedCapture(SimulatedScreen screen) : IFrameCapture, IP
             return CaptureStatus.Stopped;
         }
 
-        if (_lost || screen.Faults.LoseDeviceAlways)
+        ScreenFaults faults = screen.Faults;
+        if (_lost || faults.LoseDeviceAlways)
         {
             return CaptureStatus.DeviceLost;
         }
 
-        IMonotonicClock clock = screen.Clock;
-        long now = clock.Now;
-        long deadline = now + Timeouts.Ticks(timeout, clock.Frequency);
-        long next = screen.LastReturned + 1;
-        long due = screen.Due(next);
-        if (screen.Faults.TimeoutOnly || due > deadline)
+        if (faults.TimeoutOnly)
         {
+            IMonotonicClock clock = screen.Clock;
+            long deadline = clock.Now + Timeouts.Ticks(timeout, clock.Frequency);
             return clock.WaitUntil(deadline, stop) ? CaptureStatus.Timeout : CaptureStatus.Stopped;
         }
 
-        if (due > now && !clock.WaitUntil(due, stop))
+        long next = screen.Inner.LastReturned + 1;
+        CaptureStatus status = _inner.WaitFrame(timeout, stop, out frame);
+        if (
+            status == CaptureStatus.Ok
+            && faults.LoseDeviceOnceAt is long at
+            && !screen.LostOnce
+            && next <= at
+            && at <= frame.Sequence
+        )
         {
-            return CaptureStatus.Stopped;
-        }
-
-        long sequence = Math.Max(next, screen.HighestDue(clock.Now));
-        if (screen.Faults.LoseDeviceOnceAt is long at && !screen.LostOnce && next <= at && at <= sequence)
-        {
+            // The frame is taken back, so that a recreated capture starts where this one stood.
+            screen.Inner.LastReturned = next - 1;
             screen.LostOnce = true;
             _lost = true;
+            frame = default;
             return CaptureStatus.DeviceLost;
         }
 
-        screen.LastReturned = sequence;
-        frame = new CapturedFrame(sequence, screen.Due(sequence), screen.Format.Width, screen.Format.Height, _surface);
-        return CaptureStatus.Ok;
+        return status;
     }
 
-    public int ReadPixels(in CapturedFrame frame, Span<byte> destination)
+    public int ReadPixels(in CapturedFrame frame, Span<byte> destination) => _inner.ReadPixels(frame, destination);
+
+    public void Release(in CapturedFrame frame) => _inner.Release(frame);
+
+    public void Stop()
     {
-        int length = frame.Width * frame.Height * 4;
-        SyntheticPattern.Fill(frame.Sequence, frame.Width, frame.Height, destination);
-        return length;
+        _stopped = true;
+        _inner.Stop();
     }
 
-    public void Release(in CapturedFrame frame) { }
-
-    public void Stop() => _stopped = true;
-
-    public void Dispose() => _stopped = true;
-
-    internal sealed class Surface : IFrameSurface { }
+    public void Dispose()
+    {
+        _stopped = true;
+        _inner.Dispose();
+    }
 }

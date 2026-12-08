@@ -1,3 +1,5 @@
+using Doment.Core.TestStream;
+
 namespace Doment.Simulation.Tests;
 
 public sealed class PatternTests

@@ -1,9 +1,9 @@
-using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.TestStream;
 
 namespace Doment.Simulation;
 
+/// <summary>The test stream's decoder with codec faults applied before each call reaches it.</summary>
 public sealed class SimulatedDecoder(
     IMonotonicClock clock,
     TimeSpan processing,
@@ -13,36 +13,34 @@ public sealed class SimulatedDecoder(
 ) : IVideoDecoder
 {
     private readonly CodecFaults _faults = faults ?? new CodecFaults();
-    private readonly long _processingTicks = Timeouts.Ticks(processing, clock.Frequency);
-    private VideoFormat _format;
+    private readonly TestDecoder _inner = new(clock, processing, family.Inner);
     private bool _started;
     private bool _lost;
 
-    public DecoderCapabilities Capabilities { get; } = new(256, 256);
+    public DecoderCapabilities Capabilities => _inner.Capabilities;
 
     public CodecStatus Start(VideoFormat format)
     {
-        if (
-            format.Width < 1
-            || format.Height < 1
-            || format.FramesPerSecond < 1
-            || format.Width > Capabilities.MaxWidth
-            || format.Height > Capabilities.MaxHeight
-        )
+        // The inner start comes first, so that an unsupported format is refused as such whatever the faults.
+        CodecStatus status = _inner.Start(format);
+        if (status != CodecStatus.Ok)
         {
-            return CodecStatus.Unsupported;
+            return status;
         }
 
-        CodecStatus status = _faults.StartFor(recreated);
+        status = _faults.StartFor(recreated);
         _started = status == CodecStatus.Ok;
-        _format = format;
+        if (!_started)
+        {
+            _inner.Stop();
+        }
+
         return status;
     }
 
     public CodecStatus Decode(uint frameNumber, ReadOnlySpan<byte> bitstream, out DecodedFrame frame)
     {
         frame = default;
-        long began = clock.Now;
         if (!_started)
         {
             return CodecStatus.Unavailable;
@@ -59,19 +57,25 @@ public sealed class SimulatedDecoder(
             return CodecStatus.DeviceLost;
         }
 
-        if (_faults.InvalidAt(frameNumber) || !ReferenceFrames.Verify(frameNumber, bitstream))
+        if (_faults.InvalidAt(frameNumber))
         {
             return CodecStatus.InvalidData;
         }
 
-        clock.WaitUntil(began + _processingTicks, CancellationToken.None);
-        frame = new DecodedFrame(frameNumber, _format.Width, _format.Height, family.Surface);
-        return CodecStatus.Ok;
+        return _inner.Decode(frameNumber, bitstream, out frame);
     }
 
-    public void Release(in DecodedFrame frame) => family.Release(frame);
+    public void Release(in DecodedFrame frame) => _inner.Release(frame);
 
-    public void Stop() => _started = false;
+    public void Stop()
+    {
+        _started = false;
+        _inner.Stop();
+    }
 
-    public void Dispose() => _started = false;
+    public void Dispose()
+    {
+        _started = false;
+        _inner.Dispose();
+    }
 }

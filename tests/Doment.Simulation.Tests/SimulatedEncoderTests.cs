@@ -29,6 +29,31 @@ public sealed class SimulatedEncoderContract : VideoEncoderContract, IDisposable
     }
 }
 
+public sealed class ReferenceEncoderContract : VideoEncoderContract, IDisposable
+{
+    private readonly ManualClock _clock = new();
+    private readonly TestCapture _capture;
+
+    public ReferenceEncoderContract()
+    {
+        _capture = new TestCapture(new TestScreen(_clock));
+        _capture.Start(new CaptureFormat(64, 64, 60));
+    }
+
+    public void Dispose() => _capture.Dispose();
+
+    // A new encoder's first frame is a key frame: four deltas of 20,000 kbit/s at 60 fps, 41,666 bytes each.
+    protected override int FrameBytes => 4 * 41_666;
+
+    protected override IVideoEncoder CreateEncoder() => new ReferenceEncoder(_clock, TimeSpan.Zero);
+
+    protected override CapturedFrame NextFrame()
+    {
+        _capture.WaitFrame(TimeSpan.FromSeconds(2), CancellationToken.None, out var frame);
+        return frame;
+    }
+}
+
 public sealed class SimulatedEncoderCases : IDisposable
 {
     private static readonly VideoFormat Format = new(64, 64, 60);
