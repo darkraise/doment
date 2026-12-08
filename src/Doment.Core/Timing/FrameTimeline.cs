@@ -109,7 +109,7 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
         _hasLastRefresh = true;
     }
 
-    public TimelineSummary Summarize(EndCounts? end, uint requested)
+    public TimelineSummary Summarize(EndCounts? end, uint requested, long referenceLost = 0)
     {
         var encode = new List<long>();
         var send = new List<long>();
@@ -232,7 +232,7 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             }
         }
 
-        long? captured = end is { } e ? (long)e.FramesSent + e.RingDrops + e.EncodeFailures : null;
+        long? captured = end is { } e ? (long)e.FramesSent + e.RingDrops + e.EncodeFailures + e.CongestionSkips : null;
         return new TimelineSummary
         {
             Encode = Percentiles.Of(encode.ToArray()),
@@ -246,7 +246,9 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             Dropped = captured - shown,
             RingDrops = end?.RingDrops,
             EncodeFailed = end?.EncodeFailures,
-            LostInNetwork = end is { } sentEnd ? sentEnd.FramesSent - completed : null,
+            // A frame that arrived whole and was never handed to the decoder is the transport's referenceLost, not a
+            // network loss (media transport spec, section 10). Not clamped at 0: a negative count is a counting defect.
+            LostInNetwork = end is { } sentEnd ? sentEnd.FramesSent - completed - referenceLost : null,
             Shown = shown,
             OnTime = onTime,
             Late = late,

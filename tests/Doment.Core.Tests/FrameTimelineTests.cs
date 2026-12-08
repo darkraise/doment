@@ -172,6 +172,34 @@ public sealed class FrameTimelineTests
     }
 
     [Fact]
+    public void SevenClasses()
+    {
+        var timeline = new FrameTimeline(20, 33);
+        for (uint f = 0; f < 8; f++)
+        {
+            Arrive(timeline, f, f * 17);
+            Refresh(timeline, (f * 17) + 10, f, true);
+        }
+
+        TimelineSummary summary = timeline.Summarize(
+            new EndCounts(10, 2, 1, EndReason.Done) { CongestionSkips = 3 },
+            20,
+            referenceLost: 1
+        );
+
+        Assert.Equal(16, summary.Captured);
+        Assert.Equal(4, summary.Skipped);
+        Assert.Equal(8, summary.Shown);
+        Assert.Equal(8, summary.Dropped);
+        Assert.Equal(2, summary.RingDrops);
+        Assert.Equal(1, summary.EncodeFailed);
+        Assert.Equal(1, summary.LostInNetwork);
+        Assert.Equal(0, summary.DecodeFailed);
+        Assert.Equal(0, summary.Replaced);
+        Assert.Equal<long?>(2 + 1 + 3 + 1 + 1 + 0 + 0, summary.Dropped);
+    }
+
+    [Fact]
     public void Stages()
     {
         TimelineSummary after = Run(timingFirst: false, twice: false);

@@ -2,7 +2,10 @@ using Doment.Protocol.Media;
 
 namespace Doment.Core.Timing;
 
-public readonly record struct EndCounts(uint FramesSent, uint RingDrops, uint EncodeFailures, EndReason Reason);
+public readonly record struct EndCounts(uint FramesSent, uint RingDrops, uint EncodeFailures, EndReason Reason)
+{
+    public uint CongestionSkips { get; init; }
+}
 
 /// <summary>One frame's instants in client nanoseconds and its delivery class (spec section 8).</summary>
 public readonly record struct FrameRecord(
