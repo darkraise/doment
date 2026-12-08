@@ -137,7 +137,7 @@ internal static class PairCommand
         yes = false;
         stateOption = null;
         string? nameText = null;
-        if (arguments.IsEmpty || !ConnectCommand.TryParseHost(arguments[0], out host))
+        if (arguments.IsEmpty || !ConnectOptions.TryParseHost(arguments[0], out host))
         {
             host = null;
             return false;
