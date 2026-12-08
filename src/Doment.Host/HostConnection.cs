@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using Doment.Core.Security;
 using Doment.Core.Transport;
+using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
 
 namespace Doment.Host;
@@ -91,6 +93,7 @@ public sealed class HostConnection : IDisposable
     // (Control, ProbeReply, Closed, Denied) may use the send buffer's reserved room.
     internal void Send(ReadOnlySpan<byte> plaintext)
     {
+        Debug.Assert(plaintext.Length <= MediaLimits.MaxPlaintext, "a sealed plaintext is at most 1,168 bytes");
         int length = _sealer!.Seal(Id, plaintext, _sealed);
         if (_stream is null)
         {

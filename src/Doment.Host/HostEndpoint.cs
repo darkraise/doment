@@ -50,7 +50,7 @@ public sealed class HostEndpoint
     private readonly List<IStreamConnection> _streamConnections = [];
     private readonly StreamAdmission _streams;
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
-    private readonly byte[] _control = new byte[MediaLimits.MaxDatagram];
+    private readonly byte[] _control = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _handshake = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _opened = new byte[SecureLimits.MaxDatagram];
     private readonly long[] _mediaRejected = new long[(int)MediaRejection.TimingOutcome + 1];
@@ -118,7 +118,7 @@ public sealed class HostEndpoint
     public void Run(CancellationToken stop)
     {
         // Larger than the largest valid datagram, so that a truncated oversized one fails the parser.
-        var buffer = new byte[MediaLimits.MaxDatagram * 2];
+        var buffer = new byte[SecureLimits.MaxDatagram * 2];
         var from = new SocketAddress(_socket.LocalAddress.Family);
         try
         {

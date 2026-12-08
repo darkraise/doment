@@ -33,6 +33,22 @@ public sealed class SecureParserTests
         Assert.Equal(identifier, actual.Identifier());
     }
 
+    [Theory]
+    [InlineData(1201)]
+    [InlineData(1232)]
+    public void a1_a_sealed_datagram_above_1200_bytes_is_rejected_as_length(int bytes)
+    {
+        var datagram = new byte[bytes];
+        SecureWriter.WriteSealedHeader(datagram, 7, 1);
+
+        SecureRejection actual = SecureParser.Parse(datagram, out _);
+
+        Assert.Equal(SecureRejection.Length, actual);
+        Assert.Equal("length", actual.Identifier());
+        Assert.Equal(SecureRejection.None, SecureParser.Parse(datagram.AsSpan(0, 1200), out SecureMessage largest));
+        Assert.Equal(SecureType.Sealed, largest.Type);
+    }
+
     [Fact]
     public void NeverThrowsOnSeededInput()
     {

@@ -8,6 +8,7 @@ using Doment.Core.Security;
 using Doment.Core.TestStream;
 using Doment.Core.Transport;
 using Doment.Core.Transport.ErrorCorrection;
+using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
 using Doment.Simulation;
@@ -364,6 +365,43 @@ public sealed partial class MediaEndpointTests
         Assert.Equal(0, rig.Host.Endpoint.ReceiveSteadyAllocatedBytes);
     }
 
+    [Fact]
+    public void a1_every_datagram_either_side_sends_is_at_most_1200_bytes()
+    {
+        using var rig = new Rig();
+        var toHost = new Sizes();
+        var toClient = new Sizes();
+        foreach (int index in (int[])[0, 1])
+        {
+            rig.Network.Drop(Rig.Client(index), Rig.HostAddress, toHost.Rule);
+            rig.Network.Drop(Rig.HostAddress, Rig.Client(index), toClient.Rule);
+        }
+
+        var observer = new RecordingObserver();
+        using var pairing = new PairingRawClient(rig.Network.Open(Rig.Client(1)), Rig.HostAddress.Serialize());
+        rig.Host.Endpoint.Requests.OpenPairing(TimeSpan.FromSeconds(120), observer);
+        observer.Wait<WaitingSeen>(Generous);
+        pairing.ToCode();
+        observer.Wait<RequestSeen>(Generous);
+        pairing.Confirm();
+        rig.Host.Endpoint.Requests.AnswerPairing(observer, accept: true);
+        pairing.Expect(SecureType.PairDone);
+        Assert.Equal(PairingOutcome.Paired, observer.Wait<ResultSeen>(Generous).Outcome);
+
+        SecureRawClient client = rig.Connect(0);
+        var parameters = new StreamParameters(300, 10, 64, 64, 100000, 100000);
+        var viewer = new Viewer(client, parameters);
+        viewer.Request(parameters);
+        Assert.True(viewer.Run(() => viewer.End is not null, TimeSpan.FromSeconds(120)), "no StreamEnd arrived");
+
+        Assert.Equal(1200, client.ClientHello!.Length);
+        Assert.Equal(1200, toHost.Largest);
+        Assert.Equal(1200, toClient.Largest);
+        Assert.Equal(0, viewer.Unverified);
+        // A key frame at the granted maximum is 5,000,000 bytes less its parity and envelopes.
+        Assert.InRange(viewer.LargestFrameBytes, 4_000_000, 5_000_000);
+    }
+
     [GeneratedRegex(@"^rate (\d+) reason overuse$")]
     private static partial Regex RateLine();
 
@@ -425,6 +463,8 @@ public sealed partial class MediaEndpointTests
 
         // Frames this viewer's assembler gave up on.
         public int Lost { get; private set; }
+
+        public int LargestFrameBytes { get; private set; }
 
         // The parity shards of every Media packet received, added up.
         public int ParityShards { get; private set; }
@@ -499,6 +539,7 @@ public sealed partial class MediaEndpointTests
                     while (_assembler.TryTakeComplete(out AssembledFrame frame))
                     {
                         Unverified += _sink.Frame(frame.Frame, frame.Bytes) ? 0 : 1;
+                        LargestFrameBytes = Math.Max(LargestFrameBytes, frame.Bytes.Length);
                         Frames.Add(frame.Frame);
                         _newest = frame.Frame;
                         _assembler.Release(frame.Frame);
@@ -554,6 +595,21 @@ public sealed partial class MediaEndpointTests
                 }
             }
         }
+    }
+
+    // Counts the datagrams one way by their length and drops none.
+    private sealed class Sizes
+    {
+        private readonly int[] _byLength = new int[4097];
+
+        public DropRule Rule =>
+            (datagram, _) =>
+            {
+                Interlocked.Increment(ref _byLength[Math.Min(datagram.Length, _byLength.Length - 1)]);
+                return false;
+            };
+
+        public int Largest => Array.FindLastIndex(_byLength, count => count > 0);
     }
 
     // A host endpoint on its own thread with its paired clients, over the simulated network or loopback UDP.

@@ -49,7 +49,7 @@ public static class SecureLimits
     public const int HeaderBytes = 4;
     public const int SealedHeaderBytes = 16;
     public const int TagBytes = 16;
-    public const int MaxDatagram = 1232;
+    public const int MaxDatagram = 1200;
     public const int PaddedBytes = 1200;
     public const int EphemeralKeyBytes = 65;
     public const int IdentityKeyBytes = 91;

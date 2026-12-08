@@ -50,7 +50,7 @@ public sealed class SecureWriterTests
                 SecureWriter.WriteConnectionHead(buffer, SecureType.ClientFinish, ConnectionId),
                 171
             ),
-            "Sealed" => WithSealed(buffer, SecureWriter.WriteSealedHeader(buffer, ConnectionId, PacketNumber), 1216),
+            "Sealed" => WithSealed(buffer, SecureWriter.WriteSealedHeader(buffer, ConnectionId, PacketNumber), 1184),
             "HandshakeRefused" => WithSealed(
                 buffer,
                 SecureWriter.WriteConnectionHead(buffer, SecureType.HandshakeRefused, ConnectionId),
@@ -100,10 +100,10 @@ public sealed class SecureWriterTests
                 break;
             case "Sealed":
                 Assert.Equal(SecureType.Sealed, message.Type);
-                Assert.Equal(1232, datagram.Length);
+                Assert.Equal(1200, datagram.Length);
                 Assert.Equal(ConnectionId, message.ConnectionId);
                 Assert.Equal(PacketNumber, message.PacketNumber);
-                AssertHeadAndSealed(datagram, message, 16, 1216);
+                AssertHeadAndSealed(datagram, message, 16, 1184);
                 break;
             case "HandshakeRefused":
                 Assert.Equal(SecureType.HandshakeRefused, message.Type);

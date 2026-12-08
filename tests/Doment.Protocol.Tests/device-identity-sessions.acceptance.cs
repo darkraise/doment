@@ -172,7 +172,7 @@ public sealed class DeviceIdentitySessionsProtocolAcceptance
         Add(SecureWriter.WriteHelloRefused(buffer, 1));
         Add(SecureWriter.WriteRetry(buffer, Filled(32, 3)));
         Add(SecureWriter.WriteSealedHeader(buffer, 7, 123456789), 100 + 16);
-        Add(SecureWriter.WriteSealedHeader(buffer, 7, 0), 16 + 1200);
+        Add(SecureWriter.WriteSealedHeader(buffer, 7, 0), 16 + 1168);
         Add(SecureWriter.WriteClosed(buffer, 1));
         Add(SecureWriter.WriteDenied(buffer, 2));
         Add(SecureWriter.WritePairHello(buffer, Filled(16, 1), Identity(2), Ephemeral(3), "laptop"u8));

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Runtime.ExceptionServices;
@@ -368,6 +369,7 @@ internal sealed class HostSession : IDisposable
                     break;
                 }
 
+                Debug.Assert(length <= MediaLimits.MaxPlaintext, "a sealed plaintext is at most 1,168 bytes");
                 int sealedLength = sealer.Seal(Connection.Id, _plaintext.AsSpan(0, length), _sealed);
                 if (_stream is null)
                 {

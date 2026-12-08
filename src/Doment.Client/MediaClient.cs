@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using Doment.Core.Seams;
@@ -499,6 +500,7 @@ internal sealed class MediaClient(
     // reserved room; anything else that finds the buffer full is dropped (spec section 8).
     private void Send(int length, long now, bool reserved = false)
     {
+        Debug.Assert(length <= MediaLimits.MaxPlaintext, "a sealed plaintext is at most 1,168 bytes");
         int sealedLength = _sealer!.Seal(_keys!.ConnectionId, _out.AsSpan(0, length), _sealed);
         if (_stream is { } stream)
         {

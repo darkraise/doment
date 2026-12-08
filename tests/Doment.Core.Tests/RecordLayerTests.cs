@@ -60,12 +60,12 @@ public sealed class RecordLayerTests
     [Fact]
     public void SealsAndOpens()
     {
-        byte[] plaintext = Plaintext(1200, 1);
+        byte[] plaintext = Plaintext(1168, 1);
         var datagram = new byte[SecureLimits.MaxDatagram];
         RecordDirection direction = RecordDirection.Create(Secret);
         using RecordSealer sealer = direction.NewSealer();
 
-        Assert.Equal(1232, sealer.Seal(7, plaintext, datagram));
+        Assert.Equal(1200, sealer.Seal(7, plaintext, datagram));
         Assert.Equal(SecureRejection.None, SecureParser.Parse(datagram, out SecureMessage message));
         Assert.Equal(SecureType.Sealed, message.Type);
         Assert.Equal(7u, message.ConnectionId);
@@ -85,6 +85,17 @@ public sealed class RecordLayerTests
         Assert.Equal(plaintext, DecryptDirectly(EpochSecret(0), packetNumber, datagram.AsSpan(0, written)));
     }
 
+    [Fact]
+    public void a1_sealing_more_than_1168_plaintext_bytes_throws()
+    {
+        var datagram = new byte[1300];
+        RecordDirection direction = RecordDirection.Create(Secret);
+        using RecordSealer sealer = direction.NewSealer();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => sealer.Seal(7, Plaintext(1169, 4), datagram));
+        Assert.Equal(1200, sealer.Seal(7, Plaintext(1168, 4), datagram));
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
@@ -92,12 +103,12 @@ public sealed class RecordLayerTests
     [InlineData(15)]
     [InlineData(16)]
     [InlineData(700)]
-    [InlineData(1215)]
-    [InlineData(1216)]
-    [InlineData(1231)]
+    [InlineData(1183)]
+    [InlineData(1184)]
+    [InlineData(1199)]
     public void DropsTamperedAndReplayed(int changedByte)
     {
-        byte[] plaintext = Plaintext(1200, 2);
+        byte[] plaintext = Plaintext(1168, 2);
         byte[] datagram = SealAt(0, plaintext);
         byte[] tampered = (byte[])datagram.Clone();
         tampered[changedByte] ^= 0x01;
@@ -225,7 +236,7 @@ public sealed class RecordLayerTests
     [Fact]
     public void SteadyStateAllocatesNothing()
     {
-        byte[] plaintext = Plaintext(1200, 3);
+        byte[] plaintext = Plaintext(1168, 3);
         var datagram = new byte[SecureLimits.MaxDatagram];
         var opened = new byte[1200];
         RecordDirection direction = RecordDirection.Create(Secret);
