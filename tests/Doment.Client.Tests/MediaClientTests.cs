@@ -43,7 +43,12 @@ public sealed class MediaClientTests
         Assert.Equal(0, result.ExitCode);
         Assert.True(result.Accepted);
         Assert.True(result.Ended);
-        Assert.Equal(600, result.Complete);
+
+        // On the real clock a starved host skips a frame instead of queueing it: the message tells a skip from a loss.
+        Assert.True(
+            result.Complete == 600,
+            $"complete {result.Complete}, incomplete {result.Incomplete}, congestionSkips {result.CongestionSkips}, referenceLost {result.ReferenceLost}, ringDrops {result.RingDrops}"
+        );
         Assert.Equal(0, result.Incomplete);
         Assert.Equal(0, result.Corrupt);
         Assert.Equal("udp", result.Transport);
