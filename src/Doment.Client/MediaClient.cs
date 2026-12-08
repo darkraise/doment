@@ -574,6 +574,12 @@ internal sealed class MediaClient(
             ProbesAnswered = _probesAnswered,
             MinRoundTripNs = _probesAnswered > 0 ? _minRoundTripNs : null,
             Timeline = media.Timeline.Summarize(end, requested.Frames),
+            Transport = _stream is null ? "udp" : "tcp",
+            KeyFrames = _transport.KeyFrames,
+            RecoveryFrames = _transport.RecoveryFrames,
+            FecRecoveredFrames = _transport.FecRecoveredFrames,
+            ReferenceLost = _transport.ReferenceLost,
+            CongestionSkips = _congestionSkips,
         };
         return new ClientResult(
             session,
@@ -595,12 +601,12 @@ internal sealed class MediaClient(
             failure,
             _untrustedKey,
             _noCommonSuite,
-            _stream is null ? "udp" : "tcp",
-            _transport.KeyFrames,
-            _transport.RecoveryFrames,
-            _transport.FecRecoveredFrames,
-            _transport.ReferenceLost,
-            _congestionSkips
+            report.Transport,
+            report.KeyFrames,
+            report.RecoveryFrames,
+            report.FecRecoveredFrames,
+            report.ReferenceLost,
+            report.CongestionSkips
         );
     }
 

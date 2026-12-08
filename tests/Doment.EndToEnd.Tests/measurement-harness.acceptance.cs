@@ -343,7 +343,8 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         );
     }
 
-    private static readonly string[] ThirteenFields =
+    // The thirteen fields of measurement-harness A12, then the six the media transport spec adds (section 10).
+    private static readonly string[] SummaryFields =
     [
         "session",
         "peer",
@@ -358,6 +359,12 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         "ringDrops",
         "rejected",
         "ended",
+        "transport",
+        "keyFrames",
+        "recoveryFrames",
+        "fecRecoveredFrames",
+        "referenceLost",
+        "congestionSkips",
     ];
 
     [Fact]
@@ -380,7 +387,7 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
             string line = Assert.Single(result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries));
             using JsonDocument document = JsonDocument.Parse(line);
             Assert.Equal(
-                ThirteenFields.Order(StringComparer.Ordinal),
+                SummaryFields.Order(StringComparer.Ordinal),
                 document.RootElement.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)
             );
         }

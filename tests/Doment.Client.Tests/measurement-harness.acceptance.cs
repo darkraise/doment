@@ -291,6 +291,12 @@ public sealed class MeasurementHarnessAcceptance
         "clock",
         "stages",
         "delivery",
+        "transport",
+        "keyFrames",
+        "recoveryFrames",
+        "fecRecoveredFrames",
+        "referenceLost",
+        "congestionSkips",
     ];
 
     private static readonly string[] ClockFields =

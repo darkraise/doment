@@ -464,6 +464,12 @@ public sealed class ClientSessionTests
                     "ringDrops",
                     "rejected",
                     "ended",
+                    "transport",
+                    "keyFrames",
+                    "recoveryFrames",
+                    "fecRecoveredFrames",
+                    "referenceLost",
+                    "congestionSkips",
                 ],
                 root.EnumerateObject().Select(p => p.Name)
             );

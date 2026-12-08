@@ -88,7 +88,8 @@ public sealed class HarnessReportTests
                 + "clock:{offsetNs:n,boundNs:n,maxBoundNs:n,probesSent:n,probesAnswered:n,minRoundTripNs:null},"
                 + $"stages:{{encode:{stats},send:{stats},receive:{none},decode:{stats},present:{stats},endToEnd:{stats}}},"
                 + "delivery:{captured:n,skipped:n,shown:n,onTime:n,late:n,untimed:n,dropped:n,ringDrops:null,encodeFailed:n,"
-                + "lostInNetwork:n,decodeFailed:n,replaced:n,refreshes:n,duplicated:n}}",
+                + "lostInNetwork:n,decodeFailed:n,replaced:n,refreshes:n,duplicated:n},"
+                + "transport:s,keyFrames:n,recoveryFrames:n,fecRecoveredFrames:n,referenceLost:n,congestionSkips:n}",
             Shape(root)
         );
         Assert.StartsWith("{\"schema\":\"doment-harness-report/1\",", text, StringComparison.Ordinal);
@@ -98,6 +99,36 @@ public sealed class HarnessReportTests
         Assert.Equal(150, root.GetProperty("clock").GetProperty("maxBoundNs").GetInt64());
         Assert.Equal(20, root.GetProperty("stages").GetProperty("encode").GetProperty("p99Ns").GetInt64());
         Assert.Equal(598, root.GetProperty("delivery").GetProperty("onTime").GetInt64());
+    }
+
+    [Fact]
+    public void CarriesTransportCounters()
+    {
+        HarnessReportModel model = Model([]) with
+        {
+            Transport = "tcp",
+            KeyFrames = 2,
+            RecoveryFrames = 3,
+            FecRecoveredFrames = 4,
+            ReferenceLost = 5,
+            CongestionSkips = 6,
+        };
+
+        (string text, JsonElement root) = Write(model, frames: true);
+
+        Assert.Equal("tcp", root.GetProperty("transport").GetString());
+        Assert.Equal(2, root.GetProperty("keyFrames").GetInt64());
+        Assert.Equal(3, root.GetProperty("recoveryFrames").GetInt64());
+        Assert.Equal(4, root.GetProperty("fecRecoveredFrames").GetInt64());
+        Assert.Equal(5, root.GetProperty("referenceLost").GetInt64());
+        Assert.Equal(6, root.GetProperty("congestionSkips").GetInt64());
+        Assert.EndsWith(
+            ",\"transport\":\"tcp\",\"keyFrames\":2,\"recoveryFrames\":3,\"fecRecoveredFrames\":4,\"referenceLost\":5,"
+                + "\"congestionSkips\":6,\"frames\":[]}",
+            text,
+            StringComparison.Ordinal
+        );
+        Assert.Equal("udp", Write(Model([]), frames: false).Root.GetProperty("transport").GetString());
     }
 
     [Fact]

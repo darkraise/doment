@@ -34,8 +34,8 @@ public sealed record ClientResult(
     long CongestionSkips = 0
 )
 {
-    // One line, the thirteen fields in the spec's order; ExitCode, Busy, Report, Failure, UntrustedKey, NoCommonSuite and
-    // the fields after it are not written.
+    // One line: the thirteen fields in the spec's order, then the six transport fields; ExitCode, Busy, Report, Failure,
+    // UntrustedKey and NoCommonSuite are not written.
     public string ToJson()
     {
         using var stream = new MemoryStream();
@@ -61,6 +61,12 @@ public sealed record ClientResult(
 
             json.WriteEndObject();
             json.WriteBoolean("ended", Ended);
+            json.WriteString("transport", Transport);
+            json.WriteNumber("keyFrames", KeyFrames);
+            json.WriteNumber("recoveryFrames", RecoveryFrames);
+            json.WriteNumber("fecRecoveredFrames", FecRecoveredFrames);
+            json.WriteNumber("referenceLost", ReferenceLost);
+            json.WriteNumber("congestionSkips", CongestionSkips);
             json.WriteEndObject();
         }
 

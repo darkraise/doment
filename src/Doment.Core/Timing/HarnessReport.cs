@@ -42,6 +42,18 @@ public sealed record HarnessReportModel
     public long? MinRoundTripNs { get; init; }
 
     public required TimelineSummary Timeline { get; init; }
+
+    public string Transport { get; init; } = "udp";
+
+    public long KeyFrames { get; init; }
+
+    public long RecoveryFrames { get; init; }
+
+    public long FecRecoveredFrames { get; init; }
+
+    public long ReferenceLost { get; init; }
+
+    public long CongestionSkips { get; init; }
 }
 
 public static class HarnessReport
@@ -118,6 +130,13 @@ public static class HarnessReport
         json.WriteNumber("refreshes", t.Refreshes);
         json.WriteNumber("duplicated", t.Duplicated);
         json.WriteEndObject();
+
+        json.WriteString("transport", model.Transport);
+        json.WriteNumber("keyFrames", model.KeyFrames);
+        json.WriteNumber("recoveryFrames", model.RecoveryFrames);
+        json.WriteNumber("fecRecoveredFrames", model.FecRecoveredFrames);
+        json.WriteNumber("referenceLost", model.ReferenceLost);
+        json.WriteNumber("congestionSkips", model.CongestionSkips);
 
         if (frames)
         {

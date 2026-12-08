@@ -765,6 +765,7 @@ public sealed class WalkingSkeletonAcceptance
         }
     }
 
+    // The thirteen fields of walking-skeleton A24, then the six the media transport spec adds (section 10).
     private static readonly string[] Fields =
     [
         "session",
@@ -780,6 +781,12 @@ public sealed class WalkingSkeletonAcceptance
         "ringDrops",
         "rejected",
         "ended",
+        "transport",
+        "keyFrames",
+        "recoveryFrames",
+        "fecRecoveredFrames",
+        "referenceLost",
+        "congestionSkips",
     ];
 
     private static void AssertSummary(ClientResult result)
@@ -793,7 +800,7 @@ public sealed class WalkingSkeletonAcceptance
             Fields.Order(StringComparer.Ordinal),
             root.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)
         );
-        Assert.Equal(13, root.EnumerateObject().Count());
+        Assert.Equal(19, root.EnumerateObject().Count());
         Assert.Matches("^[0-9a-f]{8}$", root.GetProperty("session").GetString());
         Assert.Matches(@"^\d+\.\d+\.\d+\.\d+:\d+$", root.GetProperty("peer").GetString());
         foreach (
@@ -807,6 +814,11 @@ public sealed class WalkingSkeletonAcceptance
                 "corrupt",
                 "outOfOrder",
                 "ringDrops",
+                "keyFrames",
+                "recoveryFrames",
+                "fecRecoveredFrames",
+                "referenceLost",
+                "congestionSkips",
             }
         )
         {
@@ -816,6 +828,7 @@ public sealed class WalkingSkeletonAcceptance
         Assert.True(root.GetProperty("accepted").ValueKind is JsonValueKind.True or JsonValueKind.False);
         Assert.True(root.GetProperty("ended").ValueKind is JsonValueKind.True or JsonValueKind.False);
         Assert.Equal(JsonValueKind.Object, root.GetProperty("rejected").ValueKind);
+        Assert.Contains(root.GetProperty("transport").GetString(), new[] { "udp", "tcp" });
         long requested = root.GetProperty("requested").GetInt64();
         Assert.Equal(
             requested - root.GetProperty("complete").GetInt64() - root.GetProperty("incomplete").GetInt64(),
