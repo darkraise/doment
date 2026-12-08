@@ -71,7 +71,7 @@ public sealed class HostConnection : IDisposable
     internal long Denied { get; set; }
 
     // The connection's media-format session, while it has one.
-    internal MediaSession? Media { get; set; }
+    internal HostSession? Media { get; set; }
 
     // The connection's control stream once a Control datagram has arrived or a record was enqueued.
     internal ControlStream? Control => _control;

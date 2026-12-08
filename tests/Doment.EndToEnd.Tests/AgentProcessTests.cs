@@ -130,7 +130,7 @@ public sealed partial class AgentProcessTests(SimulationBuild build, PairedState
 
     // A client scripted message by message over a sealed connection on loopback, with the paired client's key. It
     // keeps its side of the control stream and sends no Feedback.
-    private sealed class ScriptedClient(SecureUdpClient secure) : IDisposable
+    internal sealed class ScriptedClient(SecureUdpClient secure) : IDisposable
     {
         private const int RecordHeaderBytes = 3;
         private readonly ControlStream _control = new(Stopwatch.Frequency);

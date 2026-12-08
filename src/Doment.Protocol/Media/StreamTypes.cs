@@ -1,5 +1,3 @@
-using Doment.Protocol.Skeleton;
-
 namespace Doment.Protocol.Media;
 
 public enum EndReason : byte
@@ -30,14 +28,12 @@ public readonly record struct StreamParameters(
 {
     public bool InBounds =>
         Frames is >= 1 and <= MediaLimits.MaxFrames
-        && FramesPerSecond is >= SkeletonLimits.MinFramesPerSecond and <= SkeletonLimits.MaxFramesPerSecond
-        && Width is >= 1 and <= SkeletonLimits.MaxSide
-        && Height is >= 1 and <= SkeletonLimits.MaxSide
+        && FramesPerSecond is >= MediaLimits.MinFramesPerSecond and <= MediaLimits.MaxFramesPerSecond
+        && Width is >= 1 and <= MediaLimits.MaxSide
+        && Height is >= 1 and <= MediaLimits.MaxSide
         && BitrateKbps >= MediaLimits.MinBitrateKbps
         && BitrateKbps <= MaxBitrateKbps
         && MaxBitrateKbps <= MediaLimits.MaxBitrateKbps;
-
-    public int FrameBytes => Width * Height * 4;
 }
 
 public static class MediaIdentifiers

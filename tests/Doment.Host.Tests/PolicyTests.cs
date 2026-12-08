@@ -11,7 +11,7 @@ public sealed class PolicyTests
 
     // Only a channel some entry point maps to can be refused on a route; the others take no type or record kind yet.
     public static TheoryData<Channel> RoutedChannels =>
-        [.. MessageRouter.MediaEntryPoints.Values.Concat(MessageRouter.RecordEntryPoints.Values).Distinct().Order()];
+        [.. MessageRouter.EntryPoints.Values.Concat(MessageRouter.RecordEntryPoints.Values).Distinct().Order()];
 
     [Theory]
     [MemberData(nameof(RoutedChannels))]
@@ -20,7 +20,7 @@ public sealed class PolicyTests
         var policy = new PolicyDecisionPoint((_, channel) => channel != refused, [Device]);
         var router = new MessageRouter(policy);
         var connection = new HostConnection(Device);
-        foreach ((MediaType type, Channel mapped) in MessageRouter.MediaEntryPoints)
+        foreach ((MediaType type, Channel mapped) in MessageRouter.EntryPoints)
         {
             RouteOutcome outcome = router.Route(type, connection, out Channel channel);
 
@@ -38,7 +38,7 @@ public sealed class PolicyTests
 
         if (refused is not (Channel.Control or Channel.Video))
         {
-            Assert.DoesNotContain(refused, MessageRouter.MediaEntryPoints.Values);
+            Assert.DoesNotContain(refused, MessageRouter.EntryPoints.Values);
             Assert.DoesNotContain(refused, MessageRouter.RecordEntryPoints.Values);
         }
     }
@@ -79,9 +79,8 @@ public sealed class PolicyTests
     {
         foreach (MediaType type in Enum.GetValues<MediaType>())
         {
-            int places =
-                (MessageRouter.MediaEntryPoints.ContainsKey(type) ? 1 : 0) + MessageRouter.MediaHostSent.Count(t => t == type);
-            Assert.True(places == 1, $"{type} is in {places} of MediaEntryPoints and MediaHostSent");
+            int places = (MessageRouter.EntryPoints.ContainsKey(type) ? 1 : 0) + MessageRouter.HostSent.Count(t => t == type);
+            Assert.True(places == 1, $"{type} is in {places} of EntryPoints and HostSent");
         }
 
         foreach (RecordKind kind in Enum.GetValues<RecordKind>())
@@ -95,13 +94,13 @@ public sealed class PolicyTests
         // client sends is what must be authorised; the host's own Control datagrams pass no route.
         const MediaType bothSidesSend = MediaType.Control;
         Assert.Equal(42, (byte)bothSidesSend);
-        Assert.Equal(Channel.Control, MessageRouter.MediaEntryPoints[bothSidesSend]);
-        Assert.DoesNotContain(bothSidesSend, MessageRouter.MediaHostSent);
+        Assert.Equal(Channel.Control, MessageRouter.EntryPoints[bothSidesSend]);
+        Assert.DoesNotContain(bothSidesSend, MessageRouter.HostSent);
 
         MediaType[] clientSent = [MediaType.Control, MediaType.Feedback, MediaType.Recover, MediaType.Probe, MediaType.Keepalive];
-        Assert.Equal(clientSent.Order(), MessageRouter.MediaEntryPoints.Keys.Order());
-        Assert.All(MessageRouter.MediaEntryPoints.Values, channel => Assert.Equal(Channel.Control, channel));
-        Assert.Equal([MediaType.Media, MediaType.Timing, MediaType.ProbeReply], MessageRouter.MediaHostSent.Order());
+        Assert.Equal(clientSent.Order(), MessageRouter.EntryPoints.Keys.Order());
+        Assert.All(MessageRouter.EntryPoints.Values, channel => Assert.Equal(Channel.Control, channel));
+        Assert.Equal([MediaType.Media, MediaType.Timing, MediaType.ProbeReply], MessageRouter.HostSent.Order());
 
         Assert.Equal([RecordKind.StreamRequest, RecordKind.Bye], MessageRouter.RecordEntryPoints.Keys.Order());
         Assert.Equal(Channel.Video, MessageRouter.RecordEntryPoints[RecordKind.StreamRequest]);
@@ -145,7 +144,7 @@ public sealed class PolicyTests
         Assert.Equal(RouteOutcome.Handled, router.AuthorizeRecord(RecordKind.StreamRequest, connection, out channel));
         Assert.Equal(Channel.Video, channel);
 
-        foreach (MediaType type in MessageRouter.MediaEntryPoints.Keys)
+        foreach (MediaType type in MessageRouter.EntryPoints.Keys)
         {
             Assert.Equal(RouteOutcome.Revoked, router.Route(type, connection, out channel));
             Assert.Equal(Channel.Control, channel);
@@ -167,7 +166,7 @@ public sealed class PolicyTests
         var router = new MessageRouter(policy);
         var connection = new HostConnection(Device);
 
-        foreach ((MediaType type, Channel mapped) in MessageRouter.MediaEntryPoints)
+        foreach ((MediaType type, Channel mapped) in MessageRouter.EntryPoints)
         {
             asked.Clear();
             Assert.Equal(RouteOutcome.Handled, router.Route(type, connection, out Channel channel));
@@ -176,7 +175,7 @@ public sealed class PolicyTests
         }
 
         policy.Remove(Device);
-        foreach (MediaType type in MessageRouter.MediaEntryPoints.Keys)
+        foreach (MediaType type in MessageRouter.EntryPoints.Keys)
         {
             Assert.Equal(RouteOutcome.Revoked, router.Route(type, connection, out Channel channel));
             Assert.Equal(Channel.Control, channel);
@@ -200,7 +199,7 @@ public sealed class PolicyTests
         var router = new MessageRouter(policy);
         var connection = new HostConnection(Device);
 
-        foreach (MediaType type in MessageRouter.MediaHostSent.Append((MediaType)41).Append((MediaType)50).Append((MediaType)255))
+        foreach (MediaType type in MessageRouter.HostSent.Append((MediaType)41).Append((MediaType)50).Append((MediaType)255))
         {
             Assert.Equal(RouteOutcome.Ignored, router.Route(type, connection, out Channel channel));
             Assert.Equal(default, channel);

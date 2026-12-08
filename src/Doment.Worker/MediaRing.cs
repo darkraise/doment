@@ -2,7 +2,6 @@ using System.Diagnostics;
 using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 
 namespace Doment.Worker;
 

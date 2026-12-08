@@ -841,17 +841,16 @@ public sealed class DeviceIdentitySessionsHostAcceptance
         // What a client sends in the media format: five inner types, all on Control, and two record kinds.
         Assert.Equal(
             new[] { MediaType.Control, MediaType.Feedback, MediaType.Recover, MediaType.Probe, MediaType.Keepalive }.Order(),
-            MessageRouter.MediaEntryPoints.Keys.Order()
+            MessageRouter.EntryPoints.Keys.Order()
         );
-        Assert.All(MessageRouter.MediaEntryPoints.Values, channel => Assert.Equal(Channel.Control, channel));
+        Assert.All(MessageRouter.EntryPoints.Values, channel => Assert.Equal(Channel.Control, channel));
         Assert.Equal([RecordKind.StreamRequest, RecordKind.Bye], MessageRouter.RecordEntryPoints.Keys.Order());
         Assert.Equal(Channel.Video, MessageRouter.RecordEntryPoints[RecordKind.StreamRequest]);
         Assert.Equal(Channel.Control, MessageRouter.RecordEntryPoints[RecordKind.Bye]);
         foreach (MediaType type in Enum.GetValues<MediaType>())
         {
-            int places =
-                (MessageRouter.MediaEntryPoints.ContainsKey(type) ? 1 : 0) + MessageRouter.MediaHostSent.Count(t => t == type);
-            Assert.True(places == 1, $"{type} is in {places} of MediaEntryPoints and MediaHostSent");
+            int places = (MessageRouter.EntryPoints.ContainsKey(type) ? 1 : 0) + MessageRouter.HostSent.Count(t => t == type);
+            Assert.True(places == 1, $"{type} is in {places} of EntryPoints and HostSent");
         }
 
         foreach (RecordKind kind in Enum.GetValues<RecordKind>())
@@ -863,7 +862,7 @@ public sealed class DeviceIdentitySessionsHostAcceptance
 
         Channel[] routed =
         [
-            .. MessageRouter.MediaEntryPoints.Values.Concat(MessageRouter.RecordEntryPoints.Values).Distinct().Order(),
+            .. MessageRouter.EntryPoints.Values.Concat(MessageRouter.RecordEntryPoints.Values).Distinct().Order(),
         ];
         Assert.Equal([Channel.Control, Channel.Video], routed);
         foreach (
@@ -894,7 +893,7 @@ public sealed class DeviceIdentitySessionsHostAcceptance
         using var connection = new HostConnection(device);
 
         // The endpoint acts on a type or record only when its route is Handled, so a refused one runs nothing.
-        foreach ((MediaType type, Channel mapped) in MessageRouter.MediaEntryPoints)
+        foreach ((MediaType type, Channel mapped) in MessageRouter.EntryPoints)
         {
             RouteOutcome outcome = router.Route(type, connection, out Channel channel);
 
@@ -910,7 +909,7 @@ public sealed class DeviceIdentitySessionsHostAcceptance
             Assert.Equal(mapped != refused, outcome == RouteOutcome.Handled);
         }
 
-        if (!MessageRouter.MediaEntryPoints.Values.Contains(refused) && !MessageRouter.RecordEntryPoints.Values.Contains(refused))
+        if (!MessageRouter.EntryPoints.Values.Contains(refused) && !MessageRouter.RecordEntryPoints.Values.Contains(refused))
         {
             Assert.Equal(Decision.Denied, policy.Authorize(device, refused));
         }

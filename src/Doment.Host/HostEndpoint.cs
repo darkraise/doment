@@ -9,7 +9,6 @@ using Doment.Core.Transport.Congestion;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Worker;
 
 namespace Doment.Host;
@@ -50,9 +49,8 @@ public sealed class HostEndpoint
     private readonly IReadinessWait? _readiness;
     private readonly List<IStreamConnection> _streamConnections = [];
     private readonly StreamAdmission _streams;
-    private readonly long[] _rejected = new long[(int)Rejection.AcceptMismatch + 1];
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
-    private readonly byte[] _control = new byte[SkeletonLimits.MaxDatagram];
+    private readonly byte[] _control = new byte[MediaLimits.MaxDatagram];
     private readonly byte[] _handshake = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _opened = new byte[SecureLimits.MaxDatagram];
     private readonly long[] _mediaRejected = new long[(int)MediaRejection.TimingOutcome + 1];
@@ -65,13 +63,8 @@ public sealed class HostEndpoint
     private long _clear;
     private long _unknownConnection;
     private long _handshakesDropped;
-    private long _receivedAt;
-    private HostSession? _session;
-    private HostSession? _lastSession;
-    private uint _lastClosedId;
-    private SocketAddress? _lastClosedPeer;
-    private MediaSession? _media;
-    private MediaSession? _lastMedia;
+    private HostSession? _media;
+    private HostSession? _lastMedia;
     private StreamEnded? _mediaEnded;
     private bool _priorityPrinted;
     private long _controlDue = long.MaxValue;
@@ -109,10 +102,6 @@ public sealed class HostEndpoint
         _admission = new HandshakeAdmission(clock);
         _streams = new StreamAdmission(clock.Frequency, clock.Now);
         _pairing = new HostPairing(socket, clock, log, security, _policy);
-        _router.Register(MessageType.Hello, OnHello);
-        _router.Register(MessageType.Keepalive, OnKeepalive);
-        _router.Register(MessageType.Probe, OnProbe);
-        _router.Register(MessageType.Bye, OnBye);
     }
 
     public HostRequests Requests { get; } = new();
@@ -120,8 +109,7 @@ public sealed class HostEndpoint
     // Every TCP connection the endpoint reads, for the readiness wait; the receive thread's to read.
     public IReadOnlyList<IStreamConnection> StreamConnections => _streamConnections;
 
-    public long? SenderSteadyAllocatedBytes =>
-        Volatile.Read(ref _lastMedia)?.SenderSteadyAllocatedBytes ?? Volatile.Read(ref _lastSession)?.SenderSteadyAllocatedBytes;
+    public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _lastMedia)?.SenderSteadyAllocatedBytes;
 
     public long? ReceiveSteadyAllocatedBytes =>
         Volatile.Read(ref _receiveSteadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
@@ -130,7 +118,7 @@ public sealed class HostEndpoint
     public void Run(CancellationToken stop)
     {
         // Larger than the largest valid datagram, so that a truncated oversized one fails the parser.
-        var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
+        var buffer = new byte[MediaLimits.MaxDatagram * 2];
         var from = new SocketAddress(_socket.LocalAddress.Family);
         try
         {
@@ -321,11 +309,6 @@ public sealed class HostEndpoint
     private void Stop()
     {
         _pairing.Stop();
-        if (_session is not null)
-        {
-            Close("stopped", stopping: true);
-        }
-
         if (_media is not null)
         {
             CloseMedia("stopped", stopping: true);
@@ -372,7 +355,7 @@ public sealed class HostEndpoint
     // first iteration after the session's 100th and 1,100th frame sent.
     private void MeasureSteady()
     {
-        object? active = (object?)_session ?? _media;
+        HostSession? active = _media;
         if (active is null || Volatile.Read(ref _receiveSteadyAllocatedBytes) >= 0)
         {
             return;
@@ -384,7 +367,7 @@ public sealed class HostEndpoint
             _allocatedAtSteadyFrom = -1;
         }
 
-        int sent = _session?.FramesSent ?? _media!.FramesSent;
+        int sent = active.FramesSent;
         if (_allocatedAtSteadyFrom < 0 && sent >= SteadyFrom)
         {
             _allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
@@ -400,15 +383,6 @@ public sealed class HostEndpoint
 #pragma warning disable CA1031 // A second failure while closing would hide the first, which is the cause.
     private void CloseAfterFailure()
     {
-        try
-        {
-            if (_session is not null)
-            {
-                Close("stopped", stopping: false);
-            }
-        }
-        catch (Exception) { }
-
         try
         {
             if (_media is not null)
@@ -786,34 +760,8 @@ public sealed class HostEndpoint
             return;
         }
 
-        // Wire format 0 runs over UDP only: its session sends datagrams to the peer's address.
-        if (stream is not null)
-        {
-            _mediaRejected[(int)MediaRejection.Version]++;
-            return;
-        }
-
-        Rejection rejection = SkeletonParser.Parse(plaintext, out SkeletonMessage message);
-        if (rejection != Rejection.None)
-        {
-            _rejected[(int)rejection]++;
-            return;
-        }
-
-        _receivedAt = receivedAt;
-        RouteOutcome outcome = _router.Route(message, connection, out Channel channel);
-        if (outcome == RouteOutcome.Denied)
-        {
-            connection.Denied++;
-            int n = SecureWriter.WriteDenied(_control, (byte)channel);
-            connection.Send(_control.AsSpan(0, n));
-        }
-        else if (outcome == RouteOutcome.Revoked)
-        {
-            int n = SecureWriter.WriteClosed(_control, RevokedReason);
-            connection.Send(_control.AsSpan(0, n));
-            End(connection, "revoked");
-        }
+        // Not version 1: the media parser names the rejection, `version` for a wire-format-0 datagram.
+        Media(plaintext, connection, receivedAt);
     }
 
     // A media-format plaintext: the type is authorised before anything it carries is used, and each control record
@@ -935,7 +883,7 @@ public sealed class HostEndpoint
 
     private void StreamRequest(StreamParameters parameters, HostConnection connection, ControlStream stream)
     {
-        if (_session is not null || _media is not null)
+        if (_media is not null)
         {
             StreamBusy(BusyReason.Busy, connection, stream);
             return;
@@ -949,7 +897,7 @@ public sealed class HostEndpoint
 
         // Before the stream's first Media record: until then the connection holds its starting bound.
         connection.Stream?.SetBufferBytes(StreamTransport.StreamBufferBytes(parameters));
-        var session = new MediaSession(connection, parameters, _links(), _socket, _clock, _scheduling);
+        var session = new HostSession(connection, parameters, _links(), _socket, _clock, _scheduling);
         MediaStartStatus status;
         try
         {
@@ -1012,109 +960,6 @@ public sealed class HostEndpoint
         }
     }
 
-    private void OnHello(in SkeletonMessage message, HostConnection connection) =>
-        Hello(message.Session, message.Parameters, connection.Peer!, connection);
-
-    private void OnKeepalive(in SkeletonMessage message, HostConnection connection)
-    {
-        if (SessionOf(connection, message.Session) is { } active)
-        {
-            active.LastHeard = _clock.Now;
-        }
-    }
-
-    private void OnProbe(in SkeletonMessage message, HostConnection connection)
-    {
-        if (SessionOf(connection, message.Session) is { } active)
-        {
-            active.LastHeard = _clock.Now;
-            ProbeReply(message, _receivedAt, connection);
-        }
-    }
-
-    private void OnBye(in SkeletonMessage message, HostConnection connection)
-    {
-        if (SessionOf(connection, message.Session) is not null)
-        {
-            Close("bye", stopping: false);
-        }
-    }
-
-    private HostSession? SessionOf(HostConnection connection, uint id) =>
-        _session is { } active && ReferenceEquals(active.Connection, connection) && active.Id == id ? active : null;
-
-    private void Hello(uint id, StreamParameters parameters, SocketAddress from, HostConnection connection)
-    {
-        if (_lastClosedPeer is not null && id == _lastClosedId && from.Equals(_lastClosedPeer))
-        {
-            return;
-        }
-
-        if (_session is { } active)
-        {
-            if (active.IsFrom(id, from) && ReferenceEquals(active.Connection, connection))
-            {
-                active.LastHeard = _clock.Now;
-                Accept(active.Id, active.Parameters, connection);
-            }
-            else
-            {
-                Busy(id, BusyReason.Busy, from, connection);
-            }
-
-            return;
-        }
-
-        if (!parameters.InBounds)
-        {
-            Busy(id, BusyReason.OutOfRange, from, connection);
-            return;
-        }
-
-        IMediaLink link = _links();
-        MediaStartStatus status;
-        SocketAddress peer = connection.Peer!;
-        try
-        {
-            status = link.Start(
-                new CaptureFormat(parameters.Width, parameters.Height, parameters.FramesPerSecond),
-                parameters.Frames,
-                parameters.FrameBytes
-            );
-            if (status == MediaStartStatus.Ok)
-            {
-                Accept(id, parameters, connection);
-            }
-        }
-        catch
-        {
-            link.Dispose();
-            throw;
-        }
-
-        if (status != MediaStartStatus.Ok)
-        {
-            link.Dispose();
-            Busy(
-                id,
-                status == MediaStartStatus.Unsupported ? BusyReason.OutOfRange : BusyReason.CaptureUnavailable,
-                from,
-                connection
-            );
-            return;
-        }
-
-        HostSession session = HostSession.Open(id, peer, parameters, link, _socket, _clock, connection);
-        _session = session;
-        Volatile.Write(ref _lastSession, session);
-        _log.WriteLine(
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"session {id:x8} open peer {session.PeerText} {parameters.Width}x{parameters.Height} fps {parameters.FramesPerSecond} frames {parameters.Frames}"
-            )
-        );
-    }
-
     private void Poll()
     {
         while (Requests.TryTake(out HostRequest? request))
@@ -1122,7 +967,6 @@ public sealed class HostEndpoint
             Serve(request!);
         }
 
-        PollSession();
         PollMedia();
         PollControl();
         PollConnections();
@@ -1203,30 +1047,6 @@ public sealed class HostEndpoint
         return removed.Status == KeyStoreStatus.Ok
             ? new RevokeReply(RevokeOutcome.Revoked, sessions, entry, null, null)
             : new RevokeReply(RevokeOutcome.ListNotWritten, sessions, entry, removed.Path, removed.Detail);
-    }
-
-    private void PollSession()
-    {
-        if (_session is not { } active)
-        {
-            return;
-        }
-
-        if (active.Failure is not null)
-        {
-            // Close rethrows the sender's failure.
-            Close("stopped", stopping: false);
-        }
-
-        active.ReportWorker(_log);
-        if (active.NoBye)
-        {
-            Close("no-bye", stopping: false);
-        }
-        else if (!active.WorkerEnded && _clock.Now - active.LastHeard >= 3 * _clock.Frequency)
-        {
-            Close("client-lost", stopping: false);
-        }
     }
 
     // The media session's timed rules (spec section 7): any opened datagram is liveness until the stream has ended;
@@ -1356,8 +1176,7 @@ public sealed class HostEndpoint
             _ => "increase",
         };
 
-    private bool HasSession(HostConnection connection) =>
-        ReferenceEquals(_session?.Connection, connection) || ReferenceEquals(_media?.Connection, connection);
+    private bool HasSession(HostConnection connection) => ReferenceEquals(_media?.Connection, connection);
 
     // A connection with a session closes only with its session, under the session's rules.
     private void PollConnections()
@@ -1402,36 +1221,10 @@ public sealed class HostEndpoint
 
     // Throws the sender's failure once the session is closed; a failed sender closes the session as stopped, also
     // when a Bye arrives before Poll has seen the failure. The sender's failure is the cause, so it wins over one the
-    // close itself raises.
-    private void Close(string end, bool stopping)
-    {
-        HostSession active = _session!;
-        _session = null;
-        _lastClosedId = active.Id;
-        _lastClosedPeer = active.Peer;
-        ExceptionDispatchInfo? failure = active.Failure;
-        string ended = failure is null ? end : "stopped";
-        try
-        {
-            active.Close(ended, stopping, _rejected, _log, _control);
-        }
-        catch when (active.Failure is not null) { }
-        finally
-        {
-            active.Dispose();
-            if (active.Connection is { } connection)
-            {
-                CloseConnection(connection, ended);
-            }
-        }
-
-        (failure ?? active.Failure)?.Throw();
-    }
-
-    // As Close, for the media session. stopping: one StreamEnd with reason stopped goes out and no Bye is awaited.
+    // close itself raises. stopping: one StreamEnd with reason stopped goes out and no Bye is awaited.
     private void CloseMedia(string end, bool stopping)
     {
-        MediaSession active = _media!;
+        HostSession active = _media!;
         _media = null;
         _mediaEnded = null;
         HostConnection connection = active.Connection;
@@ -1460,11 +1253,7 @@ public sealed class HostEndpoint
 
     private void End(HostConnection connection, string end)
     {
-        if (ReferenceEquals(_session?.Connection, connection))
-        {
-            Close(end, stopping: false);
-        }
-        else if (ReferenceEquals(_media?.Connection, connection))
+        if (ReferenceEquals(_media?.Connection, connection))
         {
             CloseMedia(end, stopping: false);
         }
@@ -1583,27 +1372,6 @@ public sealed class HostEndpoint
             HandshakeLine.Failed => "failed",
             _ => "expired",
         };
-
-    private void Accept(uint id, StreamParameters parameters, HostConnection connection)
-    {
-        int n = SkeletonWriter.WriteAccept(_control, id, parameters);
-        connection.Send(_control.AsSpan(0, n));
-    }
-
-    private void ProbeReply(in SkeletonMessage probe, long receivedAt, HostConnection connection)
-    {
-        ulong t2 = (ulong)Nanoseconds.FromTicks(receivedAt, _clock.Frequency);
-        ulong t3 = (ulong)Nanoseconds.FromTicks(_clock.Now, _clock.Frequency);
-        int n = SkeletonWriter.WriteProbeReply(_control, probe.Session, probe.ProbeSequence, probe.T1, t2, t3);
-        connection.Send(_control.AsSpan(0, n));
-    }
-
-    private void Busy(uint id, BusyReason reason, SocketAddress to, HostConnection connection)
-    {
-        int n = SkeletonWriter.WriteBusy(_control, id, reason);
-        connection.Send(_control.AsSpan(0, n));
-        _log.WriteLine(string.Create(CultureInfo.InvariantCulture, $"busy {(int)reason} peer {HostSession.Format(to)}"));
-    }
 
     private static bool IsVersion1(ReadOnlySpan<byte> datagram) =>
         datagram.Length >= SecureLimits.HeaderBytes && datagram[0] == 0x44 && datagram[1] == 0x4D && datagram[2] == 1;

@@ -1,5 +1,3 @@
-using Doment.Protocol.Media;
-
 namespace Doment.Simulation.Tests;
 
 public sealed class PatternTests
@@ -36,20 +34,5 @@ public sealed class PatternTests
         Assert.True(SyntheticPattern.Verify(2, 3, 1, frame));
         frame[^1] ^= 0x80;
         Assert.False(SyntheticPattern.Verify(2, 3, 1, frame));
-    }
-
-    [Fact]
-    public void VerifyingSinkReportsCorrupt()
-    {
-        var sink = new VerifyingSink(new StreamParameters(10, 60, Side, Side));
-        var frame = new byte[Bytes];
-        SyntheticPattern.Fill(3, Side, Side, frame);
-
-        Assert.True(sink.Frame(3, frame));
-
-        byte[] changed = (byte[])frame.Clone();
-        changed[100] ^= 0xFF;
-        Assert.False(sink.Frame(3, changed));
-        Assert.False(sink.Frame(3, frame.AsSpan(0, Bytes - 4)));
     }
 }

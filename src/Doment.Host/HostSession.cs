@@ -3,100 +3,95 @@ using System.Net;
 using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
 using Doment.Core.Security;
-using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Core.Transport.Congestion;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Worker;
 
 namespace Doment.Host;
 
-// One streaming session. The endpoint's receive thread calls every public member; the sender thread only streams
-// fragments, then repeats End and raises NoBye. A session of a sealed connection seals every datagram: the sender
-// thread with its own sealer, the receive thread through the connection.
+// What a StreamEnd record reports.
+internal readonly record struct StreamEnded(
+    uint FramesSent,
+    uint RingDrops,
+    uint EncodeFailures,
+    uint CongestionSkips,
+    EndReason Reason
+);
+
+// One streaming session in the media format. Its sender thread is the only caller of the HostTransport once the
+// thread has started: it takes leases and outcomes from the link, paces and seals every Media and Timing packet and
+// passes encoder requests to the link. The endpoint's receive thread calls the public members; what the two threads
+// hand each other goes through preallocated queues under one lock.
 internal sealed class HostSession : IDisposable
 {
-    private const int EndRepeats = 10;
     private const int SteadyFrom = 100;
     private const int SteadyTo = 1100;
-    private static readonly TimeSpan TakeTimeout = TimeSpan.FromMilliseconds(100);
+    private const int KeyFrameFactor = 4;
+
+    // Feedback arrives every 20 ms and the sender drains within a pacer wait or an idle take, so the queue holds a
+    // few entries at most; more than this many means the sender has stopped.
+    private const int PostedEntries = 128;
+
+    // How long the sender waits for a lease with nothing to send, before it reads what the receive thread posted.
+    private static readonly TimeSpan IdleTake = TimeSpan.FromMilliseconds(1);
 
     private readonly IMediaLink _link;
     private readonly IDatagramSocket _socket;
+    private readonly IStreamConnection? _stream;
     private readonly IMonotonicClock _clock;
+    private readonly IMediaThreadScheduling? _scheduling;
+    private readonly HostTransport _transport;
     private readonly CancellationTokenSource _senderStop = new();
-    private readonly byte[] _senderBuffer = new byte[SkeletonLimits.MaxDatagram];
-    private readonly byte[] _sealedBuffer = new byte[SecureLimits.MaxDatagram];
     private readonly Thread _sender;
+    private readonly byte[] _plaintext = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _sealed = new byte[SecureLimits.MaxDatagram];
+    private readonly byte[] _taken = new byte[MediaLimits.MaxPlaintext];
+
+    // A monitor, not a Lock: a Lock's first contended entry allocates its wait event on the waiting thread, which may
+    // be in its steady state by then.
+    private readonly object _gate = new();
+    private readonly Posted[] _posted = new Posted[PostedEntries];
+    private readonly byte[] _postedBytes = new byte[PostedEntries * MediaLimits.MaxPlaintext];
+    private int _postedHead;
+    private int _postedCount;
+    private long _postsDropped;
+    private bool _senderDone;
+    private RateChange _rate;
+    private bool _hasRate;
+    private StreamEnded _ended;
+    private bool _hasEnded;
+
     private int _framesSent;
+    private int _priority;
     private int _workerReason;
-    private bool _noBye;
     private bool _workerReported;
+    private bool _halted;
+    private int _streamClosed;
     private long _steadyAllocatedBytes = -1;
     private ExceptionDispatchInfo? _failure;
 
-    private HostSession(
-        uint id,
-        SocketAddress peer,
-        StreamParameters parameters,
+    public HostSession(
+        HostConnection connection,
+        StreamParameters granted,
         IMediaLink link,
         IDatagramSocket socket,
         IMonotonicClock clock,
-        HostConnection connection
+        IMediaThreadScheduling? scheduling
     )
     {
-        Id = id;
         Connection = connection;
-        Peer = peer;
-        PeerText = Format(peer);
-        Parameters = parameters;
+        Granted = granted;
         _link = link;
         _socket = socket;
+        _stream = connection.Stream;
         _clock = clock;
-        LastHeard = clock.Now;
+        _scheduling = scheduling;
+        _transport = new HostTransport(
+            new HostTransportSettings(granted, ErrorCorrection: _stream is null, clock.Frequency, SlotBytes(granted))
+        );
         _sender = new Thread(Send) { IsBackground = true, Name = "doment-host-sender" };
-    }
-
-    public uint Id { get; }
-
-    public HostConnection Connection { get; }
-
-    public SocketAddress Peer { get; }
-
-    public string PeerText { get; }
-
-    public StreamParameters Parameters { get; }
-
-    public long LastHeard { get; set; }
-
-    public bool WorkerEnded => Volatile.Read(ref _workerReason) != 0;
-
-    public bool NoBye => Volatile.Read(ref _noBye);
-
-    // What ended the sender thread abnormally (a send that failed for a reason other than loss), for the receive
-    // thread to close the session and rethrow.
-    public ExceptionDispatchInfo? Failure => Volatile.Read(ref _failure);
-
-    // Published by the sender thread after each frame's last fragment.
-    public int FramesSent => Volatile.Read(ref _framesSent);
-
-    public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
-
-    // The link has started; the caller has sent the Accept, so the client sees it before any fragment.
-    public static HostSession Open(
-        uint id,
-        SocketAddress peer,
-        StreamParameters parameters,
-        IMediaLink link,
-        IDatagramSocket socket,
-        IMonotonicClock clock,
-        HostConnection connection
-    )
-    {
-        var session = new HostSession(id, peer, parameters, link, socket, clock, connection);
-        session._sender.Start();
-        return session;
     }
 
     public static string Format(SocketAddress address)
@@ -108,7 +103,81 @@ internal sealed class HostSession : IDisposable
         return any.Create(address).ToString() ?? string.Empty;
     }
 
-    public bool IsFrom(uint id, SocketAddress from) => id == Id && from.Equals(Peer);
+    public HostConnection Connection { get; }
+
+    public StreamParameters Granted { get; }
+
+    // StreamEnd is on the control stream.
+    public bool EndEnqueued { get; set; }
+
+    // When the client had acknowledged everything up to StreamEnd, for the no-bye rule.
+    public long? EndAcknowledgedAt { get; set; }
+
+    // What ended the sender thread abnormally, for the receive thread to close the session and rethrow.
+    public ExceptionDispatchInfo? Failure => Volatile.Read(ref _failure);
+
+    // The TCP connection refused a Media or Timing record because it is closed.
+    public bool StreamClosed => Volatile.Read(ref _streamClosed) == 1;
+
+    // Published by the sender thread after each frame's Timing.
+    public int FramesSent => Volatile.Read(ref _framesSent);
+
+    public long? SenderSteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
+
+    // What the sender thread's Raise returned; null before it ran and without a scheduling seam.
+    public SchedulingResult? Priority =>
+        Volatile.Read(ref _priority) switch
+        {
+            1 => SchedulingResult.Raised,
+            2 => SchedulingResult.NotPermitted,
+            _ => null,
+        };
+
+    // A key frame at the granted maximum bitrate and frame rate: the size of a ring slot and of the transport's.
+    public static int SlotBytes(StreamParameters granted) =>
+        (int)Math.Min(MediaLimits.MaxFrameBytes, KeyFrameFactor * ((long)granted.MaxBitrateKbps * 125 / granted.FramesPerSecond));
+
+    // The transport's first request carries the encoder's target, which the link needs before it encodes a frame.
+    public MediaStartStatus StartLink()
+    {
+        Requests(_clock.Now);
+        return _link.Start(
+            new CaptureFormat(Granted.Width, Granted.Height, Granted.FramesPerSecond),
+            Granted.Frames,
+            SlotBytes(Granted)
+        );
+    }
+
+    public void Start() => _sender.Start();
+
+    // A sealed datagram the receive thread sent on this connection: the sender thread records it in the send history.
+    public void Sent(ulong packetNumber, int sealedBytes) => Post(packetNumber, sealedBytes, default);
+
+    // A Feedback or Recover plaintext for the sender thread, which applies it after every send posted before it.
+    public void Post(ReadOnlySpan<byte> plaintext) => Post(0, 0, plaintext);
+
+    public bool TryTakeRateChange(out RateChange change)
+    {
+        lock (_gate)
+        {
+            change = _rate;
+            bool had = _hasRate;
+            _hasRate = false;
+            return had;
+        }
+    }
+
+    // What the sender thread reports once it has sent the link's last frame; true once.
+    public bool TryTakeEnded(out StreamEnded ended)
+    {
+        lock (_gate)
+        {
+            ended = _ended;
+            bool had = _hasEnded;
+            _hasEnded = false;
+            return had;
+        }
+    }
 
     public void ReportWorker(TextWriter log)
     {
@@ -125,37 +194,34 @@ internal sealed class HostSession : IDisposable
         }
     }
 
-    // stopping: the endpoint is shutting down, so one End with reason Stopped goes out and no Bye is awaited.
-    public void Close(string end, bool stopping, Span<long> rejected, TextWriter log, Span<byte> buffer)
+    // Stops the sender thread and the link. Returns the counts of a StreamEnd with reason stopped.
+    public StreamEnded Halt()
     {
-        _senderStop.Cancel();
-        _sender.Join();
-        _link.Stop();
-        while (_link.Take(TimeSpan.Zero, CancellationToken.None, out RingLease lease) is RingTake.Lease or RingTake.Outcome)
+        if (!_halted)
         {
-            _link.Release(lease);
+            _halted = true;
+            _senderStop.Cancel();
+            _sender.Join();
+
+            _link.Stop();
+            while (_link.Take(TimeSpan.Zero, CancellationToken.None, out RingLease lease) is RingTake.Lease or RingTake.Outcome)
+            {
+                _link.Release(lease);
+            }
+
+            if (Volatile.Read(ref _workerReason) == 0)
+            {
+                Volatile.Write(ref _workerReason, (int)(_link.EndReason ?? EndReason.Stopped));
+            }
         }
 
-        EndReason worker = _link.EndReason ?? EndReason.Stopped;
-        if (Volatile.Read(ref _workerReason) == 0)
-        {
-            Volatile.Write(ref _workerReason, (int)worker);
-        }
+        // The sender thread has ended, so its transport is read here.
+        return Counts(EndReason.Stopped);
+    }
 
-        int framesSent = Volatile.Read(ref _framesSent);
-        if (stopping)
-        {
-            int n = SkeletonWriter.WriteEnd(
-                buffer,
-                Id,
-                (uint)framesSent,
-                (uint)_link.RingDrops,
-                (uint)_link.EncodeFailures,
-                EndReason.Stopped
-            );
-            Connection.Send(buffer[..n]);
-        }
-
+    // The session's close line and what was rejected since the last one; Halt has run.
+    public void Report(string end, Span<long> rejected, TextWriter log)
+    {
         ReportWorker(log);
         long total = 0;
         foreach (long count in rejected)
@@ -163,10 +229,11 @@ internal sealed class HostSession : IDisposable
             total += count;
         }
 
+        var worker = (EndReason)Volatile.Read(ref _workerReason);
         log.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"session {Id:x8} close peer {PeerText} frames {framesSent} ringDrops {_link.RingDrops} encodeFailed {_link.EncodeFailures} recreated {_link.Recreations} rejected {total} end {end} worker {worker.Identifier()}"
+                $"session {Connection.Id:x8} close peer {Connection.PeerText} frames {_transport.FramesSent} ringDrops {_link.RingDrops} encodeFailed {_link.EncodeFailures} recreated {_link.Recreations} rejected {total} end {end} worker {worker.Identifier()}"
             )
         );
         for (int i = 0; i < rejected.Length; i++)
@@ -174,12 +241,24 @@ internal sealed class HostSession : IDisposable
             if (rejected[i] > 0)
             {
                 log.WriteLine(
-                    string.Create(CultureInfo.InvariantCulture, $"rejected {((Rejection)i).Identifier()} {rejected[i]}")
+                    string.Create(CultureInfo.InvariantCulture, $"rejected {((MediaRejection)i).Identifier()} {rejected[i]}")
                 );
             }
         }
 
         rejected.Clear();
+        long dropped;
+        lock (_gate)
+        {
+            dropped = _postsDropped;
+        }
+
+        if (dropped > 0)
+        {
+            log.WriteLine(
+                string.Create(CultureInfo.InvariantCulture, $"session {Connection.Id:x8} sender queue dropped {dropped}")
+            );
+        }
     }
 
     public void Dispose()
@@ -188,10 +267,51 @@ internal sealed class HostSession : IDisposable
         _senderStop.Dispose();
     }
 
+    private void Post(ulong packetNumber, int sealedBytes, ReadOnlySpan<byte> plaintext)
+    {
+        long now = _clock.Now;
+        lock (_gate)
+        {
+            // Nothing reads the queue once the sender has sent its last packet.
+            if (_senderDone)
+            {
+                return;
+            }
+
+            if (_postedCount == PostedEntries || plaintext.Length > MediaLimits.MaxPlaintext)
+            {
+                _postsDropped++;
+                return;
+            }
+
+            int slot = (_postedHead + _postedCount) % PostedEntries;
+            _posted[slot] = new Posted(packetNumber, sealedBytes, now, plaintext.Length);
+            plaintext.CopyTo(_postedBytes.AsSpan(slot * MediaLimits.MaxPlaintext));
+            _postedCount++;
+        }
+    }
+
+    private StreamEnded Counts(EndReason reason) =>
+        new(
+            (uint)_transport.FramesSent,
+            (uint)_link.RingDrops,
+            (uint)_link.EncodeFailures,
+            (uint)_transport.CongestionSkips,
+            reason
+        );
+
     private void Send()
     {
         try
         {
+            if (_scheduling is not null)
+            {
+                Volatile.Write(ref _priority, _scheduling.Raise() == SchedulingResult.Raised ? 1 : 2);
+            }
+
+            // The clock's first long wait creates the stop token's wait handle and this thread's wait state: here, so
+            // that it is not in the steady state.
+            _senderStop.Token.WaitHandle.WaitOne(0);
             using RecordSealer sealer = Connection.SendDirection.NewSealer();
             Stream(sealer);
         }
@@ -201,95 +321,255 @@ internal sealed class HostSession : IDisposable
         {
             Volatile.Write(ref _failure, ExceptionDispatchInfo.Capture(e));
         }
+        finally
+        {
+            lock (_gate)
+            {
+                _senderDone = true;
+            }
+        }
     }
 
     private void Stream(RecordSealer sealer)
     {
         CancellationToken stop = _senderStop.Token;
-        int sent = 0;
-        long allocatedAtSteadyFrom = 0;
+        SocketAddress peer = Connection.Peer!;
+        bool linkEnded = false;
+        long allocatedAtSteadyFrom = -1;
         while (true)
         {
-            RingTake take = _link.Take(TakeTimeout, stop, out RingLease lease);
-            if (take is RingTake.Timeout or RingTake.Outcome)
+            long now = _clock.Now;
+            Queued(now);
+            Drain(now);
+            while (!linkEnded && _transport.HasRoom)
             {
-                continue;
-            }
+                RingTake take = _link.Take(TimeSpan.Zero, stop, out RingLease lease);
+                if (take == RingTake.Stopped)
+                {
+                    return;
+                }
 
-            if (take != RingTake.Lease)
-            {
-                if (take == RingTake.End)
+                if (take == RingTake.Timeout)
                 {
                     break;
                 }
 
+                linkEnded = take == RingTake.End;
+                Admit(take, lease, now);
+            }
+
+            Requests(now);
+            long notBefore;
+            while (true)
+            {
+                now = _clock.Now;
+                if (!_transport.TryNextPacket(now, _plaintext, out int length, out notBefore))
+                {
+                    break;
+                }
+
+                int sealedLength = sealer.Seal(Connection.Id, _plaintext.AsSpan(0, length), _sealed);
+                if (_stream is null)
+                {
+                    _socket.Send(_sealed.AsSpan(0, sealedLength), peer);
+                }
+                else
+                {
+                    if (!Offer(sealedLength, stop))
+                    {
+                        return;
+                    }
+
+                    now = _clock.Now;
+                }
+
+                _transport.Sent(HostConnection.PacketNumber(_sealed), sealedLength, now);
+                Queued(now);
+            }
+
+            Publish(ref allocatedAtSteadyFrom);
+            if (notBefore != long.MaxValue)
+            {
+                if (!_clock.WaitUntil(notBefore, stop))
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            if (linkEnded)
+            {
+                break;
+            }
+
+            RingTake idle = _link.Take(IdleTake, stop, out RingLease next);
+            if (idle == RingTake.Stopped)
+            {
                 return;
             }
 
-            ReadOnlySpan<byte> frame = lease.Bytes;
-            int count = Fragmenter.Count(frame.Length);
-            for (int i = 0; i < count; i++)
-            {
-                int n = Fragmenter.Write(_senderBuffer, Id, lease.FrameNumber, frame, i);
-                Transmit(sealer, n);
-            }
-
-            long sentAt = _clock.Now;
-            int timing = SkeletonWriter.WriteTiming(
-                _senderBuffer,
-                Id,
-                lease.FrameNumber,
-                (ulong)Nanoseconds.FromTicks(lease.CaptureTicks, _clock.Frequency),
-                (ulong)Nanoseconds.FromTicks(lease.EncodedTicks, _clock.Frequency),
-                (ulong)Nanoseconds.FromTicks(sentAt, _clock.Frequency)
-            );
-            Transmit(sealer, timing);
-            _link.Release(lease);
-            sent++;
-            Volatile.Write(ref _framesSent, sent);
-            if (sent == SteadyFrom)
-            {
-                allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
-            }
-            else if (sent == SteadyTo)
-            {
-                Volatile.Write(ref _steadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom);
-            }
+            linkEnded = idle == RingTake.End;
+            Admit(idle, next, _clock.Now);
         }
 
         EndReason reason = _link.EndReason ?? EndReason.Stopped;
         Volatile.Write(ref _workerReason, (int)reason);
-        long interval = _clock.Frequency / 5;
-        long next = _clock.Now;
-        for (int i = 0; i < EndRepeats; i++)
+        lock (_gate)
         {
-            if (!_clock.WaitUntil(next, stop))
+            _ended = Counts(reason);
+            _hasEnded = true;
+        }
+    }
+
+    // Over TCP a record the send buffer has no room for is neither dropped nor sealed again: the same bytes are
+    // offered every millisecond until they fit, before any later record. Each wake reads the buffer's occupancy and
+    // what the receive thread posted, so a Feedback still lowers the rate while the buffer is full. False when the
+    // connection is closed or the session stops.
+    private bool Offer(int sealedLength, CancellationToken stop)
+    {
+        while (true)
+        {
+            StreamSend sent = _stream!.Send(_sealed.AsSpan(0, sealedLength), reserved: false);
+            if (sent == StreamSend.Queued)
             {
-                return;
+                return true;
             }
 
-            int n = SkeletonWriter.WriteEnd(
-                _senderBuffer,
-                Id,
-                (uint)sent,
-                (uint)_link.RingDrops,
-                (uint)_link.EncodeFailures,
-                reason
-            );
-            // Sealed again each time, with a new packet number, which the client's replay window accepts.
-            Transmit(sealer, n);
-            next += interval;
-        }
+            if (sent == StreamSend.Closed)
+            {
+                Volatile.Write(ref _streamClosed, 1);
+                return false;
+            }
 
-        if (_clock.WaitUntil(next, stop))
-        {
-            Volatile.Write(ref _noBye, true);
+            if (!_clock.WaitUntil(_clock.Now + _clock.Frequency / 1000, stop))
+            {
+                return false;
+            }
+
+            long now = _clock.Now;
+            Queued(now);
+            Drain(now);
+            Requests(now);
         }
     }
 
-    private void Transmit(RecordSealer sealer, int length)
+    // The TCP skip rule reads the send buffer's occupancy after each send and each wake of this thread.
+    private void Queued(long now)
     {
-        int sealedLength = sealer.Seal(Connection.Id, _senderBuffer.AsSpan(0, length), _sealedBuffer);
-        _socket.Send(_sealedBuffer.AsSpan(0, sealedLength), Peer);
+        if (_stream is not null)
+        {
+            _transport.SetQueuedBytes(_stream.QueuedBytes, now);
+        }
     }
+
+    private void Admit(RingTake take, in RingLease lease, long now)
+    {
+        if (take == RingTake.Lease)
+        {
+            try
+            {
+                _transport.OnLease(
+                    lease.FrameNumber,
+                    lease.Kind,
+                    lease.Reference,
+                    lease.RequestNumber,
+                    lease.CaptureTicks,
+                    lease.EncodedTicks,
+                    lease.Bytes,
+                    now
+                );
+            }
+            finally
+            {
+                _link.Release(lease);
+            }
+        }
+        else if (take == RingTake.Outcome && lease.Outcome is { } outcome)
+        {
+            _transport.OnOutcome(lease.FrameNumber, outcome, lease.CaptureTicks, lease.RequestNumber, now);
+        }
+        else
+        {
+            return;
+        }
+
+        Requests(now);
+    }
+
+    private void Requests(long now)
+    {
+        while (_transport.TryTakeRequest(now, out EncoderRequest request))
+        {
+            _link.Request(request);
+        }
+    }
+
+    // What the receive thread posted, in order: its own sends go to the send history before a Feedback that may name
+    // them is applied.
+    private void Drain(long now)
+    {
+        while (true)
+        {
+            Posted posted;
+            lock (_gate)
+            {
+                if (_postedCount == 0)
+                {
+                    return;
+                }
+
+                posted = _posted[_postedHead];
+                _postedBytes.AsSpan(_postedHead * MediaLimits.MaxPlaintext, posted.Length).CopyTo(_taken);
+                _postedHead = (_postedHead + 1) % PostedEntries;
+                _postedCount--;
+            }
+
+            if (posted.Length == 0)
+            {
+                _transport.Sent(posted.PacketNumber, posted.SealedBytes, posted.At);
+            }
+            else if (MediaParser.Parse(_taken.AsSpan(0, posted.Length), out MediaMessage message) == MediaRejection.None)
+            {
+                if (message.Type == MediaType.Feedback)
+                {
+                    _transport.OnFeedback(message, now);
+                }
+                else if (message.Type == MediaType.Recover)
+                {
+                    _transport.OnRecover(message, now);
+                }
+            }
+        }
+    }
+
+    private void Publish(ref long allocatedAtSteadyFrom)
+    {
+        if (_transport.TryTakeRateChange(out RateChange change))
+        {
+            lock (_gate)
+            {
+                _rate = change;
+                _hasRate = true;
+            }
+        }
+
+        int sent = (int)_transport.FramesSent;
+        if (sent == Volatile.Read(ref _framesSent))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _framesSent, sent);
+        if (allocatedAtSteadyFrom < 0 && sent >= SteadyFrom)
+        {
+            allocatedAtSteadyFrom = GC.GetAllocatedBytesForCurrentThread();
+        }
+        else if (allocatedAtSteadyFrom >= 0 && sent >= SteadyTo && Volatile.Read(ref _steadyAllocatedBytes) < 0)
+        {
+            Volatile.Write(ref _steadyAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedAtSteadyFrom);
+        }
+    }
+
+    private readonly record struct Posted(ulong PacketNumber, int SealedBytes, long At, int Length);
 }

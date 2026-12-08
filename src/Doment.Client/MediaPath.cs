@@ -14,10 +14,9 @@ internal enum FrameOutcome
     Decoded,
 }
 
-// The decode and present path (spec sections 4 and 8). One thread hands it each complete frame: the receive thread
-// through the reassembler on the version-0 path, the main thread on the media path. One dedicated present thread takes
-// the refreshes.
-internal sealed class MediaPath : IFrameSink
+// The decode and present path (spec sections 4 and 8). The session's main thread hands it each complete frame; one
+// dedicated present thread takes the refreshes.
+internal sealed class MediaPath
 {
     public const int SteadyFrom = 100;
     public const int SteadyTo = 1100;
@@ -65,12 +64,9 @@ internal sealed class MediaPath : IFrameSink
         _refreshHz = present.RefreshHz;
         _clock = clock;
         Timeline = new FrameTimeline(requested.Frames, present.DeadlineMs);
-        Reassembler = new Reassembler(requested.Frames, requested.FrameBytes, this);
     }
 
     public FrameTimeline Timeline { get; }
-
-    public Reassembler Reassembler { get; }
 
     // "decoder <status>" or "presenter <status>": set when a start fails or a seam is lost for good; the first wins.
     public string? Failure => Volatile.Read(ref _failure);
@@ -113,8 +109,6 @@ internal sealed class MediaPath : IFrameSink
         _thread?.Join();
         Close();
     }
-
-    public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes) => Decode(frameNumber, bytes) != FrameOutcome.Refused;
 
     public FrameOutcome Decode(uint frameNumber, ReadOnlySpan<byte> bytes)
     {

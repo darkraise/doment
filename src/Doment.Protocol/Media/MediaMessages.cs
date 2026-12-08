@@ -48,6 +48,9 @@ public static class MediaLimits
     public const int MinBitrateKbps = 500;
     public const int MaxBitrateKbps = 100000;
     public const int MaxFrames = 432000;
+    public const int MinFramesPerSecond = 10;
+    public const int MaxFramesPerSecond = 120;
+    public const int MaxSide = 256;
 }
 
 public enum MediaRejection

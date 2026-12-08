@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Doment.Bench.Tests;
+using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
 
 namespace Doment.EndToEnd.Tests;
@@ -414,46 +415,20 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
     public void a20_a_signal_mid_session_exits_0_within_a_second_with_end_stopped_and_the_client_gets_end_stopped(string signal)
     {
         using Agent agent = StartAgent();
-        using var client = new SecureUdpClient(_clientState, _agentState, agent.Port);
+        using var client = new AgentProcessTests.ScriptedClient(new SecureUdpClient(_clientState, _agentState, agent.Port));
         client.Connect(Generous);
-        byte[] hello =
-        [
-            0x44,
-            0x4D,
-            0x00,
-            0x01,
-            0x00,
-            0x00,
-            0xAB,
-            0xCD,
-            0x00,
-            0x00,
-            0x02,
-            0x58,
-            0x00,
-            0x3C,
-            0x00,
-            0x40,
-            0x00,
-            0x40,
-        ];
-        client.Send(hello);
-        var buffer = new byte[SecureLimits.MaxDatagram];
-        Assert.True(client.TryReceive(buffer, TimeSpan.FromSeconds(10), out int length), "no Accept");
-        Assert.Equal(2, buffer[3]);
-        Assert.Equal(18, length);
+        client.Request(new StreamParameters(600, 60, 64, 64));
+        client.Await(RecordKind.StreamAccept, TimeSpan.FromSeconds(10));
         int reason = -1;
         var reader = new Thread(() =>
         {
-            var inbox = new byte[SecureLimits.MaxDatagram];
-            var watch = Stopwatch.StartNew();
-            while (watch.Elapsed < TimeSpan.FromSeconds(15))
+            try
             {
-                if (client.TryReceive(inbox, TimeSpan.FromMilliseconds(100), out int n) && n == 21 && inbox[3] == 5)
-                {
-                    Volatile.Write(ref reason, inbox[20]);
-                    return;
-                }
+                Volatile.Write(ref reason, (int)client.Await(RecordKind.StreamEnd, TimeSpan.FromSeconds(15)));
+            }
+            catch (Xunit.Sdk.XunitException)
+            {
+                // No StreamEnd came: reason stays -1 and the assertion below fails.
             }
         })
         {
@@ -471,7 +446,7 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
         Assert.Equal(0, exit);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"the agent took {watch.Elapsed} to exit");
         Assert.True(reader.Join(TimeSpan.FromSeconds(15)));
-        Assert.Equal(2, Volatile.Read(ref reason));
+        Assert.Equal((int)EndReason.Stopped, Volatile.Read(ref reason));
         Assert.Contains(
             agent.Process.ErrorLines(),
             l => l.Contains(" close ", StringComparison.Ordinal) && l.Contains(" end stopped ", StringComparison.Ordinal)
