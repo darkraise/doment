@@ -23,8 +23,11 @@ Rules:
 - **One network endpoint per host.** Only the host service opens network sockets. One authenticated connection per
   client carries every channel (control, terminal, video, audio, input, clipboard, files, power), as R118 and R53
   need. That connection stays up while the session agent restarts or the console session changes (R83, R84, R87).
-  Host and client open sockets only through `IDatagramSocket` (`Doment.Core.Transport`), and `UdpDatagramSocket`
-  treats `ConnectionReset` on receive as no datagram, so an ICMP port-unreachable never ends a receive loop.
+  Host and client open sockets only through three interfaces of `Doment.Core.Transport`: `IDatagramSocket` for UDP,
+  and `IStreamListener` and `IStreamConnection` for the TCP fallback (Media transport). `UdpDatagramSocket` treats
+  `ConnectionReset` on receive as no datagram, so an ICMP port-unreachable never ends a receive loop. The host
+  listens for TCP on the port number of its UDP socket, and its receive thread blocks in one readiness wait
+  (`IReadinessWait`) over the UDP socket, the listener and every TCP connection; it does not poll each socket.
 - **Policy in one place.** Only the host service holds the device key and authorises (R18). Workers (the session
   agent and the terminal host) accept a link only from the host service, checked by the operating system (socket
   peer credentials, pipe access control), and trust what it sends. The host service reaches them only through the
@@ -103,7 +106,12 @@ link, defined in `Doment.Worker`. Host code never calls a capture, encode, input
 - **Built so far:** `IMediaLink` and the in-process media channel, `InProcessWorkerLink` over `MediaRing` and
   `MediaWorker` (M1 walking skeleton): leased ring slots with an explicit release, drops on a full ring, slots flagged
   first and last, a dedicated worker thread; the M1 Measurement harness stamps each slot with the frame's capture and
-  encoded ticks, and the worker encodes through `IVideoEncoder`. M2's "Local worker link" epic still owes the version
+  encoded ticks, and the worker encodes through `IVideoEncoder`. M2's Media transport added `IMediaLink.Request`
+  (encoder requests, merged in `EncoderRequests`), the frame kind, reference and newest request number on every
+  lease, one outcome per captured frame that produced no lease (skipped, ring drop, encode failed) in frame order
+  with the leases, and ring slots sized by the caller for a key frame at the granted maximum bitrate; the request
+  number on a lease or outcome is the acknowledgement tagged with a frame number that the contract asks for. M2's
+  "Local worker link" epic still owes the version
   exchange, the control, input, cursor, topology, clipboard, prompt and terminal channels, the link states and
   heartbeat, in-band discontinuities, the slot timestamps on the cross-process link and the cross-process
   implementation.
@@ -116,16 +124,16 @@ server lives in `Doment.Core`. Executables are composition roots (arguments, con
 
 | Project | Holds | References | Kind | First built |
 |---|---|---|---|---|
-| `Doment.Protocol` | Wire formats and parsers for everything that can arrive unauthenticated; control message definitions. No unsafe code, no native calls | - | portable | M1 |
-| `Doment.Core` | Session security (`Doment.Core.Security`: device identity, the key schedule, pairing, the handshake, the record layer and the Unix key file store), transport (`IDatagramSocket`, `IFrameSink`), error correction, congestion control, pacing, bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
-| `Doment.Simulation` | A simulated implementation of every seam, synthetic and recorded sources, the verifying sink | Core | portable | M1 |
+| `Doment.Protocol` | Wire formats and parsers for everything that can arrive unauthenticated; control message definitions: `Doment.Protocol.Secure` (handshake, pairing, sealed records), `Doment.Protocol.Media` (the media format's inner types 42 to 49, its control records, the stream types and the TCP length-prefix framer) and `Doment.Protocol.Control` (the agent's control socket). No unsafe code, no native calls | - | portable | M1 |
+| `Doment.Core` | Session security (`Doment.Core.Security`: device identity, the key schedule, pairing, the handshake, the record layer and the Unix key file store), transport (`Doment.Core.Transport`: `IDatagramSocket`, `IStreamListener`, `IStreamConnection`, `IFrameSink`, the UDP and TCP sockets and the transport cores; `Doment.Core.Transport.ErrorCorrection`: Reed-Solomon; `Doment.Core.Transport.Congestion`: the congestion controller; `Doment.Core.Transport.Pacing`: the pacer and the skip test), the test stream (`Doment.Core.TestStream`, release code: the synthetic pattern, the test screen and capture, the reference encoder, its decoder, the refresh-grid presenter and the verifying sink), bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
+| `Doment.Simulation` | A simulated implementation of every seam (capture, encode, decode and presentation as fault-injecting wrappers over `Doment.Core.TestStream`; `ManualClock`; `SimulatedThreadScheduling`; a simulated key store and paired list), the seeded link model (`LinkModel`) and the simulated datagram and stream networks built on it; recorded sources when their epic builds them | Core | portable | M1 |
 | `Doment.Worker` | The worker link contract and its two implementations; the worker side: terminal host logic and the media worker runtime. The shared-memory ring is the only part of this project allowed pointer code | Core | portable | M1 |
 | `Doment.Host` | Network endpoint, policy decision point, session inventory, supervision of workers | Worker | portable | M1 |
 | `Doment.Client` | Device list, connection ladder, session, terminal attach, attention events | Core | portable | M1 |
 | `Doment.Server` | The directory, enrolment, brokering, relay and wake-helper roles and the `doment-server` entry point | Core | portable | M1 |
 | `Doment.Cli` | `doment` | Client; Simulation in simulation builds only | portable | M1 |
 | `Doment.Agent` | `doment-agent` | Host; Platform.Linux from M2; Simulation in simulation builds only | Linux-bound | M1 |
-| `Doment.Platform.Linux` | Linux seam implementations: socket peer credentials and directory sync (M2); pseudo-terminal, power and wake readiness later. The key file store lives in `Doment.Core` | Core | Linux-bound | M2 |
+| `Doment.Platform.Linux` | Linux seam implementations: socket peer credentials and directory sync (M2); the precise clock `PreciseClock` and media thread scheduling `LinuxThreadScheduling` (M2 Media transport); pseudo-terminal, power and wake readiness later. The key file store lives in `Doment.Core` | Core | Linux-bound | M2 |
 | `Doment.Platform.Windows` | Windows seam implementations | Core, Darkraise.Win32UI | Windows-bound | M7 |
 | `Doment.Service` | `doment-service.exe` | Host, Platform.Windows | Windows-bound | M7 |
 | `Doment.Session` | `doment-session.exe` | Worker, Platform.Windows | Windows-bound | M7 |
@@ -143,7 +151,9 @@ Rules:
 - **Simulation never ships in a release binary.** An executable references `Doment.Simulation` only in a simulation
   build (`DomentSimulation=true`, set by test, bench and harness builds, which build or publish in Debug); a publish
   in any other configuration fails with DOMENT030 when that property is set or `Doment.Simulation` is among the
-  resolved references. The walking skeleton's synthetic stream (R11) runs in such a build of the agent.
+  resolved references. Since Media transport the test stream (R11) is release code in `Doment.Core.TestStream`, so
+  release builds stream it; a simulation build adds only what tests inject (faults, simulated networks) and the
+  `--yes` option of the two `pair` commands.
 - Test projects sit beside the project they test, under `tests/`. The test bench and the measurement harness's
   runner, `tools/harness.sh`, are build-only tools under `tools/`. The harness's frame timeline, clock offset estimator
   and report live in `Doment.Core` (`Doment.Core.Timing`) and are joined in `Doment.Client`.
@@ -167,12 +177,14 @@ consumes the seam, not before, because a signature with no consumer is a guess.
 | Virtual gamepad | `IVirtualGamepad` | Host service | M6 Input protocol and key mapping | M9, exception X2 |
 | Pseudo-terminal | `IPseudoTerminal` | Terminal host | M4 Host terminal service | M4 Linux, M7 Windows pseudo-console |
 | Device key storage | `IDeviceKeyStore` | Host service and client | M2 Device identity, pairing and encrypted sessions (`Doment.Core.Seams`: `IDeviceKeyStore`, `IDeviceKey`, `KeyStoreStatus`, `KeyStoreResult`) | M2 Unix key file store (`KeyFileStore`); M7 a non-exportable CNG key |
+| High-resolution timers | `IMonotonicClock`, whose `WaitUntil` neither spins nor sleeps in whole milliseconds | Host service: the session's sender thread and the media worker | M1 Walking skeleton (`Doment.Core.Seams.IMonotonicClock`); a seam row since M2 Media transport. Simulated: `ManualClock`. Contract suite: `MonotonicClockContract` | M2 Linux `PreciseClock` (`clock_nanosleep` on `CLOCK_MONOTONIC`, absolute); Windows M7 |
+| Thread scheduling | `IMediaThreadScheduling` | Host service: the session's sender thread | M2 Media transport (`Doment.Core.Seams`: `IMediaThreadScheduling`, `SchedulingResult`). Simulated: `SimulatedThreadScheduling`. Contract suite: `ThreadSchedulingContract` | M2 Linux `LinuxThreadScheduling` (`SCHED_FIFO` priority 10 when permitted); Windows M7 |
+| Packet marking | `SetTrafficClass` on `IDatagramSocket`, `IStreamListener` and `IStreamConnection`, returning `TrafficClassStatus` | Host service and client | M2 Media transport (`Doment.Core.Transport`). Simulated: the sockets and connections of `SimulatedDatagramNetwork` and `SimulatedStreamNetwork`, which return a configured status. Contract suite: `TrafficClassContract` for datagram sockets; the TCP side is tested in `TcpStreamTests` and `SimulatedStreamNetworkTests` | M2 Linux: DSCP 34 through `SocketOptionName.TypeOfService`, read back to confirm (`UdpDatagramSocket`, `TcpStreamListener`, `TcpStreamConnection`); on Windows `Unsupported` until M7 adds qWAVE |
 
 Every seam has a simulated implementation in `Doment.Simulation`, written by the epic that declares its signature.
 
 The requirements already imply more platform-bound functions. Each gets a seam in the epic named here, and a row in
-the table above when it does: high-resolution timers and thread scheduling (M2),
-packet marking and network interfaces (M2, R24; M5, R66), LAN discovery (M3, R44), power actions and wake readiness
+the table above when it does: network interfaces (M5, R66), LAN discovery (M3, R44), power actions and wake readiness
 (M5, R69-R70), session events and worker launch (M7, R83), client input capture (M7, R103), clipboard access (M9,
 R131), on-host prompts (M8, R113).
 
@@ -606,36 +618,40 @@ only this host's gates run them (network test bench amendment A14).
 ## Walking skeleton
 
 The M1 "Walking skeleton" epic (`docs/dforge/specs/2026-11-27-walking-skeleton-design.md`) carries a synthetic frame
-stream from a simulated capture, through the in-process media ring and the host's endpoint, over UDP, to the client's
-reassembly and a byte-for-byte verifying sink. It exists only in simulation builds (`-p:DomentSimulation=true`,
-symbol `DOMENT_SIMULATION`); a release build of either executable keeps the usage line of `StandardOptions` and
-exit 2.
+stream from a capture, through the in-process media ring and the host's endpoint, over UDP, to the client's
+reassembly and a byte-for-byte verifying sink. It first ran only in simulation builds (`-p:DomentSimulation=true`,
+symbol `DOMENT_SIMULATION`); since Media transport, release builds of both executables run the same commands over
+the test stream of `Doment.Core.TestStream`, and only `--yes` is left to simulation builds (Media transport,
+"Commands and release builds").
 
-- **Wire format version 0, unstable** (`Doment.Protocol.Skeleton`; Media transport replaces it in M2). Big-endian; an
-  8-byte header (magic `DM`, version 0, type, a non-zero session id chosen by the client); ten types (Hello,
-  Accept, Busy, Fragment, End, Bye, Keepalive, and the Measurement harness's Timing, Probe and ProbeReply), End at 21
-  bytes with the worker's encode failures; frames of `width * height * 4` bytes split into fragments of at most
-  1,180 payload bytes, so no wire-format-0 datagram exceeds 1,200. The parser never throws: it returns one of fifteen
-  rejection identifiers, which host and client count. Since M2 every wire-format-0 datagram travels sealed, after a
-  mutually authenticated handshake, inside a datagram of at most 1,232 bytes (Device identity, pairing and encrypted
-  sessions).
-- **Host session rules** (`Doment.Host.HostEndpoint`): one session at a time; a Hello while idle opens one, any other
-  Hello while a session is active gets Busy 1, one out of bounds Busy 2, a capture that cannot start Busy 3; a
-  dedicated sender thread sends each ring frame's fragments back to back; when the worker ends, End every 200 ms up
-  to 10 times until a Bye (else `no-bye`); 3 s without a Keepalive before the worker ends closes the session as
-  `client-lost`; each session prints one open and one close line on standard error, the close line reading `session
-  <id hex> close peer <addr:port> frames <sent> ringDrops <n> encodeFailed <n> recreated <n> rejected <n> end <...>
-  worker <reason>`.
-- **Client session rules** (`Doment.Client.ClientSession`): Hello every 200 ms, up to 25; a Keepalive every 500 ms
-  once the session starts; reassembly in a 64-frame window; Bye on End, or on a stall of 3 s, `--timeout` or SIGINT
-  after the start; one JSON summary line on standard output.
+- **Wire format.** The skeleton's wire format version 0 (`Doment.Protocol.Skeleton`, its fragmenter and its
+  reassembler) is retired: Media transport deleted it in M2, and a sealed plaintext that holds a version-0 datagram
+  is rejected and counted `version`. Sessions run in the media format (Media transport, "Wire format").
+- **Host session rules** (`Doment.Host.HostEndpoint` and `HostSession`): one session at a time; a StreamRequest
+  record while idle opens one, one while a session is active gets StreamBusy 1, one out of bounds StreamBusy 2, a
+  capture that cannot start StreamBusy 3; a dedicated sender thread paces each ring frame's packets (Media
+  transport, "Pacing and skipping"); when the worker ends, one StreamEnd record on the reliable control stream, then
+  2 s for a Bye once it is acknowledged (else `no-bye`), or `control-timeout` when it stays unacknowledged for 10 s;
+  3 s without an opened datagram from the client before the worker ends closes the session as `client-lost`; each
+  session prints one open and one close line on standard error, the close line reading `session <id hex> close peer
+  <addr:port> frames <sent> ringDrops <n> encodeFailed <n> recreated <n> rejected <n> end <...> worker <reason>`,
+  where the id is the connection id the host chose.
+- **Client session rules** (`Doment.Client.ClientSession`; the media session in `MediaClient`, decode and
+  presentation in `MediaPath`): one StreamRequest record on the control stream after the handshake; a Keepalive when
+  it has sent nothing else for 500 ms; frames assembled in a 64-frame window; one Bye on the control stream on
+  StreamEnd, or on a stall of 3 s, `--timeout` or SIGINT after the start, and the session is over when the host
+  acknowledged it or after 1 s; one JSON summary line on standard output, of nineteen fields: the skeleton's
+  thirteen, then `transport`, `keyFrames`, `recoveryFrames`, `fecRecoveredFrames`, `referenceLost` and
+  `congestionSkips`.
 - **Commands.** `doment-agent listen --port <n> [--bind <ipv4>]`: prints `listening <addr>:<port>`, stops on SIGINT or
-  SIGTERM with End `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage, 3 on a state error (M2).
-  `doment connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`: exit 2 usage, 9 a state
-  error (M2), 6 a decoder or presenter that did not start or was lost for good (Measurement harness), 4 no answer, 7
-  an untrusted host (M2), 8 refused (M2), 5 Busy, 3 no End, 1 a corrupt frame, 0 otherwise, checked in that order.
-  The Measurement harness section lists the options both commands gained; M2 adds `--state-dir` to both and `--host`
-  to `connect` (Device identity, pairing and encrypted sessions, "Commands").
+  SIGTERM with a StreamEnd of reason `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage, 3 on a state
+  error (M2). `doment connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`, with 1 to
+  432,000 frames: exit 2 usage, 9 a state error (M2), 6 a decoder or presenter that did not start or was lost for
+  good (Measurement harness), 4 no answer, 7 an untrusted host (M2), 8 refused (M2), 5 StreamBusy, 3 no StreamEnd, 1
+  a corrupt frame, 0 otherwise, checked in that order. The Measurement harness section lists the options both
+  commands gained; M2 adds `--state-dir` to both and `--host` to `connect` (Device identity, pairing and encrypted
+  sessions, "Commands"), and the transport and bitrate options of `connect` (Media transport, "Commands and release
+  builds").
 - **`tools/simulation.sh build`** builds both executables in Debug with `DomentSimulation=true` into
   `artifacts/simulation/bin` and prints that absolute path as its only standard output line (exit 0, 1 build
   failed, 2 usage).
@@ -644,8 +660,9 @@ exit 2.
   network test bench's clean and impaired (NAT, delay, jitter, 5 % loss) scenarios. Since M2 each process test class
   pairs a template agent and client state directory once and copies them per test, and every process test, bench
   node and harness node passes a `--state-dir` of its own.
-  `tests/build/walking-skeleton.acceptance.sh` checks the release usage lines and the simulation build from outside
-  the checkout.
+  `tests/build/walking-skeleton.acceptance.sh` checks the release builds' commands (the usage line for `--yes`, a
+  `listen` that runs until SIGINT, `devices`, `hosts` and the failures of `connect` and `pair` with nothing paired)
+  and the simulation build from outside the checkout.
 - **Test time.** With the Measurement harness's tests (its A20, limits 420 s and, after amendment A12, 240 s),
   `bash build/check.sh test` took 296 s and 277 s with three test modules at a time, and
   `dotnet test --project tests/Doment.EndToEnd.Tests -c Release` alone 207 s (2026-11-29, load average 3 to 10 on a
@@ -659,58 +676,71 @@ exit 2.
 
 The M1 "Measurement harness" epic (`docs/dforge/specs/2026-11-28-measurement-harness-design.md`) times every frame of
 the walking skeleton's stream from capture to presentation and writes the result as a report. Like the walking
-skeleton, it exists only in simulation builds.
+skeleton, it runs in release builds since Media transport.
 
 - **Seams.** The media worker encodes through `IVideoEncoder` and the client decodes through `IVideoDecoder` and
-  presents through `IFramePresenter` (Platform seams). Their simulated implementations in `Doment.Simulation` take a
-  configured processing time, report faults through `CodecFaults`, and the presenter shows frames on a refresh grid
-  anchored at frame `fps / 2`. A lost decoder or presenter is recreated from its factory; after three losses in a row,
+  presents through `IFramePresenter` (Platform seams). The commands build the fault-free implementations of
+  `Doment.Core.TestStream` (`ReferenceEncoder`, `TestDecoder`, `TestPresenter`), which take a configured processing
+  time; the presenter shows frames on a refresh grid anchored at frame `fps / 2`. The simulated implementations in
+  `Doment.Simulation` wrap them and report faults through `CodecFaults`, which release builds therefore do not
+  have. A lost decoder or presenter is recreated from its factory; after three losses in a row,
   or a recreated instance whose `Start` is not `Ok`, that seam stops for good and the client exits 6, as it does when
   either fails to start (before any datagram is sent).
 - **Timeline** (`Doment.Core.Timing.FrameTimeline`). Six instants per frame: capture (`CapturedFrame.Timestamp`),
-  encoded (after `Encode` returns), sent (after the last fragment), received (the datagram that completes the frame),
+  encoded (after `Encode` returns), sent (after the frame's last data shard is handed to the socket, before its
+  parity shards), received (the packet that completes the frame, which with parity need not be its last),
   decoded (after `Decode` returns) and presented (the first refresh that showed it). Five stages, each named by the
   instant it ends at (`encode`, `send`, `receive`, `decode`, `present`), sum to `endToEnd`, capture to presented.
   Instants are nanoseconds (`Nanoseconds.FromTicks`, exact in `Int128`). Percentiles are nearest-rank over the exact
   values.
-- **Wire** (version 0, unstable). Timing (type 8, 36 bytes: frame number and the three host instants), sent by the
-  host right after each frame's last fragment; Probe (9, 20 bytes) every 200 ms from the client's main thread;
-  ProbeReply (10, 36 bytes) from the host for each Probe of the active session from its address. A Probe counts as
-  liveness for `client-lost`.
+- **Wire** (the media format; Media transport, "Wire format"). Timing (inner type 44: frame number, an outcome and
+  the three host instants), one per captured frame: after the last packet of a frame that was sent, or alone with
+  outcome 1 to 3 for a frame skipped for congestion, dropped by the ring or failed in the encoder; Probe (45) every
+  200 ms from the client; ProbeReply (46) from the host for each Probe. Any opened datagram from the client counts
+  as liveness for `client-lost`.
 - **Clock offset** (`ClockOffsetEstimator`, client receive thread). Each answered probe gives an offset sample and a
   round trip; the estimate in force is the lowest-round-trip sample sent in the last 2 seconds, with half that round
   trip as its bound, evaluated at each frame completion; with an empty window the last estimate stays. Host instants
   move onto the client's clock with the estimate in force when the frame completed; frames completed before the first
   estimate use the first one.
-- **Delivery** (spec section 8). Captured is End's frames sent plus ring drops plus encode failures; a shown frame is
-  on time when shown no later than the first refresh at or after capture plus the deadline (`--deadline-ms`, default
-  33), late after it, untimed with no Timing or no estimate. Dropped frames fall in exactly one of `ringDrops`,
-  `encodeFailed`, `lostInNetwork`, `decodeFailed` and `replaced`; duplicated refreshes are counted from the first
-  shown frame to the last.
+- **Delivery** (spec section 8, and section 10 of the Media transport spec). Captured is StreamEnd's frames sent plus
+  ring drops plus encode failures plus congestion skips; a shown frame is on time when shown no later than the first
+  refresh at or after capture plus the deadline (`--deadline-ms`, default 33), late after it, untimed with no Timing
+  or no estimate. Dropped frames fall in exactly one of seven classes: `ringDrops`, `encodeFailed`,
+  `congestionSkips`, `lostInNetwork`, `referenceLost`, `decodeFailed` and `replaced`. `fecRecoveredFrames` counts
+  shown frames that needed at least one parity shard; duplicated refreshes are counted from the first shown frame to
+  the last.
 - **Report** (`HarnessReport.Write`, one `Utf8JsonWriter` object, schema `doment-harness-report/1`): the session
   fields, `clock` (`offsetNs`, `boundNs`, `maxBoundNs`, probe counts, minimum round trip), `stages` (count, p50, p99,
-  min, max each), `delivery`, and with `--report-frames` one record per frame with its instants, applied offset and
-  class. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is absent or complete.
+  min, max each), `delivery`, the six top-level fields Media transport added (`transport`, `keyFrames`,
+  `recoveryFrames`, `fecRecoveredFrames`, `referenceLost`, `congestionSkips`), and with `--report-frames` one record
+  per frame with its instants, applied offset and class; a reference-lost frame's record still reads
+  `lostInNetwork`. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is absent or
+  complete.
 - **Options.** `doment-agent listen` gains `--encode-ms <0-100>`. `doment connect` gains `--duration <1-3600>` (with
   `--frames` a usage error), `--refresh <10-360>` (default the frames per second), `--deadline-ms <1-1000>`,
   `--decode-ms <0-8>`, `--report <path>` and `--report-frames`; on exit 6 it prints the failure (`decoder <status>` or
-  `presenter <status>`) on standard error.
-- **Hot path.** The worker, sender, both receive threads, the client's main thread and its present thread allocate
-  nothing at steady state, each measured by the thread itself (`SteadyAllocatedBytes`).
+  `presenter <status>`) on standard error. The two processing-time options stay in release builds.
+- **Hot path.** Over UDP the worker, sender, both receive threads, the client's main thread and its present thread
+  allocate nothing at steady state, each measured by the thread itself (`SteadyAllocatedBytes`).
 - **Bench and runner.** A bench node's `clockOffsetSeconds` gives the client a known clock offset (Network test
   bench). `bash tools/harness.sh run <scenario> --out <dir>`, from any directory, builds the simulation executables,
   runs `tools/harness/<scenario>.json` (or a scenario path) on the bench, and prints the absolute path of the client's
   `report.json`; exit 0 when the bench exited 0 and the report holds the schema, 1 otherwise, 2 on bad usage or an
-  unknown scenario. The shipped scenarios are `clean` (10 s at 60 frames per second, 64x64, refresh 60) and `offset`
-  (`clean` with the client 1,000 s ahead, 5 s); `tests/Doment.EndToEnd.Tests` loads both files, and
-  `tests/build/measurement-harness.acceptance.sh` runs the runner.
+  unknown scenario. The shipped scenarios are `clean` (10 s at 60 frames per second, 64x64, refresh 60), `offset`
+  (`clean` with the client 1,000 s ahead, 5 s), `impaired` (300 frames with 5% loss and 20 ± 10 ms on both nodes'
+  `up` queues) and `smoke` (120 frames at the default transport and bitrates, run by no test). The first three pass
+  `--bitrate 8000 --max-bitrate 8000`, which keeps the bench load what M1 measured (64 × 64 × 4 bytes at 60 frames
+  per second is 7,680 kbit/s). `tests/Doment.EndToEnd.Tests` loads `clean` and `offset`,
+  `tests/build/measurement-harness.acceptance.sh` runs the runner, and `tests/build/media-transport.acceptance.sh`
+  runs `clean` and `impaired`.
 
 ## Device identity, pairing and encrypted sessions
 
 The M2 epic of that name (`docs/dforge/specs/2026-12-03-device-identity-sessions-design.md`) gives every device a
 P-256 identity, pairs two devices once by comparing a 6-digit code, runs every walking-skeleton session over a
 mutually authenticated handshake with sealed datagrams, and authorises every channel in one policy decision point.
-Like the walking skeleton, its commands exist only in simulation builds.
+Its commands run in release builds since Media transport, `--yes` excepted.
 
 - **Identity and key storage** (R14). `IDeviceKeyStore` and `IDeviceKey` (Platform seams) never return or write
   private key material; `Open` and `Sign` return a status, and every status but `Ok` carries the path and the cause.
@@ -734,8 +764,10 @@ Like the walking skeleton, its commands exist only in simulation builds.
   pending, 4 per source address (the address with its port), 64 new per second, 64 live connections; with 16 or
   more pending, a ClientHello without a valid token gets an HMAC `Retry` token and no key work.
 - **Record layer** (R16, type 23). A sealed datagram is the 16-byte header (connection id, packet number) as
-  associated data, then the AES-256-GCM ciphertext of one wire-format-0 datagram or an inner message (`Closed`,
-  `Denied`) and its tag: at most 1,232 bytes. Each direction moves to the next epoch secret every 4,194,304 packets;
+  associated data, then the AES-256-GCM ciphertext of one inner message (a media-format message of types 42 to 49,
+  `Closed` or `Denied`) and its tag: at most 1,200 bytes in all since Media transport (`SecureLimits.MaxDatagram`;
+  1,232 before it), so a plaintext is at most 1,168. Each direction moves to the next epoch secret every 4,194,304
+  packets;
   a 1,024-packet replay window; failed opens, replays, other addresses, unknown connections and clear datagrams are
   dropped and counted. Steady-state sealing and opening allocate nothing (A19).
 - **Paired lists and revocation** (R17). `paired-devices.json` (agent) and `paired-hosts.json` (client, with the
@@ -745,19 +777,115 @@ Like the walking skeleton, its commands exist only in simulation builds.
   `revoked` within 5 s through the control socket, or edits the file under the lock when no agent runs.
 - **Policy decision point** (R18). `PolicyDecisionPoint.Authorize(DeviceId, Channel)` is the host's only
   authorisation; its capability source allows every channel to a paired device until M12. `MessageRouter.EntryPoints`
-  maps each message type a client sends to its channel (`Hello` to `Video`; `Keepalive`, `Probe`, `Bye` to
-  `Control`), and the endpoint dispatches only through it; a test fails until a new message type is in the table.
+  maps each inner message type a client sends to its channel, and `RecordEntryPoints` each control record kind it
+  sends (`StreamRequest` to `Video`; every other type and `Bye` to `Control`; Media transport, "Message router"). The
+  endpoint dispatches only through them; a test fails until a new message type or record kind is in a table.
 - **Control socket**: Process model.
 - **Commands.** `doment-agent listen` gains `--state-dir` and `--name`, prints `device <display id> <name>` and per
   connection and handshake lines, and exits 3 on a state error; `doment-agent pair [--timeout] [--yes]`,
   `doment-agent devices [revoke <id>]`, `doment pair <ipv4>:<port> [--name] [--yes]`, `doment hosts [remove <id>]`,
   and `doment connect` with `--host <id>` and exits 9 (state, before anything is sent), 7 (untrusted host) and 8
-  (refused). A release build answers every one of them with its usage line and exit 2 (A31); `--yes` stays
-  simulation-only after Media transport lifts the restriction on the rest.
+  (refused). Since Media transport a release build runs every one of them; `--yes` alone stays simulation-only, and a
+  release build answers it with its usage line, which omits `[--yes]`, and exit 2.
 - **Build rule.** DOMENT034 keeps `Doment.Protocol` free of pointer-arithmetic library calls that need no `unsafe`
   keyword (Build properties, diagnostics table). Compiler-generated references count: a `List<T>` collection
   expression emits `CollectionsMarshal`, and a span collection expression or a `params ReadOnlySpan` call with
   non-constant elements emits `Unsafe` and `MemoryMarshal`; such code there is written with an array or a loop.
+
+## Media transport
+
+The M2 "Media transport" epic (`docs/dforge/specs/2026-12-06-media-transport-design.md`) replaces wire format 0 with
+a first-party media format inside the sealed envelope (R19 to R24): paced packets, Reed-Solomon error correction, a
+reference-frame recovery loop, delay-based congestion control with a fixed-bitrate mode, a reliable ordered control
+stream, a TCP fallback and DSCP marking. It also makes the test stream release code, so release builds of both
+executables stream it. Sections 2 to 12 of the spec hold every constant, field width and rejection identifier; this
+section records the shape.
+
+- **Wire format** (version 1; `Doment.Protocol.Media`, safe code). A datagram is at most 1,200 bytes in all, so a
+  sealed plaintext is at most 1,168 (16-byte header, 16-byte tag). Inner messages keep the 4-byte header (`D`, `M`,
+  1, type) of Closed (40) and Denied (41). The media types are Control (42, sent by both sides); Media (43), Timing
+  (44) and ProbeReply (46) from the host; Probe (45), Feedback (47), Recover (48) and Keepalive (49) from the
+  client; all big-endian. A Media message is a 24-byte header and one shard of at most 1,144 bytes. The sealed packet
+  number is the transport sequence number that Feedback reports, so no second counter is sent. `MediaParser` never
+  throws: it returns one of the rejection identifiers of spec section 12, which host and client count, and the
+  receiver also drops and counts `media-inconsistent` and `media-stale` packets. A stream is 1 to 432,000 frames (60
+  minutes at 120 frames per second).
+- **Control stream** (R23; `ControlStream`). One reliable ordered stream per connection inside Control datagrams: a
+  sequence number and a cumulative acknowledgement, at most 64 datagrams unacknowledged, a resend after max(2 × the
+  smoothed round trip, 50 ms) doubling to 1 s, and end reason `control-timeout` after 10 s unacknowledged. Its
+  records are StreamRequest and Bye from the client and StreamAccept, StreamBusy and StreamEnd from the host; they
+  replace version 0's repeated Hello and End sends.
+- **Frames and error correction** (R20; `Packetiser`, `FrameAssembler`,
+  `Doment.Core.Transport.ErrorCorrection.ReedSolomon`). A frame is cut into data shards in blocks of at most 200,
+  and each block gets parity shards from a systematic Reed-Solomon code over GF(2^8) with a Cauchy matrix: any k of a
+  block's k + m shards rebuild it. The parity share follows the loss that Feedback reports, from 10% to 50%, and is
+  zero over TCP. The codec may use vector intrinsics because it sees only authenticated plaintext (Process model,
+  "Parsing before authentication is safe code"), and it allocates nothing after construction.
+- **Recovery** (R20; `RecoveryTracker` on the client, `RecoveryResponder` on the host). Every frame is a key, delta
+  or recovery frame and names its reference. The client keeps state for the newest 64 frames and 8 frame buffers,
+  presents a frame as soon as it is complete and decodable (there is no jitter buffer), and sends Recover when a
+  frame is lost or its reference is. The host answers each loss once: with a recovery frame referencing a frame the
+  client decoded when that frame is among the encoder's 16 newest, else with a key frame, at most one per 500 ms.
+- **Pacing and skipping** (R19, R22; `Doment.Core.Transport.Pacing`: `Pacer`, `SkipTest`). The session's sender
+  thread paces every Media packet at 1.5 × the send target and waits on the precise clock, never spinning. When the
+  send backlog passes one frame interval at the send target, the host asks the encoder to skip frames instead of
+  queueing them; a skipped frame travels as a Timing with outcome 1 and is counted `congestionSkips`.
+- **Congestion control** (R21; `Doment.Core.Transport.Congestion.CongestionController`). A state machine stepped by
+  Feedback and the clock: a delay-trend detector in the manner of WebRTC's GCC, a loss cap, and halving while
+  Feedback is silent, between 500 kbit/s and the client's `--max-bitrate`. Every rate counts sealed datagram bytes,
+  without IP, UDP or TCP headers. In fixed mode (`--fixed-bitrate`) the encoder target stays at the fixed bitrate
+  and the controller only estimates what the path carries. `listen` prints `rate <kbps> reason
+  overuse|underuse|loss|increase` when the target moves by more than 10%, at most once a second.
+- **Cores and shells.** `HostTransport` and `ClientTransport` compose the cores above. Every core is
+  single-threaded, reads no clock (each call takes `now` in the caller's clock ticks), starts no thread and allocates
+  nothing per frame. `HostSession` and the client's `MediaClient` are thread shells over them: a shell calls a core
+  from one thread, or holds one lock around every call to it. `TransportScenario` (`tests/Doment.Core.Tests`) steps
+  both cores over two `LinkModel`s in virtual time, so the loss, recovery and congestion runs take seconds and repeat
+  exactly for a seed.
+- **TCP fallback** (R23). `TcpStreamListener` and `TcpStreamConnection` carry the same sealed datagrams, handshake
+  included, each behind a 2-byte length prefix parsed by `LengthPrefixFramer` in `Doment.Protocol`, because it reads
+  bytes of an unauthenticated peer; a prefix of 0 or above 1,200 closes the connection. One TCP connection carries
+  one session. The host sends no Retry over TCP, and TCP connections without a completed handshake have limits of
+  their own (64 in all, 4 per source address, 5 s). `connect --transport auto`, the default, starts over UDP, also
+  opens TCP when no HostHello arrived within 500 ms, and keeps the handshake that completes first, UDP when both
+  did. Over TCP there is no parity, the host skips frames on the occupancy of its user-space send buffer
+  (`IStreamConnection.QueuedBytes`, bounded by `StreamTransport.StreamBufferBytes` of the grant), and Control,
+  ProbeReply and Closed use room reserved for them, so they are never skipped.
+- **Seams** (R24; Platform seams). `listen` runs on `PreciseClock` and passes `LinuxThreadScheduling` to the
+  endpoint: the sender thread asks for `SCHED_FIFO` priority 10, and `listen` prints `media priority
+  raised|not-permitted` once per process, at its first session. Both commands mark their sockets DSCP 34 (AF41) and
+  print `dscp 34`, or `dscp off <status>` naming the first status that is not `Marked`; they continue either way.
+- **Message router** (R18). `MessageRouter.EntryPoints` maps the inner types a client sends (Control, Feedback,
+  Recover, Probe, Keepalive) to the `Control` channel, and `HostSent` lists Media, Timing and ProbeReply;
+  `RecordEntryPoints` maps StreamRequest to `Video` and Bye to `Control`, and `HostSentRecords` lists StreamAccept,
+  StreamBusy and StreamEnd. A Control datagram is authorised before any record is read, then each record on its own
+  channel; a denied record is still acknowledged and is answered with Denied. A test walks every inner type and
+  record kind and requires each in exactly one list, naming type 42 as the one type both sides send.
+- **Test stream** (`Doment.Core.TestStream`, release code). `ReferenceEncoder` produces frames whose size follows
+  the target bitrate, a key frame four times a delta frame, each a 16-byte header and bytes derived from the frame
+  number, so `ReferenceSink` checks every byte; width and height are capture metadata only. `TestScreen`,
+  `TestCapture`, `TestDecoder`, `TestPresenter` and `TestVideoFamily` are the fault-free capture, decode and
+  presentation the commands build, and the `Simulated*` classes of `Doment.Simulation` wrap them to inject faults.
+  The encoder's request shape (`IRequestEncoder`, `EncoderRequest`, `EncoderRequests` in `Doment.Core.Seams`) is
+  provisional until Encoder control logic.
+- **Commands and release builds.** Release builds of `doment-agent listen`, `pair` and `devices` and of `doment
+  connect`, `pair` and `hosts` run as simulation builds do, over real UDP and TCP sockets; only `--yes` is
+  simulation-only, and a release build answers it with its usage line and exit 2. `connect` gains `--transport
+  auto|udp|tcp`, `--bitrate <kbps>` (default 20,000), `--max-bitrate <kbps>` (default 100,000) and `--fixed-bitrate
+  <kbps>` (exclusive with the two before), each from 500 to 100,000, and prints `session <connection id, 8 hex
+  digits> transport udp|tcp` and its `dscp` line on standard error. `listen` opens a TCP listener on its UDP port
+  number and exits 1 with `bind tcp <address>:<port> failed: …` when it cannot; with `--port 0` it tries up to 16
+  ports.
+- **Tests.** New behaviour is tested in-process: the cores and `TransportScenario` in `tests/Doment.Core.Tests`, the
+  endpoint and the client session over `SimulatedDatagramNetwork` and `SimulatedStreamNetwork` in
+  `tests/Doment.Host.Tests` and `tests/Doment.Client.Tests`. The epic adds no test class to
+  `tests/Doment.EndToEnd.Tests`. Release-build process checks are in `tests/build/media-transport.acceptance.sh`, the
+  ninth script of `build/ci.sh acceptance`: release `listen` and `connect` over UDP and TCP, their `dscp` and `media
+  priority` lines, and the `clean` and `impaired` harness scenarios. The `PreciseClock` wait bound is on
+  `build/timing-tests.txt`. Two of the script's bounds are below the spec's, each with a row in
+  `docs/dforge/registers/2026-12-06-media-transport.md`: `clean` is held to 591 of 600 frames shown and on time (row
+  10), and `impaired` to 241 of 300 frames shown against the spec's 285 (row 11; the cause of the frames lost to a
+  lost reference is not diagnosed).
 
 ## CI
 
@@ -842,12 +970,12 @@ every test.
   deltas and `ci: timing tests exit=<n>`, and on a failure prints a `::warning::` naming the host. The bounds stay as
   written until this data shows how to rethink them (decision 13 of
   `docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md`).
-- `acceptance` runs eight scripts under `tests/build/`, each whatever the previous result:
+- `acceptance` runs nine scripts under `tests/build/`, each whatever the previous result:
   `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`,
   `architecture-decisions.acceptance.sh`, `ci-pushed-branches.acceptance.sh`, `gates-declared.acceptance.sh`,
-  `walking-skeleton.acceptance.sh` and `measurement-harness.acceptance.sh`.
+  `walking-skeleton.acceptance.sh`, `measurement-harness.acceptance.sh` and `media-transport.acceptance.sh`.
 - `acceptance-repo` runs that list without `run.sh` and `architecture-decisions.acceptance.sh` under `full`, and only
-  its last four under `quick`; `acceptance-fixtures` runs `run.sh` then `architecture-decisions.acceptance.sh` under
+  its last five under `quick`; `acceptance-fixtures` runs `run.sh` then `architecture-decisions.acceptance.sh` under
   `full`, each under `timeout -k 30 2400`, and nothing under `quick`. Every acceptance mode prints
   `ci: scope=<full|quick>` first.
 - The two repository-build suites read one recorded full `build/check.sh` run (`tests/build/lib/records.sh`) instead
@@ -868,7 +996,7 @@ variable.
 `tests/build/gates-declared.acceptance.sh` checks the file.
 
 - Gates 1 to 4 always run: `build/check.sh build portable`, `test` and `aot`, each its own call, then `build/gate.sh`.
-- Gate 5, `build/ci.sh acceptance`, runs the eight acceptance scripts of `build/ci.sh` when a change touches build
+- Gate 5, `build/ci.sh acceptance`, runs the nine acceptance scripts of `build/ci.sh` when a change touches build
   files: any file other than C# source under `src/` or `tests/` (outside
   `tests/build/`) and Markdown under `docs/` other than the three files its `Applies` line names. It replaces the
   earlier rule that they are part of the tests gate, because they take about 58 minutes here (2026-11-28, with the
@@ -923,28 +1051,29 @@ variable.
 - Choose install locations or names so that `doment.exe` and `Doment.exe`, one file name on Windows, never share a
   directory.
 
-### Media transport (M2)
-
-- It replaces wire format version 0, and its format carries the sealed envelope (connection id, packet number, tag)
-  within 1,200 bytes in all (R19). It lifts the simulation-only restriction on `listen`, `connect`, `pair`,
-  `devices` and `hosts` together; `--yes` stays simulation-only. Packet marking (R24) builds on `IDatagramSocket`.
-- It carries Timing and the probe exchange in the format that replaces version 0. Version 0's 100,000-frame bound
-  limits a timed run to about 14 minutes at 120 frames per second, short of SM1's 30.
-
 ### Local worker link (M2)
 
 - It builds the rest of the worker-link contract behind `IMediaLink` (Worker link, "Built so far"), and carries the
   slot's capture and encoded ticks across processes.
+- It carries `IMediaLink.Request` across processes, with the frame kind, reference and request number of every
+  lease and the outcome of every captured frame that produced no lease (Media transport).
 
 ### Encoder control logic (M2), and a reshape of `Encode` or `Decode` (M2, M7)
 
 - Encoder control logic completes `IVideoEncoder`: parameter sets, bitrate and partial-frame slots.
+- It replaces Media transport's provisional `EncoderRequest` (with `IRequestEncoder`, `FrameDirective` and
+  `EncoderRequests` in `Doment.Core.Seams`) with `IVideoEncoder`'s own request API (R28), keeping the merge rules
+  the host relies on: the newest target bitrate wins, and a skip count, a recover-from frame and a key-frame
+  request are each kept until a frame uses them.
 - A reshape of `Encode` or `Decode` keeps the "output available" definitions of the `encoded` and `decoded` instants
   (Measurement harness, "Timeline") and rewrites the seam contract classes to match.
 
 ### Statistics and diagnostics (M2, R29)
 
 - It exposes `FrameTimeline` live, during the session, rather than only in the report written at the end.
+- It exposes Media transport's counters live as well: `keyFrames`, `recoveryFrames`, `fecRecoveredFrames`,
+  `referenceLost`, `congestionSkips` and the send target. Today the frame counters are written only at the end, in
+  the JSON summary and the report, and the send target only as `listen`'s `rate` lines.
 - A diagnostic bundle (R30) never includes `device-key.pem` or a paired list's keys.
 
 ### The epic that adds a post-quantum suite
@@ -953,6 +1082,12 @@ variable.
   unauthenticated refusal.
 - An ML-KEM-768 key share (1,184 bytes) and ciphertext (1,088 bytes) fit neither one-datagram handshake message, so
   that epic adds handshake fragmentation and limits the host's reply to a multiple of the bytes the client sent.
+
+### WAN adaptation (M3)
+
+- It retunes the congestion controller's starting constants (section 6 of the Media transport spec) against R40's
+  WAN profiles and their latency bound; Media transport fixed them against its own acceptance runs on the link
+  model, and they change only through a recorded ruling.
 
 ### Self-hosted server and Encrypted relay (M3)
 
@@ -975,6 +1110,10 @@ variable.
 ### Windows host and stream (M7)
 
 - It measures SM1 to SM3 with the harness report, from real captures and swap-chain statistics.
+- It adds the Windows side of Media transport's seams: packet marking through qWAVE (until then `SetTrafficClass`
+  returns `Unsupported` on Windows, because the type-of-service option is accepted and read back there without
+  marking packets, which is inference from Windows documentation), a precise `IMonotonicClock` and an
+  `IMediaThreadScheduling` implementation, each run against its contract suite (Platform seams).
 
 ### Windows terminal host (M7) and Installers and update (M11)
 
