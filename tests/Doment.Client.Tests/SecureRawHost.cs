@@ -4,10 +4,11 @@ using System.Net;
 using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Transport;
+using Doment.Core.Transport.ErrorCorrection;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Client.Tests;
@@ -20,6 +21,9 @@ internal delegate void PlaintextHandler(ReadOnlySpan<byte> plaintext, long at);
 internal sealed class SecureRawHost : IDisposable
 {
     public const uint ConnectionId = 0x0c0c0c0c;
+    public const int DeltaBytes = 3000;
+    public const int KeyBytes = 6000;
+    private const int RecordHeaderBytes = 3;
     private static readonly TimeSpan MediaSlice = TimeSpan.FromMilliseconds(5);
 
     private readonly IDatagramSocket _socket;
@@ -147,9 +151,11 @@ internal sealed class SecureRawHost : IDisposable
         _sealer = _keys.Send.NewSealer();
     }
 
-    // Opens the client's sealed datagrams in order and returns the session of the first Hello.
-    public uint SealedHello()
+    // Opens the client's sealed datagrams in order up to the Control message that carries its StreamRequest, and
+    // acknowledges it.
+    public void SealedRequest()
     {
+        var record = new byte[MediaLimits.MaxPlaintext];
         var watch = Stopwatch.StartNew();
         while (true)
         {
@@ -158,17 +164,30 @@ internal sealed class SecureRawHost : IDisposable
             {
                 OpenStatus status = _keys!.Receive.Open(sealedDatagrams[_opened], _plaintext, out int length);
                 if (
-                    status == OpenStatus.Opened
-                    && SkeletonParser.Parse(_plaintext.AsSpan(0, length), out SkeletonMessage message) == Rejection.None
-                    && message.Type == MessageType.Hello
+                    status != OpenStatus.Opened
+                    || MediaParser.Parse(_plaintext.AsSpan(0, length), out MediaMessage message) != MediaRejection.None
+                    || message.Type != MediaType.Control
                 )
                 {
+                    continue;
+                }
+
+                Control.OnControl(message, Stopwatch.GetTimestamp());
+                bool requested = false;
+                while (Control.TryTakeRecord(record, out RecordKind kind, out _))
+                {
+                    requested |= kind == RecordKind.StreamRequest;
+                }
+
+                if (requested)
+                {
                     _opened++;
-                    return message.Session;
+                    PumpControl();
+                    return;
                 }
             }
 
-            Assert.True(watch.Elapsed < SecureSessionTests.Generous, "no sealed Hello from the client");
+            Assert.True(watch.Elapsed < SecureSessionTests.Generous, "no sealed StreamRequest from the client");
             Thread.Sleep(5);
         }
     }
@@ -249,21 +268,44 @@ internal sealed class SecureRawHost : IDisposable
         }
     }
 
-    public void Accept(uint session, StreamParameters parameters)
+    public void Accept(StreamParameters parameters)
     {
-        var plaintext = new byte[SkeletonLimits.MaxDatagram];
-        Sealed(plaintext.AsSpan(0, SkeletonWriter.WriteAccept(plaintext, session, parameters)));
+        var record = new byte[MediaLimits.MaxPlaintext];
+        int length = MediaWriter.WriteRecord(record, RecordKind.StreamAccept, parameters);
+        SendRecord(RecordKind.StreamAccept, record.AsSpan(RecordHeaderBytes, length - RecordHeaderBytes));
     }
 
-    public void Frame(uint session, uint number, StreamParameters parameters)
+    public void Frame(uint number)
     {
-        var frame = new byte[parameters.FrameBytes];
-        SyntheticPattern.Fill(number, parameters.Width, parameters.Height, frame);
-        var plaintext = new byte[SkeletonLimits.MaxDatagram];
-        for (int i = 0; i < Fragmenter.Count(frame.Length); i++)
+        foreach (byte[] packet in FramePackets(number))
         {
-            Sealed(plaintext.AsSpan(0, Fragmenter.Write(plaintext, session, number, frame, i)));
+            Sealed(packet);
         }
+    }
+
+    // The Media packets of one reference frame as the host's packetiser writes them: frame 0 a key frame, every other
+    // a delta over the frame before it.
+    public static List<byte[]> FramePackets(uint number, int? corruptByte = null)
+    {
+        FrameKind kind = number == 0 ? FrameKind.Key : FrameKind.Delta;
+        var frame = new byte[kind == FrameKind.Key ? KeyBytes : DeltaBytes];
+        uint reference = number == 0 ? 0 : number - 1;
+        ReferenceFrames.Write(number, reference, kind, frame);
+        if (corruptByte is int at)
+        {
+            frame[at] ^= 0xFF;
+        }
+
+        var packetiser = new Packetiser(new ReedSolomon(), frame.Length);
+        packetiser.Load(number, frame, kind, reference, 0.10, true);
+        var plaintext = new byte[MediaLimits.MaxPlaintext];
+        var packets = new List<byte[]>();
+        while (packetiser.TryNext(plaintext, out int length))
+        {
+            packets.Add(plaintext[..length]);
+        }
+
+        return packets;
     }
 
     public void Closed()

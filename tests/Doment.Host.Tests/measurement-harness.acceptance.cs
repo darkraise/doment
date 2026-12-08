@@ -10,16 +10,16 @@ using Doment.Core.Security;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
 namespace Doment.Host.Tests;
 
 /// <summary>
-/// Acceptance tests of the measurement harness spec for the host (A9, A11, A19). The host runs over
-/// <c>SimulatedDatagramNetwork</c> against a scripted peer that writes and reads datagrams byte by byte from
-/// section 6 of the spec.
+/// Acceptance tests of the measurement harness spec for the host (A9, A11, A19), held against the media format that
+/// replaced wire format 0. The host runs over <c>SimulatedDatagramNetwork</c> against a scripted peer that writes
+/// and reads Timing, Probe, ProbeReply and record bodies byte by byte from sections 2 and 7 of the media transport
+/// spec.
 /// </summary>
 [Collection(HostGroup.Name)]
 public sealed class MeasurementHarnessAcceptance
@@ -29,13 +29,15 @@ public sealed class MeasurementHarnessAcceptance
     private static readonly IPEndPoint OtherAddress = new(IPAddress.Parse("10.0.0.3"), 40002);
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(15);
 
-    private const byte Hello = 1;
-    private const byte Accept = 2;
-    private const byte Fragment = 4;
-    private const byte End = 5;
-    private const byte Timing = 8;
-    private const byte Probe = 9;
-    private const byte ProbeReply = 10;
+    private const byte Control = 42;
+    private const byte Media = 43;
+    private const byte Timing = 44;
+    private const byte Probe = 45;
+    private const byte ProbeReply = 46;
+
+    private const byte StreamRequest = 1;
+    private const byte StreamAccept = 2;
+    private const byte StreamEnd = 4;
 
     private sealed class Log : TextWriter
     {
@@ -87,7 +89,8 @@ public sealed class MeasurementHarnessAcceptance
         }
     }
 
-    // Writes and reads the plaintext of sealed datagrams over a connection SecureRawClient opens with a paired key.
+    // Writes and reads the plaintext of sealed datagrams over a connection SecureRawClient opens with a paired key. A
+    // Control plaintext goes to that client's control stream, which acknowledges it; its records are read as bytes.
     private sealed class Peer(SimulatedDatagramNetwork network, IPEndPoint address, Running host) : IDisposable
     {
         private readonly IDatagramSocket _socket = network.Open(address);
@@ -95,38 +98,57 @@ public sealed class MeasurementHarnessAcceptance
         private readonly SocketAddress _from = new(AddressFamily.InterNetwork);
         private readonly byte[] _buffer = new byte[4096];
         private readonly byte[] _plaintext = new byte[4096];
+        private readonly byte[] _record = new byte[MediaLimits.MaxPlaintext];
         private readonly IDeviceKey _key = host.NextClientKey();
         private SecureRawClient? _raw;
 
-        public void Send(byte[] datagram)
+        public void Send(byte[] plaintext)
         {
-            if (_raw is null)
-            {
-                _raw = new SecureRawClient(_socket, _host, host.Security.Key.PublicKey, _key, ownsSocket: false);
-                Assert.Equal(HostHelloResult.Accepted, _raw.Connect(Generous));
-            }
-
-            _raw.Send(datagram);
+            Connect();
+            _raw!.Send(plaintext);
         }
 
+        public void Record(byte kind, byte[] body)
+        {
+            Connect();
+            _raw!.SendRecord((RecordKind)kind, body);
+        }
+
+        // The next plaintext that is not a Control datagram.
         public byte[]? Receive(TimeSpan timeout)
         {
             var watch = Stopwatch.StartNew();
             while (timeout - watch.Elapsed is { Ticks: > 0 } remaining)
             {
+                _raw?.PumpControl();
                 if (!_socket.TryReceive(_buffer, _from, remaining, out int length))
                 {
                     return null;
                 }
 
-                if (_raw?.Open(_buffer.AsSpan(0, length), _plaintext, out int opened) == OpenStatus.Opened)
+                if (_raw?.Open(_buffer.AsSpan(0, length), _plaintext, out int opened) != OpenStatus.Opened)
+                {
+                    continue;
+                }
+
+                if (opened < 4 || _plaintext[3] != Control)
                 {
                     return _plaintext[..opened];
+                }
+
+                if (MediaParser.Parse(_plaintext.AsSpan(0, opened), out MediaMessage control) == MediaRejection.None)
+                {
+                    _raw.Control.OnControl(control, Stopwatch.GetTimestamp());
+                    _raw.PumpControl();
                 }
             }
 
             return null;
         }
+
+        // The next record of the host's control stream, as kind, length and body; null when none has arrived.
+        public byte[]? NextRecord() =>
+            _raw is not null && _raw.Control.TryTakeRecord(_record, out _, out int length) ? _record[..length] : null;
 
         public byte[] WaitType(byte type, TimeSpan timeout)
         {
@@ -134,7 +156,7 @@ public sealed class MeasurementHarnessAcceptance
             while (watch.Elapsed < timeout)
             {
                 byte[]? received = Receive(TimeSpan.FromMilliseconds(100));
-                if (received is { Length: >= 8 } && received[3] == type)
+                if (received is { Length: >= 4 } && received[3] == type)
                 {
                     return received;
                 }
@@ -143,10 +165,40 @@ public sealed class MeasurementHarnessAcceptance
             throw new TimeoutException($"no datagram of type {type} within {timeout}");
         }
 
+        public byte[] WaitRecord(byte kind, TimeSpan timeout)
+        {
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed < timeout)
+            {
+                if (NextRecord() is { } record)
+                {
+                    if (record[0] == kind)
+                    {
+                        return record;
+                    }
+
+                    continue;
+                }
+
+                Receive(TimeSpan.FromMilliseconds(20));
+            }
+
+            throw new TimeoutException($"no record of kind {kind} within {timeout}");
+        }
+
         public void Dispose()
         {
             _raw?.Dispose();
             _socket.Dispose();
+        }
+
+        private void Connect()
+        {
+            if (_raw is null)
+            {
+                _raw = new SecureRawClient(_socket, _host, host.Security.Key.PublicKey, _key, ownsSocket: false);
+                Assert.Equal(HostHelloResult.Accepted, _raw.Connect(Generous));
+            }
         }
     }
 
@@ -184,14 +236,13 @@ public sealed class MeasurementHarnessAcceptance
         }
     }
 
-    private static byte[] Header(byte type, uint session, int total)
+    private static byte[] Header(byte type, int total)
     {
         var d = new byte[total];
         d[0] = 0x44;
         d[1] = 0x4D;
-        d[2] = 0;
+        d[2] = 1;
         d[3] = type;
-        U32(d, 4, session);
         return d;
     }
 
@@ -215,24 +266,25 @@ public sealed class MeasurementHarnessAcceptance
 
     private static ulong ReadU64(byte[] d, int at) => ((ulong)ReadU32(d, at) << 32) | ReadU32(d, at + 4);
 
-    private static byte[] HelloOf(uint session, uint frames, int fps)
+    // A StreamRequest body for 64 by 64: an adaptive stream of 8,000 kbit/s at most.
+    private static byte[] RequestOf(uint frames, int fps)
     {
-        byte[] d = Header(Hello, session, 18);
-        U32(d, 8, frames);
-        d[12] = (byte)(fps >> 8);
-        d[13] = (byte)fps;
-        d[14] = 0;
-        d[15] = 64;
-        d[16] = 0;
-        d[17] = 64;
+        var d = new byte[19];
+        U32(d, 0, frames);
+        d[4] = (byte)(fps >> 8);
+        d[5] = (byte)fps;
+        d[7] = 64;
+        d[9] = 64;
+        U32(d, 10, 8000);
+        U32(d, 14, 8000);
         return d;
     }
 
-    private static byte[] ProbeOf(uint session, uint sequence, ulong t1)
+    private static byte[] ProbeOf(uint sequence, ulong t1)
     {
-        byte[] d = Header(Probe, session, 20);
-        U32(d, 8, sequence);
-        U64(d, 12, t1);
+        byte[] d = Header(Probe, 16);
+        U32(d, 4, sequence);
+        U64(d, 8, t1);
         return d;
     }
 
@@ -248,25 +300,23 @@ public sealed class MeasurementHarnessAcceptance
         var log = new Log();
         using var host = new Running(network, log);
         using var peer = new Peer(network, PeerAddress, host);
-        const uint session = 0x0A0B0C0D;
-        peer.Send(HelloOf(session, 600, 60));
-        peer.WaitType(Accept, Generous);
+        peer.Record(StreamRequest, RequestOf(600, 60));
+        peer.WaitRecord(StreamAccept, Generous);
 
         for (uint sequence = 1; sequence <= 5; sequence++)
         {
             ulong t1 = 9_000_000_000UL + sequence;
             long before = HostNanoseconds();
-            peer.Send(ProbeOf(session, sequence, t1));
+            peer.Send(ProbeOf(sequence, t1));
 
             byte[] reply = peer.WaitType(ProbeReply, Generous);
             long after = HostNanoseconds();
 
-            Assert.Equal(36, reply.Length);
-            Assert.Equal(session, ReadU32(reply, 4));
-            Assert.Equal(sequence, ReadU32(reply, 8));
-            Assert.Equal(t1, ReadU64(reply, 12));
-            ulong t2 = ReadU64(reply, 20);
-            ulong t3 = ReadU64(reply, 28);
+            Assert.Equal(32, reply.Length);
+            Assert.Equal(sequence, ReadU32(reply, 4));
+            Assert.Equal(t1, ReadU64(reply, 8));
+            ulong t2 = ReadU64(reply, 16);
+            ulong t3 = ReadU64(reply, 24);
             Assert.True(t2 <= t3, $"t2 {t2} after t3 {t3}");
             Assert.InRange((long)t2, before, after);
             Assert.InRange((long)t3, before, after);
@@ -277,7 +327,7 @@ public sealed class MeasurementHarnessAcceptance
         int extra = 0;
         while (peer.Receive(TimeSpan.FromMilliseconds(20)) is { } datagram)
         {
-            if (datagram.Length >= 8 && datagram[3] == ProbeReply)
+            if (datagram.Length >= 4 && datagram[3] == ProbeReply)
             {
                 extra++;
             }
@@ -286,6 +336,8 @@ public sealed class MeasurementHarnessAcceptance
         Assert.Equal(0, extra);
     }
 
+    // A probe names no session in the media format: it belongs to the connection that carried it. What is left of
+    // the statement is that a probe from another address reaches nobody else.
     [Fact]
     public void a11_a_probe_of_another_session_or_from_another_address_gets_no_reply()
     {
@@ -294,22 +346,19 @@ public sealed class MeasurementHarnessAcceptance
         using var host = new Running(network, log);
         using var peer = new Peer(network, PeerAddress, host);
         using var stranger = new Peer(network, OtherAddress, host);
-        const uint session = 0x01020304;
-        peer.Send(HelloOf(session, 600, 60));
-        peer.WaitType(Accept, Generous);
+        peer.Record(StreamRequest, RequestOf(600, 60));
+        peer.WaitRecord(StreamAccept, Generous);
 
-        peer.Send(ProbeOf(session + 1, 1, 111));
-        stranger.Send(ProbeOf(session, 2, 222));
+        stranger.Send(ProbeOf(2, 222));
         Thread.Sleep(400);
 
         Assert.Throws<TimeoutException>(() => peer.WaitType(ProbeReply, TimeSpan.FromMilliseconds(300)));
-        Assert.Throws<TimeoutException>(() => stranger.WaitType(ProbeReply, TimeSpan.FromMilliseconds(300)));
 
         // The session itself still answers.
-        peer.Send(ProbeOf(session, 3, 333));
+        peer.Send(ProbeOf(3, 333));
         byte[] reply = peer.WaitType(ProbeReply, Generous);
-        Assert.Equal(3u, ReadU32(reply, 8));
-        Assert.Equal(333UL, ReadU64(reply, 12));
+        Assert.Equal(3u, ReadU32(reply, 4));
+        Assert.Equal(333UL, ReadU64(reply, 8));
     }
 
     [Fact]
@@ -319,17 +368,16 @@ public sealed class MeasurementHarnessAcceptance
         var log = new Log();
         using var host = new Running(network, log);
         using var peer = new Peer(network, PeerAddress, host);
-        const uint session = 0x7A7B7C7D;
         // 300 frames at 60 per second: the stream outlasts the 3-second client-lost limit.
-        peer.Send(HelloOf(session, 300, 60));
-        peer.WaitType(Accept, Generous);
+        peer.Record(StreamRequest, RequestOf(300, 60));
+        peer.WaitRecord(StreamAccept, Generous);
 
         var watch = Stopwatch.StartNew();
         uint sequence = 0;
         string? close = null;
         while (watch.Elapsed < TimeSpan.FromSeconds(30) && close is null)
         {
-            peer.Send(ProbeOf(session, ++sequence, (ulong)watch.ElapsedMilliseconds));
+            peer.Send(ProbeOf(++sequence, (ulong)watch.ElapsedMilliseconds));
             Thread.Sleep(200);
             close = log.Lines().FirstOrDefault(l => l.Contains(" close peer ", StringComparison.Ordinal));
         }
@@ -398,18 +446,24 @@ public sealed class MeasurementHarnessAcceptance
         };
         using var host = new Running(network, log, links);
         using var peer = new Peer(network, PeerAddress, host);
-        const uint session = 0x11112222;
-        peer.Send(HelloOf(session, 120, 60));
-        peer.WaitType(Accept, Generous);
+        peer.Record(StreamRequest, RequestOf(120, 60));
+        peer.WaitRecord(StreamAccept, Generous);
 
         var timings = new List<(uint Frame, ulong Capture, ulong Encoded, ulong Sent)>();
-        var fragmentsDone = new HashSet<uint>();
+        var packetsSeen = new HashSet<uint>();
+        var timed = new HashSet<uint>();
         uint framesSent = 0;
         var watch = Stopwatch.StartNew();
         bool ended = false;
         while (!ended && watch.Elapsed < Generous)
         {
             byte[]? d = peer.Receive(TimeSpan.FromMilliseconds(100));
+            if (peer.NextRecord() is { } record && record[0] == StreamEnd)
+            {
+                framesSent = ReadU32(record, 3);
+                ended = true;
+            }
+
             if (d is not { Length: >= 8 })
             {
                 continue;
@@ -418,24 +472,21 @@ public sealed class MeasurementHarnessAcceptance
             switch (d[3])
             {
                 case Timing:
-                    Assert.Equal(36, d.Length);
-                    Assert.Equal(session, ReadU32(d, 4));
-                    // The Timing of a frame follows that frame's last fragment.
-                    Assert.Contains(ReadU32(d, 8), fragmentsDone);
-                    timings.Add((ReadU32(d, 8), ReadU64(d, 12), ReadU64(d, 20), ReadU64(d, 28)));
-                    break;
-                case Fragment:
-                    ushort index = (ushort)((d[16] << 8) | d[17]);
-                    ushort count = (ushort)((d[18] << 8) | d[19]);
-                    if (index == count - 1)
+                    Assert.Equal(33, d.Length);
+                    if (d[8] != 0)
                     {
-                        fragmentsDone.Add(ReadU32(d, 8));
+                        // Outcome 1 to 3: a frame the host did not send, which has no packets.
+                        break;
                     }
 
+                    // The Timing of a frame follows that frame's packets.
+                    Assert.Contains(ReadU32(d, 4), packetsSeen);
+                    timed.Add(ReadU32(d, 4));
+                    timings.Add((ReadU32(d, 4), ReadU64(d, 9), ReadU64(d, 17), ReadU64(d, 25)));
                     break;
-                case End:
-                    framesSent = ReadU32(d, 8);
-                    ended = true;
+                case Media:
+                    Assert.DoesNotContain(ReadU32(d, 4), timed);
+                    packetsSeen.Add(ReadU32(d, 4));
                     break;
             }
         }

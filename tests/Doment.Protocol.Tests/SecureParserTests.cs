@@ -1,5 +1,4 @@
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 
 namespace Doment.Protocol.Tests;
 
@@ -94,9 +93,8 @@ public sealed class SecureParserTests
             case "bad magic":
                 return Changed("ClientHello", 1, 0x4E);
             case "wire-format-0 Hello":
-                var hello = new byte[18];
-                SkeletonWriter.WriteHello(hello, 7, new(10, 30, 64, 64));
-                return hello;
+                // Magic, version 0, type 1 (Hello), session 7, then frames 10, 30 fps, 64 x 64.
+                return [0x44, 0x4D, 0, 1, 0, 0, 0, 7, 0, 0, 0, 10, 0, 30, 0, 64, 0, 64];
             case "type 27":
                 return Changed("Closed", 3, 27);
             case "ClientHello of 1199 bytes":

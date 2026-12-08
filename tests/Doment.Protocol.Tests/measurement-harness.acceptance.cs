@@ -1,23 +1,22 @@
-using Doment.Protocol.Skeleton;
+using Doment.Protocol.Media;
 
 namespace Doment.Protocol.Tests;
 
 /// <summary>
-/// Acceptance tests of the measurement harness spec for the wire format's three new message types (A10). The
-/// expected bytes are written from section 6's table, never through the writer.
+/// Acceptance tests of the measurement harness spec for the wire format's three measurement message types (A10).
+/// Wire format 0 is retired, so the statement is held against the media format's Timing (44), Probe (45) and
+/// ProbeReply (46) (media transport spec, A2 and A3). The expected bytes are written from that spec's section 2,
+/// never through the writer.
 /// </summary>
 public sealed class MeasurementHarnessAcceptance
 {
-    private const uint Session = 0xAABBCCDD;
-
     private static byte[] Header(byte type, int total)
     {
         var bytes = new byte[total];
         bytes[0] = 0x44;
         bytes[1] = 0x4D;
-        bytes[2] = 0;
+        bytes[2] = 1;
         bytes[3] = type;
-        U32(bytes, 4, Session);
         return bytes;
     }
 
@@ -29,7 +28,7 @@ public sealed class MeasurementHarnessAcceptance
         }
     }
 
-    private static void U64(byte[] bytes, int at, ulong value)
+    private static void I64(byte[] bytes, int at, long value)
     {
         for (int i = 0; i < 8; i++)
         {
@@ -37,31 +36,32 @@ public sealed class MeasurementHarnessAcceptance
         }
     }
 
-    private static byte[] Timing(uint frame, ulong capture, ulong encoded, ulong sent)
+    private static byte[] Timing(uint frame, byte outcome, long capture, long encoded, long sent)
     {
-        byte[] d = Header(8, 36);
-        U32(d, 8, frame);
-        U64(d, 12, capture);
-        U64(d, 20, encoded);
-        U64(d, 28, sent);
+        byte[] d = Header(44, 33);
+        U32(d, 4, frame);
+        d[8] = outcome;
+        I64(d, 9, capture);
+        I64(d, 17, encoded);
+        I64(d, 25, sent);
         return d;
     }
 
-    private static byte[] Probe(uint sequence, ulong t1)
+    private static byte[] Probe(uint sequence, long t1)
     {
-        byte[] d = Header(9, 20);
-        U32(d, 8, sequence);
-        U64(d, 12, t1);
+        byte[] d = Header(45, 16);
+        U32(d, 4, sequence);
+        I64(d, 8, t1);
         return d;
     }
 
-    private static byte[] ProbeReply(uint sequence, ulong t1, ulong t2, ulong t3)
+    private static byte[] ProbeReply(uint sequence, long t1, long t2, long t3)
     {
-        byte[] d = Header(10, 36);
-        U32(d, 8, sequence);
-        U64(d, 12, t1);
-        U64(d, 20, t2);
-        U64(d, 28, t3);
+        byte[] d = Header(46, 32);
+        U32(d, 4, sequence);
+        I64(d, 8, t1);
+        I64(d, 16, t2);
+        I64(d, 24, t3);
         return d;
     }
 
@@ -69,74 +69,74 @@ public sealed class MeasurementHarnessAcceptance
     public void a10_a_timing_round_trips_through_its_writer_and_the_parser()
     {
         var buffer = new byte[64];
-        int length = SkeletonWriter.WriteTiming(
+        int length = MediaWriter.WriteTiming(
             buffer,
-            Session,
-            frameNumber: 77,
-            captureNs: 1_000_000_001UL,
-            encodedNs: 1_004_000_002UL,
-            sentNs: 1_005_000_003UL
+            frame: 77,
+            TimingOutcome.Sent,
+            captureNs: 1_000_000_001L,
+            encodedNs: 1_004_000_002L,
+            sentNs: 1_005_000_003L
         );
 
-        Assert.Equal(36, length);
-        Assert.Equal(Timing(77, 1_000_000_001UL, 1_004_000_002UL, 1_005_000_003UL), buffer[..length]);
-        Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message));
-        Assert.Equal(MessageType.Timing, message.Type);
-        Assert.Equal(Session, message.Session);
-        Assert.Equal(77u, message.FrameNumber);
-        Assert.Equal(1_000_000_001UL, message.CaptureNs);
-        Assert.Equal(1_004_000_002UL, message.EncodedNs);
-        Assert.Equal(1_005_000_003UL, message.SentNs);
+        Assert.Equal(33, length);
+        Assert.Equal(Timing(77, 0, 1_000_000_001L, 1_004_000_002L, 1_005_000_003L), buffer[..length]);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(buffer.AsSpan(0, length), out MediaMessage message));
+        Assert.Equal(MediaType.Timing, message.Type);
+        Assert.Equal(77u, message.Frame);
+        Assert.Equal(TimingOutcome.Sent, message.Outcome);
+        Assert.Equal(1_000_000_001L, message.CaptureNs);
+        Assert.Equal(1_004_000_002L, message.EncodedNs);
+        Assert.Equal(1_005_000_003L, message.SentNs);
     }
 
     [Fact]
     public void a10_a_probe_round_trips_through_its_writer_and_the_parser()
     {
         var buffer = new byte[64];
-        int length = SkeletonWriter.WriteProbe(buffer, Session, sequence: 9, t1: 123_456_789_012UL);
+        int length = MediaWriter.WriteProbe(buffer, sequence: 9, t1: 123_456_789_012L);
 
-        Assert.Equal(20, length);
-        Assert.Equal(Probe(9, 123_456_789_012UL), buffer[..length]);
-        Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message));
-        Assert.Equal(MessageType.Probe, message.Type);
-        Assert.Equal(Session, message.Session);
-        Assert.Equal(9u, message.ProbeSequence);
-        Assert.Equal(123_456_789_012UL, message.T1);
+        Assert.Equal(16, length);
+        Assert.Equal(Probe(9, 123_456_789_012L), buffer[..length]);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(buffer.AsSpan(0, length), out MediaMessage message));
+        Assert.Equal(MediaType.Probe, message.Type);
+        Assert.Equal(9u, message.Sequence);
+        Assert.Equal(123_456_789_012L, message.T1);
     }
 
     [Fact]
     public void a10_a_probe_reply_round_trips_through_its_writer_and_the_parser()
     {
         var buffer = new byte[64];
-        int length = SkeletonWriter.WriteProbeReply(buffer, Session, sequence: 4, t1: 10UL, t2: 20UL, t3: 30UL);
+        int length = MediaWriter.WriteProbeReply(buffer, sequence: 4, t1: 10L, t2: 20L, t3: 30L);
 
-        Assert.Equal(36, length);
+        Assert.Equal(32, length);
         Assert.Equal(ProbeReply(4, 10, 20, 30), buffer[..length]);
-        Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage message));
-        Assert.Equal(MessageType.ProbeReply, message.Type);
-        Assert.Equal(4u, message.ProbeSequence);
-        Assert.Equal(10UL, message.T1);
-        Assert.Equal(20UL, message.T2);
-        Assert.Equal(30UL, message.T3);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(buffer.AsSpan(0, length), out MediaMessage message));
+        Assert.Equal(MediaType.ProbeReply, message.Type);
+        Assert.Equal(4u, message.Sequence);
+        Assert.Equal(10L, message.T1);
+        Assert.Equal(20L, message.T2);
+        Assert.Equal(30L, message.T3);
     }
 
     [Fact]
     public void a10_the_parser_accepts_hand_built_timing_probe_and_probe_reply_datagrams()
     {
-        Assert.Equal(Rejection.None, SkeletonParser.Parse(Timing(0, 1, 2, 3), out SkeletonMessage timing));
-        Assert.Equal(MessageType.Timing, timing.Type);
-        Assert.Equal(Rejection.None, SkeletonParser.Parse(Probe(0, 1), out SkeletonMessage probe));
-        Assert.Equal(MessageType.Probe, probe.Type);
-        Assert.Equal(Rejection.None, SkeletonParser.Parse(ProbeReply(0, 1, 2, 3), out SkeletonMessage reply));
-        Assert.Equal(MessageType.ProbeReply, reply.Type);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(Timing(0, 2, 1, 2, 3), out MediaMessage timing));
+        Assert.Equal(MediaType.Timing, timing.Type);
+        Assert.Equal(TimingOutcome.RingDrop, timing.Outcome);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(Probe(0, 1), out MediaMessage probe));
+        Assert.Equal(MediaType.Probe, probe.Type);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(ProbeReply(0, 1, 2, 3), out MediaMessage reply));
+        Assert.Equal(MediaType.ProbeReply, reply.Type);
     }
 
     public static TheoryData<string, byte, int> Lengths =>
         new()
         {
-            { "timing", 8, 36 },
-            { "probe", 9, 20 },
-            { "probe reply", 10, 36 },
+            { "timing", 44, 33 },
+            { "probe", 45, 16 },
+            { "probe reply", 46, 32 },
         };
 
     [Theory]
@@ -147,9 +147,9 @@ public sealed class MeasurementHarnessAcceptance
         {
             byte[] datagram = Header(type, length);
 
-            Rejection rejection = SkeletonParser.Parse(datagram, out SkeletonMessage message);
+            MediaRejection rejection = MediaParser.Parse(datagram, out MediaMessage message);
 
-            Assert.True(rejection == Rejection.Length, $"{name} of {length} bytes: {rejection}");
+            Assert.True(rejection == MediaRejection.Length, $"{name} of {length} bytes: {rejection}");
             Assert.Equal("length", rejection.Identifier());
             Assert.Equal(default, message.Type);
         }
@@ -161,32 +161,37 @@ public sealed class MeasurementHarnessAcceptance
         var random = new Random(20261128);
         var buffer = new byte[1300];
         int messages = 0;
-        var typesSeen = new HashSet<MessageType>();
+        var typesSeen = new HashSet<MediaType>();
         for (int i = 0; i < 100_000; i++)
         {
             int length = random.Next(0, 1301);
             Span<byte> datagram = buffer.AsSpan(0, length);
             random.NextBytes(datagram);
-            // Half of them carry a valid magic and version and a type from 0 to 11, so the bodies are reached.
+            // Half of them carry a valid magic and version and a type from 41 to 50, so the bodies are reached.
             if (i % 2 == 0 && length >= 4)
             {
                 datagram[0] = 0x44;
                 datagram[1] = 0x4D;
-                datagram[2] = 0;
-                datagram[3] = (byte)random.Next(0, 12);
+                datagram[2] = 1;
+                datagram[3] = (byte)random.Next(41, 51);
                 if (length >= 8 && random.Next(0, 3) == 0)
                 {
                     // A length that fits a type, so the fixed-size bodies are parsed too.
-                    int[] fits = [8, 9, 18, 20, 21, 36];
+                    int[] fits = [4, 12, 16, 32, 33];
                     datagram = buffer.AsSpan(0, fits[random.Next(fits.Length)]);
+                    // A Timing's outcome is in range in one of two, so some reach the length rule and pass it.
+                    if (datagram.Length > 8 && random.Next(0, 2) == 0)
+                    {
+                        datagram[8] = (byte)random.Next(0, 4);
+                    }
                 }
             }
 
-            Rejection rejection;
-            MessageType type = default;
+            MediaRejection rejection;
+            MediaType type = default;
             try
             {
-                rejection = SkeletonParser.Parse(buffer.AsSpan(0, datagram.Length), out SkeletonMessage message);
+                rejection = MediaParser.Parse(buffer.AsSpan(0, datagram.Length), out MediaMessage message);
                 type = message.Type;
             }
             catch (Exception e)
@@ -194,17 +199,17 @@ public sealed class MeasurementHarnessAcceptance
                 throw new InvalidOperationException($"datagram {i} of {datagram.Length} bytes threw", e);
             }
 
-            if (rejection == Rejection.None)
+            if (rejection == MediaRejection.None)
             {
                 messages++;
-                Assert.InRange((int)type, 1, 10);
+                Assert.InRange((int)type, 42, 49);
                 typesSeen.Add(type);
             }
         }
 
         Assert.True(messages > 0, "no random datagram parsed as a message");
-        Assert.Contains(MessageType.Timing, typesSeen);
-        Assert.Contains(MessageType.Probe, typesSeen);
-        Assert.Contains(MessageType.ProbeReply, typesSeen);
+        Assert.Contains(MediaType.Timing, typesSeen);
+        Assert.Contains(MediaType.Probe, typesSeen);
+        Assert.Contains(MediaType.ProbeReply, typesSeen);
     }
 }

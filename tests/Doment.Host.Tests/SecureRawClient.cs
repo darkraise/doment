@@ -24,6 +24,10 @@ internal sealed class SecureRawClient : IDisposable
     private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram * 2];
     private readonly byte[] _media = new byte[SecureLimits.MaxDatagram];
     private readonly byte[] _control = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _record = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _report = new byte[MediaLimits.MaxPlaintext];
+    private readonly FeedbackBuilder _feedback = new(Stopwatch.Frequency);
+    private uint? _newestFrame;
     private SessionKeys? _keys;
     private RecordSealer? _sealer;
 
@@ -72,6 +76,10 @@ internal sealed class SecureRawClient : IDisposable
 
     // False: a Control datagram from the host is returned but not given to the stream, so nothing is acknowledged.
     public bool Acknowledges { get; set; } = true;
+
+    // True: TryReceiveMedia reports what arrives in Feedback, as a client that plays the stream does. Without it the
+    // host takes every packet for lost and lowers its rate.
+    public bool Reports { get; set; }
 
     // The packet number of the datagram TryReceiveMedia returned last.
     public ulong PacketNumber { get; private set; }
@@ -172,6 +180,98 @@ internal sealed class SecureRawClient : IDisposable
         PumpControl();
     }
 
+    public void Request(in StreamParameters parameters)
+    {
+        int length = MediaWriter.WriteRecord(_record, RecordKind.StreamRequest, parameters);
+        SendRecord(RecordKind.StreamRequest, _record.AsSpan(3, length - 3));
+    }
+
+    // The next record the host's control stream delivers; whatever else arrives before it is dropped.
+    public bool TryReceiveRecord(TimeSpan timeout, out ControlRecord record)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (Control.TryTakeRecord(_record, out _, out int length))
+            {
+                var reader = new RecordReader(_record.AsSpan(0, length));
+                if (reader.Next(out record, out bool done) == MediaRejection.None && !done)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (!TryReceiveMedia(timeout - watch.Elapsed, out _))
+            {
+                record = default;
+                return false;
+            }
+        }
+    }
+
+    // Requests a stream, then reads what the host sends until its StreamEnd record, reporting arrivals in Feedback and
+    // sending a Keepalive every 500 ms. midStream runs once, after the fifth frame's first Media packet.
+    public Streamed Stream(StreamParameters parameters, Action? midStream = null, bool bye = true, TimeSpan? timeout = null)
+    {
+        var keepalive = new byte[MediaLimits.MaxPlaintext];
+        Reports = true;
+        Request(parameters);
+        int accepts = 0;
+        var packets = new Dictionary<uint, int>();
+        long keepaliveAt = Stopwatch.GetTimestamp();
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < (timeout ?? TimeSpan.FromSeconds(20)))
+        {
+            if (Stopwatch.GetElapsedTime(keepaliveAt) >= TimeSpan.FromMilliseconds(500))
+            {
+                Send(keepalive.AsSpan(0, MediaWriter.WriteKeepalive(keepalive)));
+                keepaliveAt = Stopwatch.GetTimestamp();
+            }
+
+            if (!TryReceiveMedia(TimeSpan.FromMilliseconds(100), out MediaMessage message))
+            {
+                continue;
+            }
+
+            if (message.Type == MediaType.Media)
+            {
+                packets[message.Frame] = packets.GetValueOrDefault(message.Frame) + 1;
+                if (packets.Count == 5 && midStream is not null)
+                {
+                    midStream();
+                    midStream = null;
+                }
+
+                continue;
+            }
+
+            while (message.Type == MediaType.Control && Control.TryTakeRecord(_record, out _, out int length))
+            {
+                var reader = new RecordReader(_record.AsSpan(0, length));
+                if (reader.Next(out ControlRecord record, out bool done) != MediaRejection.None || done)
+                {
+                    continue;
+                }
+
+                accepts += record.Kind == RecordKind.StreamAccept ? 1 : 0;
+                if (record.Kind == RecordKind.StreamEnd)
+                {
+                    if (bye)
+                    {
+                        SendRecord(RecordKind.Bye, default);
+                    }
+
+                    return new Streamed(accepts, packets, record.FramesSent, record.End);
+                }
+            }
+        }
+
+        Assert.Fail("no StreamEnd within the stream's time");
+        return null!;
+    }
+
     // New records, resends and acks of the control stream that are due now.
     public void PumpControl()
     {
@@ -190,6 +290,7 @@ internal sealed class SecureRawClient : IDisposable
         while (true)
         {
             PumpControl();
+            SendFeedback();
             TimeSpan remaining = timeout - watch.Elapsed;
             if (remaining <= TimeSpan.Zero)
             {
@@ -213,6 +314,12 @@ internal sealed class SecureRawClient : IDisposable
             }
 
             PacketNumber = BinaryPrimitives.ReadUInt64BigEndian(datagram.AsSpan(SecureLimits.SealedHeaderBytes - sizeof(ulong)));
+            if (Reports)
+            {
+                _feedback.Arrived(PacketNumber, Stopwatch.GetTimestamp());
+                _newestFrame = message.Type == MediaType.Media ? message.Frame : _newestFrame;
+            }
+
             if (message.Type == MediaType.Control && Acknowledges)
             {
                 Control.OnControl(message, Stopwatch.GetTimestamp());
@@ -220,6 +327,21 @@ internal sealed class SecureRawClient : IDisposable
             }
 
             return true;
+        }
+    }
+
+    private void SendFeedback()
+    {
+        if (!Reports || _keys is null)
+        {
+            return;
+        }
+
+        _feedback.SetLossTimer(Stopwatch.Frequency / 20);
+        _feedback.SetNewestDecoded(_newestFrame);
+        while (_feedback.TryWrite(Stopwatch.GetTimestamp(), _report, out int length))
+        {
+            Send(_report.AsSpan(0, length));
         }
     }
 
@@ -273,3 +395,6 @@ internal sealed class SecureRawClient : IDisposable
         }
     }
 }
+
+// What SecureRawClient.Stream saw: the StreamAccept records, the Media packets of each frame and the StreamEnd.
+internal sealed record Streamed(int Accepts, Dictionary<uint, int> Packets, uint FramesSent, EndReason End);

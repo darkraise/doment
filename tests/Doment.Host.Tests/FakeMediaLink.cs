@@ -1,12 +1,12 @@
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
 namespace Doment.Host.Tests;
 
-// A link that answers Start with a scripted status, publishes `publish` pattern frames at the format's rate, then
+// A link that answers Start with a scripted status, publishes `publish` reference frames at the format's rate, then
 // ends the stream with a scripted reason.
 internal sealed class FakeMediaLink(
     MediaStartStatus start = MediaStartStatus.Ok,
@@ -15,6 +15,8 @@ internal sealed class FakeMediaLink(
     bool stopThrows = false
 ) : IMediaLink
 {
+    private const int FrameBytes = 1024;
+
     private MediaRing? _ring;
     private Thread? _producer;
     private volatile bool _stopped;
@@ -62,8 +64,10 @@ internal sealed class FakeMediaLink(
                 Thread.Sleep(1000 / format.FramesPerSecond);
                 if (ring.TryAcquire(out RingSlot slot))
                 {
-                    SyntheticPattern.Fill(i, format.Width, format.Height, slot.Bytes);
-                    ring.Publish(slot, i, format.Width * format.Height * 4, true, true, CaptureTicksOf(i), EncodedTicksOf(i));
+                    // Every frame is a small key frame, so no frame needs another to verify.
+                    int length = Math.Min(slot.Bytes.Length, FrameBytes);
+                    ReferenceFrames.Write(i, i, FrameKind.Key, slot.Bytes[..length]);
+                    ring.Publish(slot, i, length, true, true, CaptureTicksOf(i), EncodedTicksOf(i));
                 }
             }
 

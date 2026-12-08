@@ -2,10 +2,10 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using Doment.Core;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Host;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Client.Tests;
@@ -62,7 +62,7 @@ public sealed class KeyLeakTests
                 scene.ClientSocket,
                 PairingClientTests.HostAddress,
                 parameters,
-                new VerifyingSink(parameters),
+                new ReferenceSink(),
                 media.Decoder,
                 media.Presenter,
                 media.Options,

@@ -1,14 +1,17 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Text;
 using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
+using Doment.Core.Transport.ErrorCorrection;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -22,13 +25,11 @@ public sealed class HostGroup
 
 public enum HelloRule
 {
-    RepeatedHelloGetsAcceptAgain,
-    OtherIdGetsBusy,
-    SameIdOtherAddressGetsBusy,
+    RepeatedRequestGetsBusy,
+    OtherConnectionGetsBusy,
     OutOfBoundsGetsBusy2,
     UnavailableGetsBusy3,
     UnsupportedGetsBusy2,
-    ClosedIdIsIgnored,
 }
 
 public enum EndingRule
@@ -36,7 +37,7 @@ public enum EndingRule
     FiveEndsDropped,
     NoBye,
     ClientLost,
-    SameIdOtherAddressIsIgnored,
+    OtherConnectionIsIgnored,
     KeepalivesKeepStreamOpen,
     StopMidStream,
     WorkerDeviceLost,
@@ -49,35 +50,37 @@ public sealed class HostEndpointTests
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
     private static readonly IPEndPoint ClientA = new(IPAddress.Parse("10.0.0.2"), 40000);
     private static readonly IPEndPoint ClientB = new(IPAddress.Parse("10.0.0.3"), 40000);
-    private static readonly StreamParameters Short = new(30, 60, 64, 64);
-    private static readonly StreamParameters Long = new(600, 60, 64, 64);
+    private static readonly StreamParameters Short = new(30, 60, 64, 64, 8000, 8000);
+    private static readonly StreamParameters Long = new(600, 60, 64, 64, 8000, 8000);
 
     [Fact]
     public void OpensStreamsAndCloses()
     {
         using var host = new HostHarness(HostHarness.Simulated());
-        using var client = host.Client(ClientA, 0x0a0b0c0d);
+        using var client = host.Client(ClientA);
 
         client.Hello(Short);
 
-        Received end = client.WaitFor(r => r.Type == MessageType.End, Generous);
+        Received end = client.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous);
         TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
         // WaitFrame skips frames a starved worker collects late (walking skeleton spec, section 8): the floor is
         // A1's 90%, and every frame sent arrives.
         uint sent = end.FramesSent;
         Assert.InRange(sent, 27u, 30u);
         Assert.Equal(
-            $"session 0a0b0c0d close peer 10.0.0.2:40000 frames {sent} ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
+            $"session {client.Id:x8} close peer 10.0.0.2:40000 frames {sent} ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
             close.Text
         );
-        Assert.Contains("session 0a0b0c0d open peer 10.0.0.2:40000 64x64 fps 60 frames 30", host.Log.Texts());
-        Assert.Equal(1, client.Count(MessageType.Accept));
+        Assert.Contains($"session {client.Id:x8} open peer 10.0.0.2:40000 64x64 fps 60 frames 30", host.Log.Texts());
+        Assert.Equal(1, client.Count(RecordKind.StreamAccept));
         Assert.Equal(EndReason.Done, end.End);
-        Dictionary<uint, int> fragments = client.FragmentsPerFrame();
-        Assert.Equal((int)sent, fragments.Count);
-        Assert.All(fragments.Keys, n => Assert.InRange(n, 0u, 29u));
-        Assert.All(fragments.Values, count => Assert.Equal(14, count));
-        Assert.InRange(client.MaxFragmentLength, 1, SkeletonLimits.MaxDatagram);
+        Dictionary<uint, int> packets = client.PacketsPerFrame();
+        Assert.Equal((int)sent, packets.Count);
+        Assert.All(packets.Keys, n => Assert.InRange(n, 0u, 29u));
+        Dictionary<uint, byte[]> frames = client.CompleteFrames();
+        Assert.Equal(packets.Keys.Order(), frames.Keys.Order());
+        Assert.All(frames, f => Assert.True(ReferenceFrames.Verify(f.Key, f.Value), $"frame {f.Key}"));
+        Assert.InRange(client.MaxPacketLength, 1, MediaLimits.MaxPlaintext);
     }
 
     [Theory]
@@ -100,15 +103,15 @@ public sealed class HostEndpointTests
                 screen.Clock
             );
         });
-        using var client = host.Client(ClientA, 0x0a0b0c0d, keepalive: true);
+        using var client = host.Client(ClientA, keepalive: true);
 
-        client.Hello(new StreamParameters(frames, 60, 64, 64));
+        client.Hello(new StreamParameters(frames, 60, 64, 64, 8000, 8000));
 
-        Received end = client.WaitFor(r => r.Type == MessageType.End, TimeSpan.FromSeconds(20));
+        Received end = client.WaitFor(r => r.Kind == RecordKind.StreamEnd, TimeSpan.FromSeconds(20));
         TimedLine close = host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), Generous);
         Dictionary<uint, byte[]> received = client.CompleteFrames();
         Assert.NotEmpty(received);
-        Assert.All(received, f => Assert.True(SyntheticPattern.Verify(f.Key, 64, 64, f.Value), $"frame {f.Key}"));
+        Assert.All(received, f => Assert.True(ReferenceFrames.Verify(f.Key, f.Value), $"frame {f.Key}"));
         if (fault == "lost-once")
         {
             Assert.Contains(" recreated 1 ", close.Text, StringComparison.Ordinal);
@@ -128,19 +131,20 @@ public sealed class HostEndpointTests
     public void TimingPerFrame()
     {
         using var host = new HostHarness(() => new FakeMediaLink(publish: 30));
-        using var client = host.Client(ClientA, 0x0a0b0c0d);
+        using var client = host.Client(ClientA);
 
         client.Hello(Short);
 
-        client.WaitFor(r => r.Type == MessageType.End, Generous);
+        client.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous);
         List<TimingSeen> timings = client.Timings();
         Assert.Equal(Enumerable.Range(0, 30).Select(n => (uint)n), timings.Select(t => t.Frame));
         long frequency = SystemClock.Instance.Frequency;
         foreach (TimingSeen timing in timings)
         {
-            Assert.True(timing.AfterLastFragment, $"frame {timing.Frame}'s Timing came before its last fragment");
-            Assert.Equal((ulong)Nanoseconds.FromTicks(FakeMediaLink.CaptureTicksOf(timing.Frame), frequency), timing.CaptureNs);
-            Assert.Equal((ulong)Nanoseconds.FromTicks(FakeMediaLink.EncodedTicksOf(timing.Frame), frequency), timing.EncodedNs);
+            Assert.Equal(TimingOutcome.Sent, timing.Outcome);
+            Assert.True(timing.AfterLastPacket, $"frame {timing.Frame}'s Timing came before its last packet");
+            Assert.Equal(Nanoseconds.FromTicks(FakeMediaLink.CaptureTicksOf(timing.Frame), frequency), timing.CaptureNs);
+            Assert.Equal(Nanoseconds.FromTicks(FakeMediaLink.EncodedTicksOf(timing.Frame), frequency), timing.EncodedNs);
             Assert.True(timing.SentNs >= timing.EncodedNs, $"frame {timing.Frame} sent before it was encoded");
         }
     }
@@ -149,21 +153,21 @@ public sealed class HostEndpointTests
     public void ProbeReplies()
     {
         using var host = new HostHarness(HostHarness.Simulated());
-        using var client = host.Client(ClientA, 0x0a0b0c0d);
-        using var other = host.Client(ClientB, 0x0a0b0c0d);
+        using var client = host.Client(ClientA);
+        using var other = host.Client(ClientB);
 
         client.Hello(Long);
-        client.WaitFor(r => r.Type == MessageType.Accept, Generous);
+        client.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
         var watch = System.Diagnostics.Stopwatch.StartNew();
         uint sent = 0;
         while (watch.Elapsed < TimeSpan.FromSeconds(5))
         {
-            client.Probe(0x0a0b0c0d, sent, 1_000 + sent);
+            client.Probe(sent, 1_000 + sent);
             sent++;
             Thread.Sleep(200);
         }
-        client.Probe(0x0a0b0c0e, 1_000, 7);
-        other.Probe(0x0a0b0c0d, 1_001, 7);
+        // A probe names no session: another connection's probe reaches nobody else.
+        other.Probe(1_001, 7);
         Thread.Sleep(300);
 
         List<ReplySeen> replies = client.Replies();
@@ -172,23 +176,19 @@ public sealed class HostEndpointTests
             replies,
             r =>
             {
-                Assert.Equal(0x0a0b0c0du, r.Session);
                 Assert.Equal(1_000 + r.Sequence, r.T1);
                 Assert.True(r.T2 <= r.T3, $"probe {r.Sequence}: t2 {r.T2} after t3 {r.T3}");
             }
         );
-        Assert.Empty(other.Replies());
         Assert.DoesNotContain(host.Log.Texts(), l => l.Contains(" close ", StringComparison.Ordinal));
     }
 
     [Theory]
-    [InlineData(HelloRule.RepeatedHelloGetsAcceptAgain)]
-    [InlineData(HelloRule.OtherIdGetsBusy)]
-    [InlineData(HelloRule.SameIdOtherAddressGetsBusy)]
+    [InlineData(HelloRule.RepeatedRequestGetsBusy)]
+    [InlineData(HelloRule.OtherConnectionGetsBusy)]
     [InlineData(HelloRule.OutOfBoundsGetsBusy2)]
     [InlineData(HelloRule.UnavailableGetsBusy3)]
     [InlineData(HelloRule.UnsupportedGetsBusy2)]
-    [InlineData(HelloRule.ClosedIdIsIgnored)]
     public void HelloRules(HelloRule rule)
     {
         var fakes = new List<FakeMediaLink>();
@@ -199,47 +199,40 @@ public sealed class HostEndpointTests
             _ => HostHarness.Simulated(),
         };
         using var host = new HostHarness(links);
-        using var a = host.Client(ClientA, 1);
+        using var a = host.Client(ClientA);
 
         switch (rule)
         {
-            case HelloRule.RepeatedHelloGetsAcceptAgain:
+            case HelloRule.RepeatedRequestGetsBusy:
+                // The control stream delivers a request once, so a second one on the connection that streams is a
+                // new request, and the host has its one stream.
                 a.Hello(Long);
-                a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+                a.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
                 a.Hello(Long);
-                a.WaitFor(r => r.Type == MessageType.Accept, Generous, nth: 2);
+                Assert.Equal(BusyReason.Busy, a.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
+                host.Log.WaitLine(l => l == "busy 1 peer 10.0.0.2:40000", Generous);
+                Assert.Equal(1, a.Count(RecordKind.StreamAccept));
                 Assert.Single(host.Log.Texts(), IsSessionOpen);
                 Assert.Equal(1, host.LinksCreated);
                 break;
 
-            case HelloRule.OtherIdGetsBusy:
+            case HelloRule.OtherConnectionGetsBusy:
             {
-                using var b = host.Client(ClientB, 2);
+                using var b = host.Client(ClientB);
                 a.Hello(Long);
-                a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+                a.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
                 b.Hello(Long);
-                Assert.Equal(BusyReason.Busy, b.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
+                Assert.Equal(BusyReason.Busy, b.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 1 peer 10.0.0.3:40000", Generous);
                 Assert.Single(host.Log.Texts(), IsSessionOpen);
-                break;
-            }
-
-            case HelloRule.SameIdOtherAddressGetsBusy:
-            {
-                using var b = host.Client(ClientB, 1);
-                a.Hello(Long);
-                a.WaitFor(r => r.Type == MessageType.Accept, Generous);
-                b.Hello(Long);
-                Assert.Equal(BusyReason.Busy, b.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
-                host.Log.WaitLine(l => l == "busy 1 peer 10.0.0.3:40000", Generous);
-                Assert.Equal(0, b.Count(MessageType.Accept));
-                Assert.Equal(1, a.Count(MessageType.Accept));
+                Assert.Equal(0, b.Count(RecordKind.StreamAccept));
+                Assert.Equal(1, a.Count(RecordKind.StreamAccept));
                 break;
             }
 
             case HelloRule.OutOfBoundsGetsBusy2:
-                a.Hello(new StreamParameters(30, 60, 257, 64));
-                Assert.Equal(BusyReason.OutOfRange, a.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
+                a.Hello(new StreamParameters(30, 60, 257, 64, 8000, 8000));
+                Assert.Equal(BusyReason.OutOfRange, a.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 2 peer 10.0.0.2:40000", Generous);
                 Assert.Equal(0, host.LinksCreated);
                 Assert.DoesNotContain(host.Log.Texts(), IsSessionOpen);
@@ -247,35 +240,18 @@ public sealed class HostEndpointTests
 
             case HelloRule.UnavailableGetsBusy3:
                 a.Hello(Short);
-                Assert.Equal(BusyReason.CaptureUnavailable, a.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
+                Assert.Equal(BusyReason.CaptureUnavailable, a.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 3 peer 10.0.0.2:40000", Generous);
                 Assert.True(Assert.Single(fakes).Disposed);
-                Assert.Equal(0, a.Count(MessageType.Accept));
+                Assert.Equal(0, a.Count(RecordKind.StreamAccept));
                 break;
 
             case HelloRule.UnsupportedGetsBusy2:
                 a.Hello(Short);
-                Assert.Equal(BusyReason.OutOfRange, a.WaitFor(r => r.Type == MessageType.Busy, Generous).Busy);
+                Assert.Equal(BusyReason.OutOfRange, a.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 2 peer 10.0.0.2:40000", Generous);
                 Assert.True(Assert.Single(fakes).Disposed);
                 break;
-
-            case HelloRule.ClosedIdIsIgnored:
-            {
-                using var b = host.Client(ClientB, 2);
-                a.Hello(Short);
-                host.Log.WaitLine(l => l.StartsWith("session 00000001 close", StringComparison.Ordinal), Generous);
-                b.Hello(Long);
-                b.WaitFor(r => r.Type == MessageType.Accept, Generous);
-
-                a.Hello(Short);
-                Thread.Sleep(300);
-
-                Assert.Equal(1, a.Count(MessageType.Accept));
-                Assert.Equal(0, a.Count(MessageType.Busy));
-                Assert.DoesNotContain(host.Log.Texts(), l => l.StartsWith("busy", StringComparison.Ordinal));
-                break;
-            }
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(rule), rule, null);
@@ -286,7 +262,7 @@ public sealed class HostEndpointTests
     [InlineData(EndingRule.FiveEndsDropped)]
     [InlineData(EndingRule.NoBye)]
     [InlineData(EndingRule.ClientLost)]
-    [InlineData(EndingRule.SameIdOtherAddressIsIgnored)]
+    [InlineData(EndingRule.OtherConnectionIsIgnored)]
     [InlineData(EndingRule.KeepalivesKeepStreamOpen)]
     [InlineData(EndingRule.StopMidStream)]
     [InlineData(EndingRule.WorkerDeviceLost)]
@@ -306,68 +282,72 @@ public sealed class HostEndpointTests
             case EndingRule.FiveEndsDropped:
             {
                 int dropped = 0;
-                using var a = host.Client(ClientA, 1);
+                // The keepalives hold the connection open while the control stream resends the StreamEnd.
+                using var a = host.Client(ClientA, keepalive: true);
                 host.Network.Drop(
                     HostHarness.HostAddress,
                     ClientA,
-                    (d, _) =>
-                        a.TryPeek(d, out MessageType type) && type == MessageType.End && Interlocked.Increment(ref dropped) <= 5
+                    (d, _) => a.CarriesEnd(d) && Interlocked.Increment(ref dropped) <= 5
                 );
                 a.Hello(Short);
                 Assert.EndsWith("end bye worker done", CloseLine(host).Text, StringComparison.Ordinal);
-                Assert.True(a.Count(MessageType.End) >= 1);
+                Assert.True(a.Count(RecordKind.StreamEnd) >= 1);
                 Assert.Equal(6, Volatile.Read(ref dropped));
                 break;
             }
 
             case EndingRule.NoBye:
             {
-                using var a = host.Client(ClientA, 1, autoBye: false);
+                using var a = host.Client(ClientA, autoBye: false);
                 a.Hello(Short);
-                Received first = a.WaitFor(r => r.Type == MessageType.End, Generous);
+                Received first = a.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous);
                 TimedLine close = CloseLine(host);
                 Assert.EndsWith("end no-bye worker done", close.Text, StringComparison.Ordinal);
                 Assert.InRange(Seconds(first.At, close.At), 2.0, 3.0);
-                Assert.Equal(10, a.Count(MessageType.End));
+                // The control stream delivers the one StreamEnd record once.
+                Assert.Equal(1, a.Count(RecordKind.StreamEnd));
                 break;
             }
 
             case EndingRule.ClientLost:
             {
-                using var a = host.Client(ClientA, 1);
+                using var a = host.Client(ClientA);
                 a.Hello(Long);
-                long lastSent = a.LastSent;
                 TimedLine close = CloseLine(host);
                 Assert.EndsWith("end client-lost worker stopped", close.Text, StringComparison.Ordinal);
-                Assert.InRange(Seconds(lastSent, close.At), 3.0, 4.0);
+                // The client's last datagram is its ack of the StreamAccept.
+                Assert.InRange(Seconds(a.LastSent, close.At), 3.0, 4.0);
 
-                using var b = host.Client(ClientB, 2);
+                using var b = host.Client(ClientB);
                 b.Hello(Short);
-                b.WaitFor(r => r.Type == MessageType.Accept, Generous);
+                b.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
                 break;
             }
 
-            case EndingRule.SameIdOtherAddressIsIgnored:
+            case EndingRule.OtherConnectionIsIgnored:
             {
-                // B carries A's id from another address: its Bye must not close A's session, nor its keepalives
-                // keep it open.
-                using var a = host.Client(ClientA, 1);
-                using var b = host.Client(ClientB, 1, keepalive: true);
+                // B is another connection: its Bye must not close A's session, nor its keepalives keep it open.
+                using var a = host.Client(ClientA);
+                using var b = host.Client(ClientB, keepalive: true);
                 a.Hello(Long);
-                a.WaitFor(r => r.Type == MessageType.Accept, Generous);
-                long lastSent = a.LastSent;
+                a.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
                 b.Bye();
-                TimedLine close = CloseLine(host);
+                // B's connection closes on its Bye; the line awaited is A's session's.
+                string session = $"session {a.Id:x8} close ";
+                TimedLine close = host.Log.WaitLine(
+                    l => l.StartsWith(session, StringComparison.Ordinal),
+                    TimeSpan.FromSeconds(20)
+                );
                 Assert.EndsWith("end client-lost worker stopped", close.Text, StringComparison.Ordinal);
-                Assert.InRange(Seconds(lastSent, close.At), 3.0, 4.0);
+                Assert.InRange(Seconds(a.LastSent, close.At), 3.0, 4.0);
                 break;
             }
 
             case EndingRule.KeepalivesKeepStreamOpen:
             {
-                using var a = host.Client(ClientA, 1, keepalive: true);
+                using var a = host.Client(ClientA, keepalive: true);
                 a.Hello(Long);
-                Received end = a.WaitFor(r => r.Type == MessageType.End, TimeSpan.FromSeconds(20));
+                Received end = a.WaitFor(r => r.Kind == RecordKind.StreamEnd, TimeSpan.FromSeconds(20));
                 Assert.Equal(EndReason.Done, end.End);
                 TimedLine close = CloseLine(host);
                 // WaitFrame skips frames a starved worker collects late (walking skeleton spec, section 8), so
@@ -379,25 +359,25 @@ public sealed class HostEndpointTests
 
             case EndingRule.StopMidStream:
             {
-                using var a = host.Client(ClientA, 1, keepalive: true);
+                using var a = host.Client(ClientA, keepalive: true);
                 a.Hello(Long);
                 var streaming = Stopwatch.StartNew();
-                while (a.Count(MessageType.Fragment) < 14 * 5 && streaming.Elapsed < Generous)
+                while (a.CompleteFrames().Count < 5 && streaming.Elapsed < Generous)
                 {
                     Thread.Sleep(5);
                 }
 
-                Assert.True(a.Count(MessageType.Fragment) >= 14 * 5, "the stream did not start");
+                Assert.True(a.CompleteFrames().Count >= 5, "the stream did not start");
 
                 var watch = Stopwatch.StartNew();
                 Assert.True(host.Stop(TimeSpan.FromSeconds(1)), "Run did not return within 1 s");
                 Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"Run returned after {watch.Elapsed}");
 
-                Received end = a.WaitFor(r => r.Type == MessageType.End, Generous);
+                Received end = a.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous);
                 Assert.Equal(EndReason.Stopped, end.End);
                 Assert.Contains(" end stopped ", CloseLine(host).Text, StringComparison.Ordinal);
                 Thread.Sleep(300);
-                Assert.Equal(1, a.Count(MessageType.End));
+                Assert.Equal(1, a.Count(RecordKind.StreamEnd));
                 break;
             }
 
@@ -405,9 +385,9 @@ public sealed class HostEndpointTests
             case EndingRule.WorkerCaptureStalled:
             {
                 EndReason reason = rule == EndingRule.WorkerDeviceLost ? EndReason.DeviceLost : EndReason.CaptureStalled;
-                using var a = host.Client(ClientA, 1, keepalive: true);
+                using var a = host.Client(ClientA, keepalive: true);
                 a.Hello(Short);
-                Assert.Equal(reason, a.WaitFor(r => r.Type == MessageType.End, Generous).End);
+                Assert.Equal(reason, a.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous).End);
                 TimedLine close = CloseLine(host);
                 Assert.EndsWith($"end bye worker {reason.Identifier()}", close.Text, StringComparison.Ordinal);
                 List<string> lines = host.Log.Texts();
@@ -425,45 +405,47 @@ public sealed class HostEndpointTests
     public void RejectionsAreCounted()
     {
         using var host = new HostHarness(HostHarness.Simulated());
-        using var a = host.Client(ClientA, 1, autoBye: false, keepalive: true);
+        using var a = host.Client(ClientA, autoBye: false, keepalive: true);
         a.Hello(Long);
-        a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+        a.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
 
-        var datagram = new byte[16];
-        int n = SkeletonWriter.WriteBye(datagram, 1);
+        // A Keepalive one byte too long, and a Timing, which only the host sends.
+        var datagram = new byte[MediaLimits.MaxPlaintext];
+        int n = MediaWriter.WriteKeepalive(datagram);
         a.SendRaw(datagram.AsSpan(0, n + 1));
-        n = SkeletonWriter.WriteKeepalive(datagram, 1);
-        datagram[0] ^= 0xFF;
-        a.SendRaw(datagram.AsSpan(0, n));
+        a.SendRaw(datagram.AsSpan(0, MediaWriter.WriteTiming(datagram, 3, TimingOutcome.Sent, 1, 2, 3)));
         a.Bye();
 
         TimedLine close = CloseLine(host);
         Assert.Contains(" rejected 2 end bye ", close.Text, StringComparison.Ordinal);
-        Assert.Equal(["rejected length 1", "rejected magic 1"], LinesAfter(host, close).Order());
+        Assert.Equal(["rejected length 1", "rejected type 1"], LinesAfter(host, close).Order());
 
-        using var b = host.Client(ClientB, 2);
-        b.SendRaw([1, 2, 3]);
+        using var b = host.Client(ClientB);
+        n = MediaWriter.WriteProbe(datagram, 1, 1);
+        b.SendRaw(datagram.AsSpan(0, n - 1));
         b.Hello(Short);
-        TimedLine second = host.Log.WaitLine(l => l.StartsWith("session 00000002 close", StringComparison.Ordinal), Generous);
+        string session = $"session {b.Id:x8} close";
+        TimedLine second = host.Log.WaitLine(l => l.StartsWith(session, StringComparison.Ordinal), Generous);
         Assert.Contains(" rejected 1 end bye ", second.Text, StringComparison.Ordinal);
-        Assert.Equal("rejected short 1", Assert.Single(LinesAfter(host, second)));
+        Assert.Equal("rejected length 1", Assert.Single(LinesAfter(host, second)));
     }
 
     [Theory]
-    [InlineData(MessageType.Fragment, 20)]
-    [InlineData(MessageType.Accept, 2)]
-    public void SendFailureClosesTheSessionAndLeavesRun(MessageType failOn, int nth)
+    [InlineData(MediaType.Media, 20)]
+    [InlineData(MediaType.Control, 2)]
+    public void SendFailureClosesTheSessionAndLeavesRun(MediaType failOn, int nth)
     {
         var fakes = new List<FakeMediaLink>();
         var network = new SimulatedDatagramNetwork();
         var failing = new FailingSocket(network.Open(HostHarness.HostAddress), failOn, nth);
         using var host = new HostHarness(Track(fakes, MediaStartStatus.Ok, publish: 30), failing, network);
-        using var a = host.Client(ClientA, 1, keepalive: true);
+        using var a = host.Client(ClientA, keepalive: true);
         failing.Classify = a.TryPeek;
         a.Hello(Short);
-        if (failOn == MessageType.Accept)
+        if (failOn == MediaType.Control)
         {
-            a.WaitFor(r => r.Type == MessageType.Accept, Generous);
+            // The host's second Control datagram answers this second request.
+            a.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
             a.Hello(Short);
         }
 
@@ -480,9 +462,9 @@ public sealed class HostEndpointTests
     {
         var network = new SimulatedDatagramNetwork();
         var link = new FakeMediaLink(publish: 30, stopThrows: true);
-        var failing = new FailingSocket(network.Open(HostHarness.HostAddress), MessageType.Fragment, 20);
+        var failing = new FailingSocket(network.Open(HostHarness.HostAddress), MediaType.Media, 20);
         using var host = new HostHarness(() => link, failing, network);
-        using var a = host.Client(ClientA, 1, keepalive: true);
+        using var a = host.Client(ClientA, keepalive: true);
         failing.Classify = a.TryPeek;
         a.Hello(Short);
 
@@ -495,7 +477,7 @@ public sealed class HostEndpointTests
     public void RecreatedCountOverInProcessLink()
     {
         using var host = new HostHarness(HostHarness.Simulated(new ScreenFaults(LoseDeviceOnceAt: 10)));
-        using var a = host.Client(ClientA, 1);
+        using var a = host.Client(ClientA);
         a.Hello(Short);
 
         TimedLine close = CloseLine(host);
@@ -512,12 +494,11 @@ public sealed class HostEndpointTests
         using ScriptedClient client = host.Client(
             UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0)),
             hostAddress,
-            7,
             autoBye: true,
             keepalive: true
         );
 
-        client.Hello(new StreamParameters(1500, 120, 64, 64));
+        client.Hello(new StreamParameters(1500, 120, 64, 64, 8000, 8000));
         var watch = Stopwatch.StartNew();
         while (host.Endpoint.SenderSteadyAllocatedBytes is null && watch.Elapsed < TimeSpan.FromSeconds(30))
         {
@@ -566,13 +547,20 @@ public sealed class HostEndpointTests
 
 internal readonly record struct TimedLine(string Text, long At);
 
-internal sealed record TimingSeen(uint Frame, ulong CaptureNs, ulong EncodedNs, ulong SentNs, bool AfterLastFragment);
+internal sealed record TimingSeen(
+    uint Frame,
+    TimingOutcome Outcome,
+    long CaptureNs,
+    long EncodedNs,
+    long SentNs,
+    bool AfterLastPacket
+);
 
-internal sealed record ReplySeen(uint Session, uint Sequence, ulong T1, ulong T2, ulong T3);
+internal sealed record ReplySeen(uint Sequence, long T1, long T2, long T3);
 
 internal sealed record Received(
-    MessageType Type,
-    uint Session,
+    RecordKind Kind,
+    StreamParameters Parameters,
     BusyReason Busy,
     EndReason End,
     uint FramesSent,
@@ -721,22 +709,15 @@ internal sealed class HostHarness : IDisposable
             );
         };
 
-    public ScriptedClient Client(IPEndPoint address, uint session, bool autoBye = true, bool keepalive = false) =>
-        Client(Network.Open(address), HostAddress.Serialize(), session, autoBye, keepalive);
+    public ScriptedClient Client(IPEndPoint address, bool autoBye = true, bool keepalive = false) =>
+        Client(Network.Open(address), HostAddress.Serialize(), autoBye, keepalive);
 
-    public ScriptedClient Client(
-        IDatagramSocket socket,
-        SocketAddress host,
-        uint session,
-        bool autoBye = true,
-        bool keepalive = false
-    )
+    public ScriptedClient Client(IDatagramSocket socket, SocketAddress host, bool autoBye = true, bool keepalive = false)
     {
         string peer = SecureHost.PeerText(socket.LocalAddress);
         return new ScriptedClient(
             socket,
             host,
-            session,
             autoBye,
             keepalive,
             Security.Key.PublicKey,
@@ -763,9 +744,12 @@ internal sealed class HostHarness : IDisposable
     }
 }
 
-// A client scripted from SkeletonWriter over a real handshake: it connects through SecureRawClient with a paired key
-// on its first send from the test, and again once the host has closed that connection; it seals what it sends, opens
-// what the host sends, records it, optionally answers each End with a Bye and sends a Keepalive every 500 ms.
+// A client scripted from the media format's writers and cores over a real handshake: it connects through
+// SecureRawClient with a paired key on its first send from the test, and again once the host has closed that
+// connection; it seals what it sends, opens what the host sends, acknowledges the control stream, assembles frames,
+// records what arrives and optionally answers each StreamEnd with a Bye. With keepalive it is a client that plays the
+// stream: it reports arrivals in Feedback and sends a Keepalive every 500 ms. Without, it sends nothing of its own, so
+// that a test decides when the host last heard from it; the host then takes its packets for lost and lowers its rate.
 internal sealed class ScriptedClient : IDisposable
 {
     private static readonly TimeSpan HandshakeWithin = TimeSpan.FromSeconds(10);
@@ -780,25 +764,27 @@ internal sealed class ScriptedClient : IDisposable
     private readonly Lock _gate = new();
     private readonly Lock _crypto = new();
     private readonly List<Received> _received = [];
-    private readonly Dictionary<uint, int> _fragments = [];
-    private readonly Dictionary<uint, SortedDictionary<ushort, byte[]>> _payloads = [];
-    private readonly Dictionary<uint, ushort> _fragmentCounts = [];
+    private readonly Dictionary<uint, int> _packets = [];
+    private readonly Dictionary<uint, byte[]> _frames = [];
     private readonly List<TimingSeen> _timings = [];
     private readonly List<ReplySeen> _replies = [];
     private readonly Dictionary<string, byte[]> _peeked = [];
+    private readonly byte[] _record = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _control = new byte[MediaLimits.MaxPlaintext];
+    private readonly FeedbackBuilder _feedback = new(Stopwatch.Frequency);
     private readonly Thread _receiver;
     private SecureRawClient? _raw;
+    private FrameAssembler? _assembler;
     private byte[]? _hostHello;
     private volatile bool _handshaking;
     private volatile bool _disposed;
-    private int _maxFragmentLength;
+    private int _maxPacketLength;
     private long _lastSent;
 
     // closed tells, from the host's log, whether the host has closed the connection with this id.
     public ScriptedClient(
         IDatagramSocket socket,
         SocketAddress host,
-        uint session,
         bool autoBye,
         bool keepalive,
         ReadOnlyMemory<byte> hostKey,
@@ -811,96 +797,135 @@ internal sealed class ScriptedClient : IDisposable
         _hostKey = hostKey;
         _key = key;
         _closed = closed;
-        Session = session;
         _autoBye = autoBye;
         _keepalive = keepalive;
         _receiver = new Thread(Receive) { IsBackground = true };
         _receiver.Start();
     }
 
-    public uint Session { get; }
+    // The id of this client's connection, which the host prints as its session's id.
+    public uint Id
+    {
+        get
+        {
+            lock (_crypto)
+            {
+                return _raw?.ConnectionId ?? throw new InvalidOperationException("the client has not connected");
+            }
+        }
+    }
 
     public long LastSent => Volatile.Read(ref _lastSent);
 
-    public int MaxFragmentLength
+    // The longest Media plaintext received.
+    public int MaxPacketLength
     {
         get
         {
             lock (_gate)
             {
-                return _maxFragmentLength;
+                return _maxPacketLength;
+            }
+        }
+    }
+
+    // Every Media packet received, of any frame.
+    public int Packets
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _packets.Values.Sum();
             }
         }
     }
 
     public void Hello(StreamParameters parameters)
     {
-        var datagram = new byte[SkeletonLimits.MaxDatagram];
-        SendRaw(datagram.AsSpan(0, SkeletonWriter.WriteHello(datagram, Session, parameters)));
+        lock (_gate)
+        {
+            _assembler ??= new FrameAssembler(
+                new ReedSolomon(),
+                4 * (int)(parameters.MaxBitrateKbps * 125 / parameters.FramesPerSecond),
+                Stopwatch.Frequency
+            );
+        }
+
+        var record = new byte[MediaLimits.MaxPlaintext];
+        int length = MediaWriter.WriteRecord(record, RecordKind.StreamRequest, parameters);
+        SendRecord(RecordKind.StreamRequest, record.AsSpan(3, length - 3));
     }
 
-    public void Bye()
+    public void Bye() => SendRecord(RecordKind.Bye, default);
+
+    public void Probe(uint sequence, long t1)
     {
-        var datagram = new byte[SkeletonLimits.MaxDatagram];
-        SendRaw(datagram.AsSpan(0, SkeletonWriter.WriteBye(datagram, Session)));
+        var datagram = new byte[MediaLimits.MaxPlaintext];
+        SendRaw(datagram.AsSpan(0, MediaWriter.WriteProbe(datagram, sequence, t1)));
     }
 
     // Seals plaintext on this client's connection, connecting first when it has none or the host closed it.
     public void SendRaw(ReadOnlySpan<byte> plaintext)
     {
-        lock (_crypto)
-        {
-            if (_raw is not null && !_closed(_raw.ConnectionId))
-            {
-                Seal(plaintext);
-                return;
-            }
-        }
-
-        Connect();
-        lock (_crypto)
-        {
-            Seal(plaintext);
-        }
+        Connected();
+        SendIfConnected(plaintext);
     }
 
     // The type of a datagram the host sends to this client, read by opening it under the connection's keys; the
     // receive thread takes the plaintext from here, since the record layer opens each datagram only once.
-    public bool TryPeek(ReadOnlySpan<byte> datagram, out MessageType type)
+    public bool TryPeek(ReadOnlySpan<byte> datagram, out MediaType type)
     {
         type = default;
-        lock (_crypto)
+        if (
+            !Peek(datagram, out byte[]? plaintext)
+            || MediaParser.Parse(plaintext, out MediaMessage message) != MediaRejection.None
+        )
         {
-            var plaintext = new byte[SkeletonLimits.MaxDatagram];
-            if (_raw is null || _raw.Open(datagram, plaintext, out int length) != OpenStatus.Opened)
-            {
-                return false;
-            }
-
-            _peeked[Convert.ToHexString(datagram)] = plaintext[..length];
-            if (SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
-            {
-                return false;
-            }
-
-            type = message.Type;
-            return true;
+            return false;
         }
+
+        type = message.Type;
+        return true;
     }
 
-    public int Count(MessageType type)
+    // True for a Control datagram the host sends to this client that carries a StreamEnd record.
+    public bool CarriesEnd(ReadOnlySpan<byte> datagram)
+    {
+        if (
+            !Peek(datagram, out byte[]? plaintext)
+            || MediaParser.Parse(plaintext, out MediaMessage message) != MediaRejection.None
+            || message.Type != MediaType.Control
+        )
+        {
+            return false;
+        }
+
+        var reader = new RecordReader(message.Records);
+        while (reader.Next(out ControlRecord record, out bool done) == MediaRejection.None && !done)
+        {
+            if (record.Kind == RecordKind.StreamEnd)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public int Count(RecordKind kind)
     {
         lock (_gate)
         {
-            return type == MessageType.Fragment ? _fragments.Values.Sum() : _received.Count(r => r.Type == type);
+            return _received.Count(r => r.Kind == kind);
         }
     }
 
-    public Dictionary<uint, int> FragmentsPerFrame()
+    public Dictionary<uint, int> PacketsPerFrame()
     {
         lock (_gate)
         {
-            return new Dictionary<uint, int>(_fragments);
+            return new Dictionary<uint, int>(_packets);
         }
     }
 
@@ -920,20 +945,12 @@ internal sealed class ScriptedClient : IDisposable
         }
     }
 
-    public void Probe(uint session, uint sequence, ulong t1)
-    {
-        var datagram = new byte[SkeletonLimits.MaxDatagram];
-        SendRaw(datagram.AsSpan(0, SkeletonWriter.WriteProbe(datagram, session, sequence, t1)));
-    }
-
-    // Each frame whose every fragment arrived, its payloads joined in fragment order.
+    // Each frame the assembler completed, as the encoder wrote it.
     public Dictionary<uint, byte[]> CompleteFrames()
     {
         lock (_gate)
         {
-            return _payloads
-                .Where(p => p.Value.Count == _fragmentCounts[p.Key])
-                .ToDictionary(p => p.Key, p => p.Value.Values.SelectMany(b => b).ToArray());
+            return new Dictionary<uint, byte[]>(_frames);
         }
     }
 
@@ -953,7 +970,7 @@ internal sealed class ScriptedClient : IDisposable
 
             if (watch.Elapsed > timeout)
             {
-                Assert.Fail("the client did not receive the expected datagram");
+                Assert.Fail("the client did not receive the expected record");
             }
 
             Thread.Sleep(5);
@@ -966,6 +983,30 @@ internal sealed class ScriptedClient : IDisposable
         _receiver.Join();
         _raw?.Dispose();
         _socket.Dispose();
+    }
+
+    private void SendRecord(RecordKind kind, ReadOnlySpan<byte> body)
+    {
+        Connected();
+        lock (_crypto)
+        {
+            Assert.True(_raw!.Control.Enqueue(kind, body), "64 control datagrams are unacknowledged");
+        }
+
+        PumpControl();
+    }
+
+    private void Connected()
+    {
+        lock (_crypto)
+        {
+            if (_raw is not null && !_closed(_raw.ConnectionId))
+            {
+                return;
+            }
+        }
+
+        Connect();
     }
 
     // Runs a handshake on the test's thread; the receive thread hands over the HostHello.
@@ -992,21 +1033,60 @@ internal sealed class ScriptedClient : IDisposable
         }
     }
 
-    private void Seal(ReadOnlySpan<byte> plaintext)
+    // Seals on the connection the test opened, and never connects. The datagram leaves outside the lock: the network
+    // runs a drop rule, which may peek under the lock, while it holds its own.
+    private void SendIfConnected(ReadOnlySpan<byte> plaintext)
     {
-        _raw!.Send(plaintext);
+        byte[] datagram;
+        lock (_crypto)
+        {
+            if (_raw is null)
+            {
+                return;
+            }
+
+            datagram = _raw.Seal(plaintext);
+        }
+
+        _socket.Send(datagram, _host);
         Volatile.Write(ref _lastSent, Stopwatch.GetTimestamp());
     }
 
-    // The receive thread sends only on a connection the test opened, and never connects.
-    private void SendIfConnected(ReadOnlySpan<byte> plaintext)
+    // The control stream's new records, acks and resends that are due; the time of the last one is LastSent.
+    private void PumpControl()
+    {
+        while (true)
+        {
+            byte[] datagram;
+            lock (_crypto)
+            {
+                if (_raw is null || !_raw.Control.TryWrite(Stopwatch.GetTimestamp(), _control, out int length))
+                {
+                    return;
+                }
+
+                datagram = _raw.Seal(_control.AsSpan(0, length));
+            }
+
+            _socket.Send(datagram, _host);
+            Volatile.Write(ref _lastSent, Stopwatch.GetTimestamp());
+        }
+    }
+
+    private bool Peek(ReadOnlySpan<byte> datagram, [NotNullWhen(true)] out byte[]? plaintext)
     {
         lock (_crypto)
         {
-            if (_raw is not null)
+            var opened = new byte[SecureLimits.MaxDatagram];
+            if (_raw is null || _raw.Open(datagram, opened, out int length) != OpenStatus.Opened)
             {
-                Seal(plaintext);
+                plaintext = null;
+                return false;
             }
+
+            plaintext = opened[..length];
+            _peeked[Convert.ToHexString(datagram)] = plaintext;
+            return true;
         }
     }
 
@@ -1028,20 +1108,28 @@ internal sealed class ScriptedClient : IDisposable
 
     private void Receive()
     {
-        var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
-        var plaintext = new byte[SkeletonLimits.MaxDatagram * 2];
+        var buffer = new byte[SecureLimits.MaxDatagram * 2];
+        var plaintext = new byte[SecureLimits.MaxDatagram * 2];
         var from = new SocketAddress(_host.Family);
-        var keepalive = new byte[SkeletonLimits.HeaderBytes];
+        var keepalive = new byte[MediaLimits.MaxPlaintext];
+        var report = new byte[MediaLimits.MaxPlaintext];
+        uint? newest = null;
         long lastKeepalive = Stopwatch.GetTimestamp();
         while (!_disposed)
         {
             if (_keepalive && Stopwatch.GetElapsedTime(lastKeepalive) >= TimeSpan.FromMilliseconds(500))
             {
-                SendIfConnected(keepalive.AsSpan(0, SkeletonWriter.WriteKeepalive(keepalive, Session)));
+                SendIfConnected(keepalive.AsSpan(0, MediaWriter.WriteKeepalive(keepalive)));
                 lastKeepalive = Stopwatch.GetTimestamp();
             }
 
-            if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(20), out int received))
+            PumpControl();
+            while (_keepalive && _feedback.TryWrite(Stopwatch.GetTimestamp(), report, out int reported))
+            {
+                SendIfConnected(report.AsSpan(0, reported));
+            }
+
+            if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(5), out int received))
             {
                 continue;
             }
@@ -1057,68 +1145,122 @@ internal sealed class ScriptedClient : IDisposable
                 continue;
             }
 
-            if (!TryOpen(datagram, plaintext, out int length))
+            if (
+                !TryOpen(datagram, plaintext, out int length)
+                || MediaParser.Parse(plaintext.AsSpan(0, length), out MediaMessage message) != MediaRejection.None
+            )
             {
                 continue;
             }
 
-            if (SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) != Rejection.None)
+            long now = Stopwatch.GetTimestamp();
+            ulong number = BinaryPrimitives.ReadUInt64BigEndian(datagram[(SecureLimits.SealedHeaderBytes - sizeof(ulong))..]);
+            if (_keepalive)
             {
-                continue;
+                _feedback.Arrived(number, now);
             }
 
-            lock (_gate)
+            switch (message.Type)
             {
-                if (message.Type == MessageType.Fragment)
-                {
-                    _fragments[message.FrameNumber] = _fragments.GetValueOrDefault(message.FrameNumber) + 1;
-                    if (!_payloads.TryGetValue(message.FrameNumber, out var payloads))
+                case MediaType.Media:
+                    lock (_gate)
                     {
-                        payloads = [];
-                        _payloads[message.FrameNumber] = payloads;
+                        _packets[message.Frame] = _packets.GetValueOrDefault(message.Frame) + 1;
+                        _maxPacketLength = Math.Max(_maxPacketLength, length);
+                        _assembler!.Add(message, number, now);
+                        while (_assembler.TryTakeComplete(out AssembledFrame frame))
+                        {
+                            _frames[frame.Frame] = frame.Bytes.ToArray();
+                            newest = frame.Frame;
+                            _assembler.Release(frame.Frame);
+                        }
+
+                        _feedback.SetLossTimer(_assembler.LossTimerTicks);
+                        _feedback.SetNewestDecoded(newest);
                     }
-                    payloads[message.FragmentIndex] = message.Payload.ToArray();
-                    _fragmentCounts[message.FrameNumber] = message.FragmentCount;
-                    _maxFragmentLength = Math.Max(_maxFragmentLength, length);
-                    continue;
-                }
 
-                if (message.Type == MessageType.Timing)
-                {
-                    bool complete =
-                        _fragmentCounts.TryGetValue(message.FrameNumber, out ushort count)
-                        && _payloads[message.FrameNumber].Count == count;
-                    _timings.Add(
-                        new TimingSeen(message.FrameNumber, message.CaptureNs, message.EncodedNs, message.SentNs, complete)
-                    );
-                    continue;
-                }
+                    break;
 
-                if (message.Type == MessageType.ProbeReply)
-                {
-                    _replies.Add(new ReplySeen(message.Session, message.ProbeSequence, message.T1, message.T2, message.T3));
-                    continue;
-                }
+                case MediaType.Timing:
+                    lock (_gate)
+                    {
+                        _assembler!.OnTiming(message.Frame, now);
+                        _timings.Add(
+                            new TimingSeen(
+                                message.Frame,
+                                message.Outcome,
+                                message.CaptureNs,
+                                message.EncodedNs,
+                                message.SentNs,
+                                _frames.ContainsKey(message.Frame)
+                            )
+                        );
+                    }
 
-                _received.Add(
-                    new Received(
-                        message.Type,
-                        message.Session,
-                        message.Busy,
-                        message.End,
-                        message.FramesSent,
-                        message.EncodeFailures,
-                        Stopwatch.GetTimestamp()
-                    )
-                );
-            }
+                    break;
 
-            if (message.Type == MessageType.End && _autoBye)
-            {
-                var bye = new byte[SkeletonLimits.MaxDatagram];
-                SendIfConnected(bye.AsSpan(0, SkeletonWriter.WriteBye(bye, Session)));
+                case MediaType.ProbeReply:
+                    lock (_gate)
+                    {
+                        _replies.Add(new ReplySeen(message.Sequence, message.T1, message.T2, message.T3));
+                    }
+
+                    break;
+
+                case MediaType.Control:
+                    Records(message, now);
+                    break;
+
+                default:
+                    break;
             }
         }
+    }
+
+    // Gives a Control datagram to the control stream, which acknowledges it, and records each record it releases.
+    private void Records(in MediaMessage message, long now)
+    {
+        bool ended = false;
+        lock (_crypto)
+        {
+            if (_raw is null)
+            {
+                return;
+            }
+
+            _raw.Control.OnControl(message, now);
+            while (_raw.Control.TryTakeRecord(_record, out _, out int length))
+            {
+                var reader = new RecordReader(_record.AsSpan(0, length));
+                if (reader.Next(out ControlRecord record, out bool done) != MediaRejection.None || done)
+                {
+                    continue;
+                }
+
+                ended |= record.Kind == RecordKind.StreamEnd;
+                lock (_gate)
+                {
+                    _received.Add(
+                        new Received(
+                            record.Kind,
+                            record.Parameters,
+                            record.Busy,
+                            record.End,
+                            record.FramesSent,
+                            record.EncodeFailures,
+                            Stopwatch.GetTimestamp()
+                        )
+                    );
+                }
+            }
+
+            if (ended && _autoBye)
+            {
+                _raw.Control.Enqueue(RecordKind.Bye, default);
+            }
+        }
+
+        PumpControl();
     }
 }
 

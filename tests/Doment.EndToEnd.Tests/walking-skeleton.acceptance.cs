@@ -175,6 +175,8 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
         Assert.EndsWith(" worker done", close, StringComparison.Ordinal);
     }
 
+    // Superseded by the media transport spec, A28: error correction and the recovery loop deliver a frame that lost a
+    // packet, so the impaired run completes at least 95% of its frames where version 0 completed 90 to 210 of 300.
     [Fact]
     public void a3_the_impaired_scenario_ends_with_loss_on_the_agents_up_queue_and_the_nat_address_as_peer()
     {
@@ -215,7 +217,7 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
             l => l.StartsWith("session ", StringComparison.Ordinal) && l.Contains(" close ", StringComparison.Ordinal)
         );
         Assert.True(complete + incomplete <= FramesOf(close), $"{complete} + {incomplete} against {close}");
-        Assert.InRange(complete, 90, 210);
+        Assert.True(complete >= 285, $"complete {complete}");
         Assert.NotEmpty(run.Packets("agent/up", "loss"));
         string[] sessionLines = [.. agent.Where(l => l.StartsWith("session ", StringComparison.Ordinal))];
         Assert.NotEmpty(sessionLines);
@@ -224,7 +226,7 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
         JsonElement report = ReportOf(run);
         JsonElement delivery = report.GetProperty("delivery");
         AssertDeliverySums(delivery, close);
-        Assert.True(delivery.GetProperty("lostInNetwork").GetInt64() > 0, $"lostInNetwork in {delivery}");
+        Assert.True(delivery.GetProperty("lostInNetwork").GetInt64() <= 15, $"lostInNetwork in {delivery}");
         JsonElement clock = report.GetProperty("clock");
         long offset = clock.GetProperty("offsetNs").GetInt64();
         long bound = clock.GetProperty("boundNs").GetInt64();

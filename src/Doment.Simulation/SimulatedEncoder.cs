@@ -1,45 +1,57 @@
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation;
 
+// The reference encoder with injected faults: a fault answers before the reference encoder sees the frame.
 public sealed class SimulatedEncoder(
     IMonotonicClock clock,
     TimeSpan processing,
     CodecFaults? faults = null,
     bool recreated = false
-) : IVideoEncoder
+) : IRequestEncoder
 {
     private readonly CodecFaults _faults = faults ?? new CodecFaults();
-    private readonly long _processingTicks = Timeouts.Ticks(processing, clock.Frequency);
+    private readonly ReferenceEncoder _reference = new(clock, processing);
     private bool _started;
     private bool _lost;
 
-    public EncoderCapabilities Capabilities { get; } = new(256, 256, 120);
+    public EncoderCapabilities Capabilities => _reference.Capabilities;
 
     public CodecStatus Start(VideoFormat format)
     {
-        if (
-            format.Width < 1
-            || format.Height < 1
-            || format.FramesPerSecond < 1
-            || format.Width > Capabilities.MaxWidth
-            || format.Height > Capabilities.MaxHeight
-            || format.FramesPerSecond > Capabilities.MaxFramesPerSecond
-        )
+        CodecStatus status = _reference.Start(format);
+        if (status != CodecStatus.Ok)
         {
-            return CodecStatus.Unsupported;
+            return status;
         }
 
-        CodecStatus status = _faults.StartFor(recreated);
+        status = _faults.StartFor(recreated);
         _started = status == CodecStatus.Ok;
+        if (!_started)
+        {
+            _reference.Stop();
+        }
+
         return status;
     }
 
     public CodecStatus Encode(in CapturedFrame frame, Span<byte> destination, out int written)
     {
-        written = 0;
-        long began = clock.Now;
+        CodecStatus status = Encode(frame, default, destination, out EncodedFrame encoded);
+        written = encoded.Written;
+        return status;
+    }
+
+    public CodecStatus Encode(
+        in CapturedFrame frame,
+        in FrameDirective directive,
+        Span<byte> destination,
+        out EncodedFrame encoded
+    )
+    {
+        encoded = default;
         if (!_started)
         {
             return CodecStatus.Unavailable;
@@ -50,8 +62,7 @@ public sealed class SimulatedEncoder(
             return CodecStatus.DeviceLost;
         }
 
-        int length = frame.Width * frame.Height * 4;
-        if (frame.Surface is not SimulatedCapture.Surface || destination.Length < length)
+        if (frame.Surface is not SimulatedCapture.Surface)
         {
             return CodecStatus.Unsupported;
         }
@@ -67,13 +78,18 @@ public sealed class SimulatedEncoder(
             return CodecStatus.InvalidData;
         }
 
-        clock.WaitUntil(began + _processingTicks, CancellationToken.None);
-        SyntheticPattern.Fill(frame.Sequence, frame.Width, frame.Height, destination);
-        written = length;
-        return CodecStatus.Ok;
+        return _reference.Encode(frame, directive, destination, out encoded);
     }
 
-    public void Stop() => _started = false;
+    public void Stop()
+    {
+        _started = false;
+        _reference.Stop();
+    }
 
-    public void Dispose() => _started = false;
+    public void Dispose()
+    {
+        _started = false;
+        _reference.Dispose();
+    }
 }

@@ -12,7 +12,8 @@ public abstract class VideoEncoderContract
     /// <summary>The next frame at <see cref="Format"/> whose surface the encoder's family made.</summary>
     protected abstract CapturedFrame NextFrame();
 
-    private int FrameBytes => Format.Width * Format.Height * 4;
+    /// <summary>The size of the first frame the plain Encode writes at <see cref="Format"/>.</summary>
+    protected virtual int FrameBytes => Format.Width * Format.Height * 4;
 
     [Fact]
     public void StartBeyondCapabilitiesIsUnsupported()

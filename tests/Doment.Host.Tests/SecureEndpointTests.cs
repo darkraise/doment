@@ -8,7 +8,6 @@ using Doment.Core.Security;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Host.Tests;
@@ -32,7 +31,7 @@ public sealed class SecureEndpointTests
     private static readonly IPEndPoint ClientA = new(IPAddress.Parse("10.0.0.2"), 40000);
     private static readonly IPEndPoint ClientB = new(IPAddress.Parse("10.0.0.3"), 40000);
     private static readonly SocketAddress HostAddress = HostHarness.HostAddress.Serialize();
-    private static readonly StreamParameters Short = new(30, 60, 64, 64);
+    private static readonly StreamParameters Short = new(30, 60, 64, 64, 8000, 8000);
 
     [Fact]
     public void StreamsOverTheHandshake()
@@ -59,14 +58,11 @@ public sealed class SecureEndpointTests
         using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
 
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
-        Streamed streamed = Stream(client, 0x0a0b0c0d, Short);
+        Streamed streamed = client.Stream(Short);
 
         string id = client.ConnectionId.ToString("x8", CultureInfo.InvariantCulture);
         string device = client.Key.Id.Display;
-        TimedLine sessionClose = host.Log.WaitLine(
-            l => l.StartsWith("session 0a0b0c0d close ", StringComparison.Ordinal),
-            Generous
-        );
+        TimedLine sessionClose = host.Log.WaitLine(l => l.StartsWith($"session {id} close ", StringComparison.Ordinal), Generous);
         TimedLine connectionClose = host.Log.WaitLine(
             l => l.StartsWith($"connection {id} close ", StringComparison.Ordinal),
             Generous
@@ -75,10 +71,9 @@ public sealed class SecureEndpointTests
         Assert.InRange(sent, 27u, 30u);
         Assert.Equal(EndReason.Done, streamed.End);
         Assert.Equal(1, streamed.Accepts);
-        Assert.Equal((int)sent, streamed.Fragments.Count);
-        Assert.All(streamed.Fragments.Values, count => Assert.Equal(14, count));
+        Assert.Equal((int)sent, streamed.Packets.Count);
         Assert.Equal(
-            $"session 0a0b0c0d close peer 10.0.0.2:40000 frames {sent} ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
+            $"session {id} close peer 10.0.0.2:40000 frames {sent} ringDrops 0 encodeFailed 0 recreated 0 rejected 0 end bye worker done",
             sessionClose.Text
         );
         int opened = client.Sent.Count(IsSealed);
@@ -115,17 +110,15 @@ public sealed class SecureEndpointTests
         using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
 
-        Streamed streamed = Stream(
-            client,
-            0x0a0b0c0d,
-            new StreamParameters(60, 60, 64, 64),
-            midSession: c => Inject(c, other, mischief)
+        Streamed streamed = client.Stream(
+            new StreamParameters(60, 60, 64, 64, 8000, 8000),
+            midStream: () => Inject(client, other, mischief)
         );
 
         bool all = mischief == Mischief.All;
         int Count(Mischief one) => all || mischief == one ? 1 : 0;
         Assert.Equal(EndReason.Done, streamed.End);
-        Assert.Equal((int)streamed.FramesSent, streamed.Fragments.Count);
+        Assert.Equal((int)streamed.FramesSent, streamed.Packets.Count);
         TimedLine close = host.Log.WaitLine(
             l => l.StartsWith($"connection {client.ConnectionId:x8} close ", StringComparison.Ordinal),
             Generous
@@ -176,8 +169,7 @@ public sealed class SecureEndpointTests
         stranger.SendRaw(stranger.ClientFinish!);
         Assert.Equal(refused, ReceiveRaw(stranger));
 
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        stranger.Send(buffer.AsSpan(0, SkeletonWriter.WriteHello(buffer, 1, Short)));
+        stranger.Request(Short);
         Assert.False(stranger.TryReceiveRaw(Quiet, out _));
         Assert.Equal(0, host.LinksCreated);
         Assert.DoesNotContain(host.Log.Texts(), l => l.StartsWith("connection ", StringComparison.Ordinal));
@@ -198,15 +190,19 @@ public sealed class SecureEndpointTests
         );
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
 
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        client.Send(buffer.AsSpan(0, SkeletonWriter.WriteHello(buffer, 0x0a0b0c0d, Short)));
+        client.Request(Short);
 
-        var plaintext = new byte[SecureLimits.MaxDatagram];
-        Assert.True(client.TryReceive(plaintext, Generous, out int length));
-        Assert.Equal(SecureRejection.None, SecureParser.Parse(plaintext.AsSpan(0, length), out SecureMessage denied));
+        // The control stream acknowledges the record; the request itself is answered with Denied and no record.
+        var watch = Stopwatch.StartNew();
+        while (client.Other.Count == 0 && watch.Elapsed < Generous)
+        {
+            client.TryReceiveMedia(TimeSpan.FromMilliseconds(50), out _);
+        }
+
+        Assert.False(client.TryReceiveRecord(Quiet, out _));
+        Assert.Equal(SecureRejection.None, SecureParser.Parse(Assert.Single(client.Other), out SecureMessage denied));
         Assert.Equal(SecureType.Denied, denied.Type);
         Assert.Equal((byte)Channel.Video, denied.Channel);
-        Assert.False(client.TryReceive(plaintext, Quiet, out _));
         Assert.Equal(0, host.LinksCreated);
 
         Assert.True(host.Stop(Generous));
@@ -229,17 +225,16 @@ public sealed class SecureEndpointTests
         devices.Put(client.Entry);
         using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
-        Stream(client, 0x0a0b0c0d, new StreamParameters(60, 60, 64, 64), bye: false);
+        client.Stream(new StreamParameters(60, 60, 64, 64, 8000, 8000), bye: false);
 
-        // The host repeats End and waits for Bye: the connection is live.
+        // The host waits for the Bye after its StreamEnd: the connection is live.
         byte[][] captured = [.. client.Sent];
         foreach (byte[] datagram in captured)
         {
             client.SendRaw(datagram);
         }
 
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        client.Send(buffer.AsSpan(0, SkeletonWriter.WriteBye(buffer, 0x0a0b0c0d)));
+        client.SendRecord(RecordKind.Bye, default);
         TimedLine close = host.Log.WaitLine(
             l => l.StartsWith($"connection {client.ConnectionId:x8} close ", StringComparison.Ordinal),
             Generous
@@ -417,7 +412,7 @@ public sealed class SecureEndpointTests
         using var host = new HostHarness(HostHarness.Simulated(), socket, security: Security(hostKey, devices));
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
 
-        Stream(client, 7, new StreamParameters(1500, 120, 64, 64), timeout: TimeSpan.FromSeconds(60));
+        client.Stream(new StreamParameters(1500, 120, 64, 64, 8000, 8000), timeout: TimeSpan.FromSeconds(60));
 
         Assert.Equal(0, host.Endpoint.SenderSteadyAllocatedBytes);
         Assert.Equal(0, host.Endpoint.ReceiveSteadyAllocatedBytes);
@@ -439,8 +434,8 @@ public sealed class SecureEndpointTests
 
     private static void Inject(SecureRawClient client, IDatagramSocket other, Mischief mischief)
     {
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        int keepalive = SkeletonWriter.WriteKeepalive(buffer, 0x0a0b0c0d);
+        var buffer = new byte[MediaLimits.MaxPlaintext];
+        int keepalive = MediaWriter.WriteKeepalive(buffer);
         byte[] last = client.Sent.Last(IsSealed);
         bool all = mischief == Mischief.All;
         if (all || mischief == Mischief.ChangedByte)
@@ -470,7 +465,8 @@ public sealed class SecureEndpointTests
 
         if (all || mischief == Mischief.ClearKeepalive)
         {
-            client.SendRaw(buffer.AsSpan(0, keepalive));
+            // A wire-format-0 Keepalive, as a client from before sealed sessions sent it.
+            client.SendRaw([0x44, 0x4D, 0, 7, 0x0a, 0x0b, 0x0c, 0x0d]);
         }
 
         if (all || mischief == Mischief.Type27)
@@ -479,80 +475,10 @@ public sealed class SecureEndpointTests
         }
     }
 
-    // Sends a sealed Hello, then reads what the host seals until the first End, sending a Keepalive every 500 ms.
-    private static Streamed Stream(
-        SecureRawClient client,
-        uint session,
-        StreamParameters parameters,
-        Action<SecureRawClient>? midSession = null,
-        bool bye = true,
-        TimeSpan? timeout = null
-    )
-    {
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        var plaintext = new byte[SecureLimits.MaxDatagram];
-        client.Send(buffer.AsSpan(0, SkeletonWriter.WriteHello(buffer, session, parameters)));
-        int accepts = 0;
-        var fragments = new Dictionary<uint, int>();
-        long keepaliveAt = Stopwatch.GetTimestamp();
-        var watch = Stopwatch.StartNew();
-        while (watch.Elapsed < (timeout ?? TimeSpan.FromSeconds(20)))
-        {
-            if (Stopwatch.GetElapsedTime(keepaliveAt) >= TimeSpan.FromMilliseconds(500))
-            {
-                client.Send(buffer.AsSpan(0, SkeletonWriter.WriteKeepalive(buffer, session)));
-                keepaliveAt = Stopwatch.GetTimestamp();
-            }
-
-            if (
-                !client.TryReceive(plaintext, TimeSpan.FromMilliseconds(100), out int length)
-                || SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) != Rejection.None
-            )
-            {
-                continue;
-            }
-
-            switch (message.Type)
-            {
-                case MessageType.Accept:
-                    accepts++;
-                    break;
-
-                case MessageType.Fragment:
-                    fragments[message.FrameNumber] = fragments.GetValueOrDefault(message.FrameNumber) + 1;
-                    if (fragments.Count == 5 && midSession is not null)
-                    {
-                        midSession(client);
-                        midSession = null;
-                    }
-
-                    break;
-
-                case MessageType.End:
-                    uint framesSent = message.FramesSent;
-                    EndReason end = message.End;
-                    if (bye)
-                    {
-                        client.Send(buffer.AsSpan(0, SkeletonWriter.WriteBye(buffer, session)));
-                    }
-
-                    return new Streamed(accepts, fragments, framesSent, end);
-
-                default:
-                    break;
-            }
-        }
-
-        Assert.Fail("no End within the stream's time");
-        return null!;
-    }
-
     private static bool IsType(ReadOnlySpan<byte> datagram, SecureType type) =>
         SecureParser.Parse(datagram, out SecureMessage message) == SecureRejection.None && message.Type == type;
 
     private static bool IsSealed(byte[] datagram) => IsType(datagram, SecureType.Sealed);
-
-    private sealed record Streamed(int Accepts, Dictionary<uint, int> Fragments, uint FramesSent, EndReason End);
 
     // A paired client's key that signs a HostHello other than the one it received: one byte of the host random
     // differs, so the client's signature covers another HostHello.

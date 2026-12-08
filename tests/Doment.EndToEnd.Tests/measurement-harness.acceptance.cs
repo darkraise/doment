@@ -224,6 +224,8 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         Assert.Equal(0, Long(delivery, "decodeFailed"));
     }
 
+    // Its impaired half is superseded by the media transport spec, A28: error correction and the recovery loop deliver
+    // a frame that lost a packet, so at most 5% of the frames are lost in the network where version 0 lost some.
     [Fact]
     public void a17_an_impaired_run_with_report_loses_frames_in_the_network_and_keeps_the_offset_within_its_bound_of_zero()
     {
@@ -268,7 +270,7 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         JsonElement report = ReadReport(output);
         JsonElement delivery = report.GetProperty("delivery");
         AssertCleanSums(output, delivery);
-        Assert.True(Long(delivery, "lostInNetwork") > 0, $"lostInNetwork in {delivery}");
+        Assert.True(Long(delivery, "lostInNetwork") <= 15, $"lostInNetwork in {delivery}");
         JsonElement clock = report.GetProperty("clock");
         long offset = Long(clock, "offsetNs");
         long bound = Long(clock, "boundNs");
@@ -419,14 +421,16 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         );
 
         var buffer = new byte[SecureLimits.MaxDatagram];
-        Assert.True(host.TryReceive(buffer, Wait, out int length), "no Hello");
-        byte[] hello = buffer[..length];
+        Assert.True(host.TryReceive(buffer, Wait, out int length), "no StreamRequest");
+        byte[] request = buffer[..length];
 
-        Assert.Equal(18, hello.Length);
-        Assert.Equal(1, hello[3]);
-        uint frames = (uint)((hello[8] << 24) | (hello[9] << 16) | (hello[10] << 8) | hello[11]);
+        // A Control datagram (type 42) whose one record is a StreamRequest (kind 1) of 19 bytes.
+        Assert.Equal(RequestBytes, request.Length);
+        Assert.Equal(42, request[3]);
+        Assert.Equal(1, request[12]);
+        uint frames = (uint)((request[15] << 24) | (request[16] << 16) | (request[17] << 8) | request[18]);
         Assert.Equal(300u, frames);
-        Assert.Equal(60, (hello[12] << 8) | hello[13]);
+        Assert.Equal(60, (request[19] << 8) | request[20]);
     }
 
     public static TheoryData<string> Rejected =>
@@ -497,10 +501,13 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
     // ---------------------------------------------------------------------------------------------------------
     // A2: the report file on each exit the command line can reach
 
-    private static byte[] ControlDatagram(byte type, byte[] hello)
+    // The client's first Control datagram: the 12-byte head, then a StreamRequest record of 3 + 19 bytes.
+    private const int RequestBytes = 34;
+
+    // The host's first Control datagram, acknowledging the client's first, with one record of this kind and body.
+    private static byte[] ControlDatagram(byte kind, ReadOnlySpan<byte> body)
     {
-        byte[] reply = [.. hello];
-        reply[3] = type;
+        byte[] reply = [0x44, 0x4D, 1, 42, 0, 0, 0, 1, 0, 0, 0, 1, kind, (byte)(body.Length >> 8), (byte)body.Length, .. body];
         return reply;
     }
 
@@ -591,6 +598,7 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
     [Fact]
     public async Task a2_exit_5_on_busy_and_exit_3_on_a_stall_write_the_report_with_the_exit_code()
     {
+        // StreamBusy (record kind 3) of reason 1, or a StreamAccept (kind 2) of the request and nothing after it.
         foreach ((byte reply, string name, int exit) in new[] { ((byte)3, "busy", 5), ((byte)2, "stall", 3) })
         {
             using var host = new SecureUdpHost(_agentState);
@@ -606,12 +614,10 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
                         continue;
                     }
 
-                    byte[] hello = buffer[..length];
-                    if (hello.Length == 18 && hello[3] == 1)
+                    byte[] request = buffer[..length];
+                    if (request.Length == RequestBytes && request[3] == 42 && request[12] == 1)
                     {
-                        byte[] answer = reply == 3 ? [.. hello[..8], 1] : ControlDatagram(2, hello);
-                        answer[3] = reply;
-                        host.Send(answer);
+                        host.Send(reply == 3 ? ControlDatagram(3, [1]) : ControlDatagram(2, request.AsSpan(15)));
                         if (reply == 3)
                         {
                             return;

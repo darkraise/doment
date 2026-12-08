@@ -9,7 +9,6 @@ using Doment.Core.Transport;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Host.Tests;
@@ -499,61 +498,6 @@ public sealed class DeviceIdentitySessionsHostAcceptance
 
     // ---- sessions ----------------------------------------------------------------------------------------------
 
-    private sealed record Streamed(int Accepts, int Frames, uint FramesSent, EndReason End);
-
-    // Sends a sealed Hello, then reads what the host seals until the first End, with a Keepalive every 500 ms; the
-    // midSession action runs once after the fifth frame's first fragment.
-    private static Streamed Stream(SecureRawClient client, uint session, StreamParameters parameters, Action? midSession = null)
-    {
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        var plaintext = new byte[SecureLimits.MaxDatagram];
-        client.Send(buffer.AsSpan(0, SkeletonWriter.WriteHello(buffer, session, parameters)));
-        int accepts = 0;
-        var frames = new HashSet<uint>();
-        long keepaliveAt = Stopwatch.GetTimestamp();
-        var watch = Stopwatch.StartNew();
-        while (watch.Elapsed < TimeSpan.FromSeconds(20))
-        {
-            if (Stopwatch.GetElapsedTime(keepaliveAt) >= TimeSpan.FromMilliseconds(500))
-            {
-                client.Send(buffer.AsSpan(0, SkeletonWriter.WriteKeepalive(buffer, session)));
-                keepaliveAt = Stopwatch.GetTimestamp();
-            }
-
-            if (
-                !client.TryReceive(plaintext, TimeSpan.FromMilliseconds(100), out int length)
-                || SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) != Rejection.None
-            )
-            {
-                continue;
-            }
-
-            switch (message.Type)
-            {
-                case MessageType.Accept:
-                    accepts++;
-                    break;
-                case MessageType.Fragment:
-                    frames.Add(message.FrameNumber);
-                    if (frames.Count == 5 && midSession is not null)
-                    {
-                        midSession();
-                        midSession = null;
-                    }
-
-                    break;
-                case MessageType.End:
-                    client.Send(buffer.AsSpan(0, SkeletonWriter.WriteBye(buffer, session)));
-                    return new Streamed(accepts, frames.Count, message.FramesSent, message.End);
-                default:
-                    break;
-            }
-        }
-
-        Assert.Fail("no End within the stream's time");
-        return null!;
-    }
-
     private static string CloseLine(HostHarness host, uint connection) =>
         host.Log.WaitLine(l => l.StartsWith($"connection {connection:x8} close ", StringComparison.Ordinal), Generous).Text;
 
@@ -574,13 +518,11 @@ public sealed class DeviceIdentitySessionsHostAcceptance
         using IDatagramSocket other = network.Open(ClientB);
         using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
-        var keepalive = new byte[SkeletonLimits.MaxDatagram];
-        int keepaliveLength = SkeletonWriter.WriteKeepalive(keepalive, 0x0a0b0c0d);
+        var keepalive = new byte[MediaLimits.MaxPlaintext];
+        int keepaliveLength = MediaWriter.WriteKeepalive(keepalive);
 
-        Streamed streamed = Stream(
-            client,
-            0x0a0b0c0d,
-            new StreamParameters(60, 60, 64, 64),
+        Streamed streamed = client.Stream(
+            new StreamParameters(60, 60, 64, 64, 8000, 8000),
             () =>
             {
                 byte[] last = client.Sent.Last(d => TypeOf(d) == SecureType.Sealed);
@@ -592,12 +534,13 @@ public sealed class DeviceIdentitySessionsHostAcceptance
                 byte[] unknown = client.Seal(keepalive.AsSpan(0, keepaliveLength));
                 BinaryPrimitives.WriteUInt32BigEndian(unknown.AsSpan(4), 0x0BADF00D);
                 client.SendRaw(unknown);
-                client.SendRaw(keepalive.AsSpan(0, keepaliveLength).ToArray());
+                // A wire-format-0 Keepalive in the clear, as a client from before sealed sessions sent it.
+                client.SendRaw([0x44, 0x4D, 0, 7, 0x0a, 0x0b, 0x0c, 0x0d]);
             }
         );
 
         Assert.Equal(EndReason.Done, streamed.End);
-        Assert.Equal((int)streamed.FramesSent, streamed.Frames);
+        Assert.Equal((int)streamed.FramesSent, streamed.Packets.Count);
         Assert.Equal(1, streamed.Accepts);
         string close = CloseLine(host, client.ConnectionId);
         Assert.Equal(1, Counter(close, "failedOpen"));
@@ -895,21 +838,34 @@ public sealed class DeviceIdentitySessionsHostAcceptance
     [Fact]
     public void a24_entry_points_hold_every_type_a_client_sends_exactly_once()
     {
+        // What a client sends in the media format: five inner types, all on Control, and two record kinds.
         Assert.Equal(
-            new[] { MessageType.Hello, MessageType.Keepalive, MessageType.Probe, MessageType.Bye }.Order(),
-            MessageRouter.EntryPoints.Keys.Order()
+            new[] { MediaType.Control, MediaType.Feedback, MediaType.Recover, MediaType.Probe, MediaType.Keepalive }.Order(),
+            MessageRouter.MediaEntryPoints.Keys.Order()
         );
-        Assert.Equal(Channel.Video, MessageRouter.EntryPoints[MessageType.Hello]);
-        Assert.Equal(Channel.Control, MessageRouter.EntryPoints[MessageType.Keepalive]);
-        Assert.Equal(Channel.Control, MessageRouter.EntryPoints[MessageType.Probe]);
-        Assert.Equal(Channel.Control, MessageRouter.EntryPoints[MessageType.Bye]);
-        foreach (MessageType type in Enum.GetValues<MessageType>())
+        Assert.All(MessageRouter.MediaEntryPoints.Values, channel => Assert.Equal(Channel.Control, channel));
+        Assert.Equal([RecordKind.StreamRequest, RecordKind.Bye], MessageRouter.RecordEntryPoints.Keys.Order());
+        Assert.Equal(Channel.Video, MessageRouter.RecordEntryPoints[RecordKind.StreamRequest]);
+        Assert.Equal(Channel.Control, MessageRouter.RecordEntryPoints[RecordKind.Bye]);
+        foreach (MediaType type in Enum.GetValues<MediaType>())
         {
-            int places = (MessageRouter.EntryPoints.ContainsKey(type) ? 1 : 0) + MessageRouter.HostSent.Count(t => t == type);
-            Assert.True(places == 1, $"{type} is in {places} of EntryPoints and HostSent");
+            int places =
+                (MessageRouter.MediaEntryPoints.ContainsKey(type) ? 1 : 0) + MessageRouter.MediaHostSent.Count(t => t == type);
+            Assert.True(places == 1, $"{type} is in {places} of MediaEntryPoints and MediaHostSent");
         }
 
-        Assert.Equal(new[] { Channel.Control, Channel.Video }, MessageRouter.EntryPoints.Values.Distinct().Order());
+        foreach (RecordKind kind in Enum.GetValues<RecordKind>())
+        {
+            int places =
+                (MessageRouter.RecordEntryPoints.ContainsKey(kind) ? 1 : 0) + MessageRouter.HostSentRecords.Count(k => k == kind);
+            Assert.True(places == 1, $"{kind} is in {places} of RecordEntryPoints and HostSentRecords");
+        }
+
+        Channel[] routed =
+        [
+            .. MessageRouter.MediaEntryPoints.Values.Concat(MessageRouter.RecordEntryPoints.Values).Distinct().Order(),
+        ];
+        Assert.Equal([Channel.Control, Channel.Video], routed);
         foreach (
             Channel unused in new[]
             {
@@ -922,7 +878,7 @@ public sealed class DeviceIdentitySessionsHostAcceptance
             }
         )
         {
-            Assert.DoesNotContain(unused, MessageRouter.EntryPoints.Values);
+            Assert.DoesNotContain(unused, routed);
         }
     }
 
@@ -935,33 +891,26 @@ public sealed class DeviceIdentitySessionsHostAcceptance
         DeviceId device = DeviceId.FromHash(new byte[32]);
         var policy = new PolicyDecisionPoint((_, channel) => channel != refused, [device]);
         var router = new MessageRouter(policy);
-        var ran = new List<MessageType>();
-        foreach (MessageType type in MessageRouter.EntryPoints.Keys)
-        {
-            router.Register(type, (in SkeletonMessage message, HostConnection _) => ran.Add(message.Type));
-        }
-
         using var connection = new HostConnection(device);
-        foreach ((MessageType type, Channel mapped) in MessageRouter.EntryPoints)
-        {
-            ran.Clear();
 
-            RouteOutcome outcome = router.Route(new SkeletonMessage { Type = type }, connection, out Channel channel);
+        // The endpoint acts on a type or record only when its route is Handled, so a refused one runs nothing.
+        foreach ((MediaType type, Channel mapped) in MessageRouter.MediaEntryPoints)
+        {
+            RouteOutcome outcome = router.Route(type, connection, out Channel channel);
 
             Assert.Equal(mapped, channel);
-            if (mapped == refused)
-            {
-                Assert.NotEqual(RouteOutcome.Handled, outcome);
-                Assert.Empty(ran);
-            }
-            else
-            {
-                Assert.Equal(RouteOutcome.Handled, outcome);
-                Assert.Equal([type], ran);
-            }
+            Assert.Equal(mapped != refused, outcome == RouteOutcome.Handled);
         }
 
-        if (!MessageRouter.EntryPoints.Values.Contains(refused))
+        foreach ((RecordKind kind, Channel mapped) in MessageRouter.RecordEntryPoints)
+        {
+            RouteOutcome outcome = router.AuthorizeRecord(kind, connection, out Channel channel);
+
+            Assert.Equal(mapped, channel);
+            Assert.Equal(mapped != refused, outcome == RouteOutcome.Handled);
+        }
+
+        if (!MessageRouter.MediaEntryPoints.Values.Contains(refused) && !MessageRouter.RecordEntryPoints.Values.Contains(refused))
         {
             Assert.Equal(Decision.Denied, policy.Authorize(device, refused));
         }
@@ -1104,16 +1053,11 @@ public sealed class DeviceIdentitySessionsHostAcceptance
                 l => l.StartsWith($"connection {client.ConnectionId:x8} open ", StringComparison.Ordinal),
                 Generous
             );
-            var hello = new byte[SkeletonLimits.MaxDatagram];
-            client.Send(hello.AsSpan(0, SkeletonWriter.WriteHello(hello, 5, new StreamParameters(600, 60, 64, 64))));
-            var plaintext = new byte[SecureLimits.MaxDatagram];
+            client.Request(new StreamParameters(600, 60, 64, 64, 8000, 8000));
             while (true)
             {
-                Assert.True(client.TryReceive(plaintext, Generous, out int length));
-                if (
-                    SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) == Rejection.None
-                    && message.Type == MessageType.Accept
-                )
+                Assert.True(client.TryReceiveRecord(Generous, out ControlRecord record));
+                if (record.Kind == RecordKind.StreamAccept)
                 {
                     break;
                 }
@@ -1167,10 +1111,8 @@ public sealed class DeviceIdentitySessionsHostAcceptance
         using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
 
-        Streamed streamed = Stream(
-            client,
-            0x0a0b0c0d,
-            new StreamParameters(60, 60, 64, 64),
+        Streamed streamed = client.Stream(
+            new StreamParameters(60, 60, 64, 64, 8000, 8000),
             () =>
             {
                 foreach (byte[] datagram in client.Sent.ToArray())
@@ -1246,7 +1188,7 @@ public sealed class DeviceIdentitySessionsHostAcceptance
         using var host = new HostHarness(HostHarness.Simulated(), socket, security: Security(hostKey, devices));
         Assert.Equal(HostHelloResult.Accepted, client.Handshake(Generous));
 
-        Streamed streamed = Stream(client, 7, new StreamParameters(1500, 120, 64, 64));
+        Streamed streamed = client.Stream(new StreamParameters(1500, 120, 64, 64, 8000, 8000), timeout: TimeSpan.FromSeconds(60));
 
         Assert.Equal(EndReason.Done, streamed.End);
         Assert.Equal(0L, host.Endpoint.SenderSteadyAllocatedBytes);

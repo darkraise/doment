@@ -1,5 +1,6 @@
 using Doment.Core.Seams;
 using Doment.Core.Tests;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation.Tests;
 
@@ -16,6 +17,9 @@ public sealed class SimulatedEncoderContract : VideoEncoderContract, IDisposable
 
     public void Dispose() => _capture.Dispose();
 
+    // A new encoder's first frame is a key frame: four deltas of 20,000 kbit/s at 60 fps, 41,666 bytes each.
+    protected override int FrameBytes => 4 * 41_666;
+
     protected override IVideoEncoder CreateEncoder() => new SimulatedEncoder(_clock, TimeSpan.Zero);
 
     protected override CapturedFrame NextFrame()
@@ -31,7 +35,7 @@ public sealed class SimulatedEncoderCases : IDisposable
     private readonly ManualClock _clock = new();
     private readonly SimulatedCapture _capture;
     private readonly CapturedFrame _frame;
-    private readonly byte[] _destination = new byte[64 * 64 * 4];
+    private readonly byte[] _destination = new byte[4 * 41_666];
 
     public SimulatedEncoderCases()
     {
@@ -43,7 +47,7 @@ public sealed class SimulatedEncoderCases : IDisposable
     public void Dispose() => _capture.Dispose();
 
     [Fact]
-    public void EncodeTakesProcessingTimeAndWritesThePattern()
+    public void EncodeTakesProcessingTimeAndWritesAReferenceFrame()
     {
         using var encoder = new SimulatedEncoder(_clock, TimeSpan.FromMilliseconds(5));
         Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
@@ -53,9 +57,13 @@ public sealed class SimulatedEncoderCases : IDisposable
 
         Assert.Equal(began + 5_000, _clock.Now);
         Assert.Equal(_destination.Length, written);
-        var expected = new byte[_destination.Length];
-        SyntheticPattern.Fill(7, 64, 64, expected);
-        Assert.Equal(expected, _destination);
+        Assert.True(ReferenceFrames.Verify(7, _destination.AsSpan(0, written)));
+
+        // The frames after the first are deltas at the default 20,000 kbit/s.
+        Assert.Equal(CodecStatus.Ok, encoder.Encode(_frame with { Sequence = 8 }, _destination, out written));
+        Assert.Equal(41_666, written);
+        Assert.True(ReferenceFrames.Verify(8, _destination.AsSpan(0, written)));
+        Assert.False(ReferenceFrames.Verify(7, _destination.AsSpan(0, written)));
     }
 
     [Fact]

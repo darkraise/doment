@@ -4,10 +4,10 @@ using System.Text;
 using System.Text.Json;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Client.Tests;
@@ -77,30 +77,30 @@ public sealed class ClientSessionTests
     public void ReportOnEveryExit(ExitCase exit, int code)
     {
         using var pair = new ScriptedPair(Three);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
         switch (exit)
         {
             case ExitCase.Done:
             case ExitCase.Corrupt:
                 pair.Host.AnswerProbes(0);
-                pair.Host.Accept(id, Three);
+                pair.Host.Accept(Three);
                 for (uint f = 0; f < Three.Frames; f++)
                 {
-                    pair.Host.Frame(id, f, Three, corruptByte: exit == ExitCase.Corrupt && f == 1 ? 100 : null);
+                    pair.Host.Frame(f, corruptByte: exit == ExitCase.Corrupt && f == 1 ? 100 : null);
                 }
 
-                pair.Host.End(id, Three.Frames, 0);
+                pair.Host.End(Three.Frames, 0);
                 break;
 
             case ExitCase.Interrupted:
-                pair.Host.Accept(id, Three);
-                pair.Host.Frame(id, 0, Three);
+                pair.Host.Accept(Three);
+                pair.Host.Frame(0);
                 Thread.Sleep(300);
                 pair.Interrupt();
                 break;
 
             case ExitCase.Busy:
-                pair.Host.Busy(id, BusyReason.Busy);
+                pair.Host.Busy(BusyReason.Busy);
                 break;
 
             default:
@@ -152,23 +152,22 @@ public sealed class ClientSessionTests
     {
         var parameters = new StreamParameters(600, 60, 64, 64);
         using var pair = new ScriptedPair(parameters);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
         Thread.Sleep(300);
-        Assert.Equal(0, pair.Host.Count(MessageType.Probe));
+        Assert.Equal(0, pair.Host.Count(MediaType.Probe));
         long accepted = Stopwatch.GetTimestamp();
-        pair.Host.Accept(id, parameters);
+        pair.Host.Accept(parameters);
         Thread.Sleep(1300);
         pair.Interrupt();
         pair.Finish(Generous);
 
-        List<Received> probes = pair.Host.All(MessageType.Probe);
+        List<Received> probes = pair.Host.All(MediaType.Probe);
         Assert.InRange(probes.Count(p => ScriptedHost.Seconds(accepted, p.At) <= 1.0), 4, 6);
         for (int i = 0; i < probes.Count; i++)
         {
-            Assert.Equal(id, probes[i].Session);
             Assert.True(i == 0 || probes[i].Sequence > probes[i - 1].Sequence, $"probe {i} reuses a sequence");
             long receivedNs = Nanoseconds.FromTicks(probes[i].At, Stopwatch.Frequency);
-            Assert.InRange(receivedNs - (long)probes[i].T1, 0, 50_000_000);
+            Assert.InRange(receivedNs - probes[i].T1, 0, 50_000_000);
         }
     }
 
@@ -177,18 +176,18 @@ public sealed class ClientSessionTests
     {
         var parameters = new StreamParameters(600, 60, 64, 64);
         using var pair = new ScriptedPair(parameters);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
-        pair.Host.Accept(id, parameters);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.Accept(parameters);
         Thread.Sleep(500);
-        Assert.True(pair.Host.Count(MessageType.Probe) > 0, "no Probe before the End");
-        pair.Host.End(id, 0, 0);
-        pair.Host.WaitFor(MessageType.Bye, Generous);
-        int probes = pair.Host.Count(MessageType.Probe);
+        Assert.True(pair.Host.Count(MediaType.Probe) > 0, "no Probe before the End");
+        pair.Host.End(0, 0);
+        pair.Host.WaitFor(RecordKind.Bye, Generous);
+        int probes = pair.Host.Count(MediaType.Probe);
         ClientResult result = pair.Finish(Generous);
 
         Assert.True(result.Ended);
         // One Probe may already be on its way when the End arrives; the 500 ms Bye window would hold two more.
-        Assert.InRange(pair.Host.Count(MessageType.Probe) - probes, 0, 1);
+        Assert.InRange(pair.Host.Count(MediaType.Probe) - probes, 0, 1);
     }
 
     [Theory]
@@ -199,26 +198,26 @@ public sealed class ClientSessionTests
         const long Offset = 5_000_000_000;
         var parameters = new StreamParameters(30, 60, 64, 64);
         using var pair = new ScriptedPair(parameters);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
         pair.Host.AnswerProbes(Offset);
-        pair.Host.Accept(id, parameters);
-        Received probe = pair.Host.WaitFor(MessageType.Probe, Generous, nth: 2);
+        pair.Host.Accept(parameters);
+        Received probe = pair.Host.WaitFor(MediaType.Probe, Generous, nth: 2);
         if (unpublishedAndRepeated)
         {
             // Holding each for 1 s at the host makes its round trip negative, so either would win the window if taken.
-            ulong t2 = probe.T1 + Offset;
-            pair.Host.ProbeReply(id, probe.Sequence + 1000, probe.T1, t2, t2 + 1_000_000_000);
-            pair.Host.ProbeReply(id, probe.Sequence, probe.T1, t2, t2 + 1_000_000_000);
+            long t2 = probe.T1 + Offset;
+            pair.Host.ProbeReply(probe.Sequence + 1000, probe.T1, t2, t2 + 1_000_000_000);
+            pair.Host.ProbeReply(probe.Sequence, probe.T1, t2, t2 + 1_000_000_000);
         }
 
         for (uint f = 0; f < parameters.Frames; f++)
         {
-            pair.Host.Frame(id, f, parameters);
+            pair.Host.Frame(f);
             long sent = NowNs() + Offset;
-            pair.Host.Timing(id, f, sent - 2_000_000, sent - 1_000_000, sent);
+            pair.Host.Timing(f, sent - 2_000_000, sent - 1_000_000, sent);
         }
 
-        pair.Host.End(id, parameters.Frames, 0);
+        pair.Host.End(parameters.Frames, 0);
         ClientResult result = pair.Finish(Generous);
 
         Assert.Equal(0, result.ExitCode);
@@ -237,43 +236,43 @@ public sealed class ClientSessionTests
         const long Send = 2_000_000;
         const long Later = 500_000_000;
         using var pair = new ScriptedPair(Three);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
         long origin = NowNs();
         long[] captures = [origin, origin + 16_000_000, origin + 32_000_000];
 
-        pair.Host.Timing(id, 0, captures[0], captures[0] + Encode, captures[0] + Send);
+        pair.Host.Timing(0, captures[0], captures[0] + Encode, captures[0] + Send);
         Thread.Sleep(300);
-        Assert.Equal(0, pair.Host.Count(MessageType.Keepalive));
-        Assert.Equal(0, pair.Host.Count(MessageType.Probe));
+        Assert.Equal(0, pair.Host.Count(MediaType.Keepalive));
+        Assert.Equal(0, pair.Host.Count(MediaType.Probe));
 
         pair.Host.AnswerProbes(0);
-        pair.Host.Accept(id, Three);
-        pair.Host.WaitFor(MessageType.Probe, Generous);
-        pair.Host.Frame(id, 0, Three);
-        pair.Host.Frame(id, 1, Three);
-        pair.Host.Timing(id, 1, captures[1], captures[1] + Encode, captures[1] + Send);
-        pair.Host.Frame(id, 2, Three);
-        pair.Host.Timing(id, 2, captures[2], captures[2] + Encode, captures[2] + Send);
-        pair.Host.Timing(id, 2, captures[2] + Later, captures[2] + Encode + Later, captures[2] + Send + Later);
-        pair.Host.Timing(id, Three.Frames, origin, origin, origin);
+        pair.Host.Accept(Three);
+        pair.Host.WaitFor(MediaType.Probe, Generous);
+        pair.Host.Frame(0);
+        pair.Host.Frame(1);
+        pair.Host.Timing(1, captures[1], captures[1] + Encode, captures[1] + Send);
+        pair.Host.Frame(2);
+        pair.Host.Timing(2, captures[2], captures[2] + Encode, captures[2] + Send);
+        pair.Host.Timing(2, captures[2] + Later, captures[2] + Encode + Later, captures[2] + Send + Later);
+        pair.Host.Timing(Three.Frames, origin, origin, origin);
 
         // Timing alone, then ProbeReply alone, each for longer than the 3-second stall rule.
         pair.Host.AnswerProbes(null);
         for (int i = 0; i < 9; i++)
         {
             Thread.Sleep(400);
-            pair.Host.Timing(id, 0, captures[0] + Later, captures[0] + Later, captures[0] + Later);
+            pair.Host.Timing(0, captures[0] + Later, captures[0] + Later, captures[0] + Later);
         }
 
         pair.Host.AnswerProbes(0);
         Thread.Sleep(3600);
-        pair.Host.End(id, Three.Frames, 0);
+        pair.Host.End(Three.Frames, 0);
         ClientResult result = pair.Finish(Generous);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(result.Ended);
         Assert.Equal(3, result.Complete);
-        Assert.Equal([new KeyValuePair<string, long>("frame-number", 1)], result.Rejected);
+        Assert.Empty(result.Rejected);
         TimelineSummary summary = pair.Session.Timeline.Summarize(null, Three.Frames);
         Assert.Equal(3, summary.TimingsReceived);
         long bound = Assert.NotNull(summary.MaxBoundNs);
@@ -292,8 +291,8 @@ public sealed class ClientSessionTests
     public void BusyEndsSession()
     {
         using var pair = new ScriptedPair(Three);
-        Received hello = pair.Host.WaitFor(MessageType.Hello, Generous);
-        pair.Host.Busy(hello.Session, BusyReason.Busy);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.Busy(BusyReason.Busy);
 
         ClientResult result = pair.Finish(Generous);
         Thread.Sleep(300);
@@ -301,73 +300,72 @@ public sealed class ClientSessionTests
         Assert.Equal(5, result.ExitCode);
         Assert.Equal(BusyReason.Busy, result.Busy);
         Assert.False(result.Accepted);
-        Assert.Equal(0, pair.Host.Count(MessageType.Keepalive));
-        Assert.Equal(0, pair.Host.Count(MessageType.Bye));
+        Assert.Equal(0, pair.Host.Count(MediaType.Keepalive));
+        Assert.Equal(0, pair.Host.Count(RecordKind.Bye));
     }
 
     [Fact]
     public void IgnoresAndRejects()
     {
         using var pair = new ScriptedPair(Three);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        var buffer = new byte[MediaLimits.MaxPlaintext];
 
-        pair.Rogue.Send(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id, 0, 0, 0, EndReason.Done)), pair.ClientAddress);
-        pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id + 1, 0, 0, 0, EndReason.Done)));
-        pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteBye(buffer, id)));
-        pair.Host.Raw(buffer.AsSpan(0, SkeletonWriter.WriteAccept(buffer, id, Three with { Frames = 4 })));
-        pair.Host.Accept(id, Three);
-        pair.Host.Raw(buffer.AsSpan(0, Fragmenter.Write(buffer, id, 0, new byte[Three.FrameBytes - 4], 0)));
+        // A datagram from another address, a record only a client sends, an accept of other parameters and a Media
+        // packet that contradicts itself.
+        pair.Rogue.Send(buffer.AsSpan(0, MediaWriter.WriteKeepalive(buffer)), pair.ClientAddress);
+        pair.Host.Bye();
+        pair.Host.Accept(Three with { Frames = 4 });
+        pair.Host.Accept(Three);
+        pair.Host.Raw(InconsistentPacket());
         for (uint f = 0; f < 3; f++)
         {
-            pair.Host.Frame(id, f, Three);
+            pair.Host.Frame(f);
         }
 
-        pair.Host.End(id, 3, 0);
+        pair.Host.End(3, 0);
         ClientResult result = pair.Finish(Generous);
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(result.Ended);
         Assert.Equal(3, result.Complete);
         Assert.Equal(
-            [new KeyValuePair<string, long>("frame-size", 1), new KeyValuePair<string, long>("accept-mismatch", 1)],
+            [
+                new KeyValuePair<string, long>("control-record-kind", 1),
+                new KeyValuePair<string, long>("media-inconsistent", 1),
+                new KeyValuePair<string, long>("accept-mismatch", 1),
+            ],
             result.Rejected
         );
     }
 
     [Fact]
-    public void EndWithoutAcceptStopsHellos()
+    public void EndWithoutAcceptEnds()
     {
         using var pair = new ScriptedPair(Three);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
-        pair.Host.End(id, 0, 0);
-        pair.Host.WaitFor(MessageType.Bye, Generous);
-        int hellos = pair.Host.Count(MessageType.Hello);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.End(0, 0);
         ClientResult result = pair.Finish(Generous);
+        Thread.Sleep(300);
 
         Assert.True(result.Ended);
+        Assert.False(result.Accepted);
         Assert.Equal(0, result.ExitCode);
-        // One Hello may already be on its way when the End arrives; the 500 ms Bye window would hold two more.
-        Assert.InRange(pair.Host.Count(MessageType.Hello) - hellos, 0, 1);
+        Assert.Equal(1, pair.Host.Count(RecordKind.StreamRequest));
     }
 
     [Fact]
-    public void KeepalivesAndBye()
+    public void KeepalivesAndEnd()
     {
         using var pair = new ScriptedPair(Three);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
-        pair.Host.Frame(id, 0, Three);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
         Thread.Sleep(1800);
-        pair.Host.End(id, 1, 0);
-        pair.Host.WaitFor(MessageType.Bye, Generous);
-        Thread.Sleep(200);
-        pair.Host.End(id, 1, 0);
-        pair.Host.WaitFor(MessageType.Bye, Generous, nth: 2);
+        pair.Host.End(0, 0);
         ClientResult result = pair.Finish(Generous);
 
         Assert.True(result.Ended);
         Assert.False(result.Accepted);
-        List<long> keepalives = pair.Host.Times(MessageType.Keepalive);
+        List<long> keepalives = pair.Host.Times(MediaType.Keepalive);
         Assert.True(keepalives.Count >= 3, $"{keepalives.Count} keepalives");
         for (int i = 1; i < keepalives.Count; i++)
         {
@@ -384,21 +382,23 @@ public sealed class ClientSessionTests
         var parameters = new StreamParameters(600, 60, 64, 64);
         TimeSpan timeout = rule == StallRule.TimeoutOnLongerStream ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(30);
         using var pair = new ScriptedPair(parameters, timeout);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
         ClientResult result;
         switch (rule)
         {
             case StallRule.HostSilentAfterTenFrames:
             {
-                pair.Host.Accept(id, parameters);
+                pair.Host.Accept(parameters);
+                // Read before the last frame goes out: the host waits a moment after each frame.
+                long last = 0;
                 for (uint f = 0; f < 10; f++)
                 {
-                    pair.Host.Frame(id, f, parameters);
+                    last = Stopwatch.GetTimestamp();
+                    pair.Host.Frame(f);
                 }
 
-                long last = Stopwatch.GetTimestamp();
                 result = pair.Finish(Generous);
-                Received bye = pair.Host.WaitFor(MessageType.Bye, Generous);
+                Received bye = pair.Host.WaitFor(RecordKind.Bye, Generous);
                 Assert.InRange(ScriptedHost.Seconds(last, bye.At), 3.0, 4.0);
                 Assert.True(result.Accepted);
                 Assert.Equal(10, result.Complete);
@@ -407,11 +407,11 @@ public sealed class ClientSessionTests
 
             case StallRule.TimeoutOnLongerStream:
             {
-                pair.Host.Accept(id, parameters);
+                pair.Host.Accept(parameters);
                 var feeding = Stopwatch.StartNew();
                 for (uint f = 0; !pair.Done && feeding.Elapsed < Generous; f++)
                 {
-                    pair.Host.Frame(id, f, parameters);
+                    pair.Host.Frame(f);
                     Thread.Sleep(50);
                 }
 
@@ -434,7 +434,7 @@ public sealed class ClientSessionTests
         Thread.Sleep(300);
         Assert.Equal(3, result.ExitCode);
         Assert.False(result.Ended);
-        Assert.Equal(rule == StallRule.InterruptBeforeAccept ? 0 : 1, pair.Host.Count(MessageType.Bye));
+        Assert.Equal(rule == StallRule.InterruptBeforeAccept ? 0 : 1, pair.Host.Count(RecordKind.Bye));
     }
 
     [Fact]
@@ -442,7 +442,7 @@ public sealed class ClientSessionTests
     {
         using (var silent = new ScriptedPair(Three))
         {
-            silent.Host.WaitFor(MessageType.Hello, Generous);
+            silent.Host.WaitFor(RecordKind.StreamRequest, Generous);
             silent.Interrupt();
             ClientResult interrupted = silent.Finish(Generous);
             string line = interrupted.ToJson();
@@ -478,23 +478,30 @@ public sealed class ClientSessionTests
         }
 
         using var pair = new ScriptedPair(Three);
-        uint id = pair.Host.WaitFor(MessageType.Hello, Generous).Session;
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        pair.Host.Accept(id, Three);
-        pair.Host.Raw(buffer.AsSpan(0, Fragmenter.Write(buffer, id, 0, new byte[Three.FrameBytes - 4], 0)));
-        pair.Host.Frame(id, 0, Three);
-        pair.Host.Frame(id, 1, Three, corruptByte: 100);
-        pair.Host.Frame(id, 2, Three);
-        pair.Host.End(id, 3, 2);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.Accept(Three);
+        pair.Host.Raw(InconsistentPacket());
+        pair.Host.Frame(0);
+        pair.Host.Frame(1, corruptByte: 100);
+        pair.Host.Frame(2);
+        pair.Host.End(3, 2);
         ClientResult result = pair.Finish(Generous);
 
         Assert.Equal(1, result.Corrupt);
         Assert.True(result.Ended);
         Assert.Equal(1, result.ExitCode);
         using JsonDocument json = JsonDocument.Parse(result.ToJson());
-        Assert.Equal("{\"frame-size\":1}", json.RootElement.GetProperty("rejected").GetRawText());
+        Assert.Equal("{\"media-inconsistent\":1}", json.RootElement.GetProperty("rejected").GetRawText());
         Assert.Equal(2, json.RootElement.GetProperty("ringDrops").GetInt64());
         Assert.Equal(JsonValueKind.True, json.RootElement.GetProperty("accepted").ValueKind);
+    }
+
+    // A first packet whose four data shards of 1,000 bytes cannot hold the frame bytes it names (spec section 12).
+    private static byte[] InconsistentPacket()
+    {
+        var packet = new byte[MediaLimits.MediaHeaderBytes + 1000];
+        MediaWriter.WriteMediaHead(packet, 0, 0, 1, 0, 4, 1, true, false, 0, SecureRawHost.KeyBytes, 1000);
+        return packet;
     }
 
     private static long NowNs() => Nanoseconds.FromTicks(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
@@ -550,9 +557,10 @@ internal sealed class SimulatedMedia(
         series is not null && n <= series.Length ? series[n - 1] : null;
 }
 
-internal sealed record Received(MessageType Type, uint Session, long At, uint Sequence, ulong T1);
+// What the scripted host received: a message of the media format, or one record of a Control message (Record set).
+internal sealed record Received(MediaType Type, RecordKind? Record, long At, uint Sequence, long T1);
 
-// A client running ClientSession on its own thread against a host scripted from SkeletonWriter.
+// A client running ClientSession on its own thread against a host scripted from MediaWriter.
 internal sealed class ScriptedPair : IDisposable
 {
     public static readonly IPEndPoint HostAddress = new(IPAddress.Parse("10.0.0.1"), 7000);
@@ -577,7 +585,7 @@ internal sealed class ScriptedPair : IDisposable
             _clientSocket,
             HostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -618,17 +626,25 @@ internal sealed class ScriptedPair : IDisposable
     }
 }
 
-// A host scripted from SkeletonWriter over a real handshake: SecureRawHost answers the client's handshake with the
-// host's key and opens what the client seals; this seals what it sends and records the plaintext it receives.
+// A host scripted from MediaWriter over a real handshake: SecureRawHost answers the client's handshake with the
+// host's key and opens what the client seals; this seals what it sends, keeps the host's side of the control stream
+// and records what it receives: each message, and each record of a Control message as an entry of its own.
 internal sealed class ScriptedHost : IDisposable
 {
+    private const long Silent = long.MinValue;
+    private const int RecordHeaderBytes = 3;
+
+    // Longer than a pass of the client's main thread, so a run of frames never finds the eight frame buffers in use.
+    private static readonly TimeSpan FrameGap = TimeSpan.FromMilliseconds(4);
+
     private readonly SecureRawHost _raw;
     private readonly Lock _gate = new();
+    private readonly Lock _controlGate = new();
     private readonly List<Received> _received = [];
-    private const long Silent = long.MinValue;
-
-    private readonly byte[] _buffer = new byte[SkeletonLimits.MaxDatagram];
-    private readonly byte[] _replyBuffer = new byte[SkeletonLimits.MaxDatagram];
+    private readonly ControlStream _control = new(Stopwatch.Frequency);
+    private readonly byte[] _buffer = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _replyBuffer = new byte[MediaLimits.MaxPlaintext];
+    private readonly byte[] _record = new byte[MediaLimits.MaxPlaintext];
     private long _probeOffsetNs = Silent;
 
     public ScriptedHost(IDatagramSocket socket, SocketAddress client, IDeviceKey key)
@@ -644,110 +660,168 @@ internal sealed class ScriptedHost : IDisposable
     // Seals plaintext on the connection the client opened.
     public void Raw(ReadOnlySpan<byte> plaintext) => _raw.Sealed(plaintext);
 
-    public void Accept(uint id, StreamParameters parameters) =>
-        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteAccept(_buffer, id, parameters)));
+    public void Accept(StreamParameters parameters) =>
+        Record(RecordKind.StreamAccept, MediaWriter.WriteRecord(_buffer, RecordKind.StreamAccept, parameters));
 
-    public void Busy(uint id, BusyReason reason) => Raw(_buffer.AsSpan(0, SkeletonWriter.WriteBusy(_buffer, id, reason)));
+    public void Busy(BusyReason reason) =>
+        Record(RecordKind.StreamBusy, MediaWriter.WriteRecord(_buffer, RecordKind.StreamBusy, reason));
 
-    public void End(uint id, uint framesSent, uint ringDrops) =>
-        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteEnd(_buffer, id, framesSent, ringDrops, 0, EndReason.Done)));
+    public void End(uint framesSent, uint ringDrops) =>
+        Record(
+            RecordKind.StreamEnd,
+            MediaWriter.WriteRecord(_buffer, RecordKind.StreamEnd, framesSent, ringDrops, 0, 0, EndReason.Done)
+        );
 
-    public void Timing(uint id, uint frame, long captureNs, long encodedNs, long sentNs) =>
-        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteTiming(_buffer, id, frame, (ulong)captureNs, (ulong)encodedNs, (ulong)sentNs)));
+    // A record only a client sends, which the client counts and drops.
+    public void Bye() => Record(RecordKind.Bye, MediaWriter.WriteRecord(_buffer, RecordKind.Bye));
 
-    public void ProbeReply(uint id, uint sequence, ulong t1, ulong t2, ulong t3) =>
-        Raw(_buffer.AsSpan(0, SkeletonWriter.WriteProbeReply(_buffer, id, sequence, t1, t2, t3)));
+    public void Timing(uint frame, long captureNs, long encodedNs, long sentNs) =>
+        Raw(_buffer.AsSpan(0, MediaWriter.WriteTiming(_buffer, frame, TimingOutcome.Sent, captureNs, encodedNs, sentNs)));
+
+    public void ProbeReply(uint sequence, long t1, long t2, long t3) =>
+        Raw(_buffer.AsSpan(0, MediaWriter.WriteProbeReply(_buffer, sequence, t1, t2, t3)));
 
     // With an offset, the receive thread answers each Probe at once with t2 = t3 = t1 + the offset; null stops it.
     public void AnswerProbes(long? offsetNs) => Volatile.Write(ref _probeOffsetNs, offsetNs ?? Silent);
 
-    public void Frame(uint id, uint number, StreamParameters parameters, int? corruptByte = null)
+    // One reference frame as the host's packetiser writes it: frame 0 a key frame, every other a delta over the frame
+    // before it.
+    public void Frame(uint number, int? corruptByte = null)
     {
-        var frame = new byte[parameters.FrameBytes];
-        SyntheticPattern.Fill(number, parameters.Width, parameters.Height, frame);
-        if (corruptByte is int at)
+        foreach (byte[] packet in SecureRawHost.FramePackets(number, corruptByte))
         {
-            frame[at] ^= 0xFF;
+            Raw(packet);
         }
 
-        for (int i = 0; i < Fragmenter.Count(frame.Length); i++)
-        {
-            Raw(_buffer.AsSpan(0, Fragmenter.Write(_buffer, id, number, frame, i)));
-        }
+        Thread.Sleep(FrameGap);
     }
 
-    public int Count(MessageType type)
-    {
-        lock (_gate)
-        {
-            return _received.Count(r => r.Type == type);
-        }
-    }
+    public int Count(MediaType type) => All(type).Count;
 
-    public List<Received> All(MessageType type)
+    public int Count(RecordKind kind) => All(kind).Count;
+
+    public List<Received> All(MediaType type)
     {
         lock (_gate)
         {
-            return [.. _received.Where(r => r.Type == type)];
+            return [.. _received.Where(r => r.Record is null && r.Type == type)];
         }
     }
 
-    public List<long> Times(MessageType type)
+    public List<Received> All(RecordKind kind)
     {
         lock (_gate)
         {
-            return [.. _received.Where(r => r.Type == type).Select(r => r.At)];
+            return [.. _received.Where(r => r.Record == kind)];
         }
     }
 
-    public Received WaitFor(MessageType type, TimeSpan timeout, int nth = 1)
+    public List<long> Times(MediaType type) => [.. All(type).Select(r => r.At)];
+
+    public Received WaitFor(MediaType type, TimeSpan timeout, int nth = 1) => WaitFor(() => All(type), $"{type}", timeout, nth);
+
+    public Received WaitFor(RecordKind kind, TimeSpan timeout, int nth = 1) => WaitFor(() => All(kind), $"{kind}", timeout, nth);
+
+    public void Dispose() => _raw.Dispose();
+
+    private static Received WaitFor(Func<List<Received>> all, string what, TimeSpan timeout, int nth)
     {
         var watch = Stopwatch.StartNew();
         while (true)
         {
-            lock (_gate)
+            List<Received> found = all();
+            if (found.Count >= nth)
             {
-                Received[] found = [.. _received.Where(r => r.Type == type)];
-                if (found.Length >= nth)
-                {
-                    return found[nth - 1];
-                }
+                return found[nth - 1];
             }
 
             if (watch.Elapsed > timeout)
             {
-                Assert.Fail($"the host did not receive {type} #{nth}");
+                Assert.Fail($"the host did not receive {what} #{nth}");
             }
 
             Thread.Sleep(5);
         }
     }
 
-    public void Dispose() => _raw.Dispose();
+    // The record MediaWriter left in the buffer goes on the control stream, and what the stream has due goes out.
+    private void Record(RecordKind kind, int written)
+    {
+        List<byte[]> due;
+        lock (_controlGate)
+        {
+            Assert.True(_control.Enqueue(kind, _buffer.AsSpan(RecordHeaderBytes, written - RecordHeaderBytes)));
+            due = Due();
+        }
+
+        Send(due);
+    }
+
+    // Under the control gate: new records, resends and acknowledgements that are due now. They are sent after the gate
+    // is released, since the receive thread takes it while it holds the raw host's own lock.
+    private List<byte[]> Due()
+    {
+        var due = new List<byte[]>();
+        var plaintext = new byte[MediaLimits.MaxPlaintext];
+        while (_control.TryWrite(Stopwatch.GetTimestamp(), plaintext, out int length))
+        {
+            due.Add(plaintext[..length]);
+        }
+
+        return due;
+    }
+
+    private void Send(List<byte[]> plaintexts)
+    {
+        foreach (byte[] plaintext in plaintexts)
+        {
+            Raw(plaintext);
+        }
+    }
 
     private void Handle(ReadOnlySpan<byte> plaintext, long at)
     {
-        if (SkeletonParser.Parse(plaintext, out SkeletonMessage message) != Rejection.None)
+        if (MediaParser.Parse(plaintext, out MediaMessage message) != MediaRejection.None)
         {
             return;
         }
 
         // Answered before it is recorded, so a test that saw the Probe knows its reply is already sent.
         long offset = Volatile.Read(ref _probeOffsetNs);
-        if (message.Type == MessageType.Probe && offset != Silent)
+        if (message.Type == MediaType.Probe && offset != Silent)
         {
-            ulong t = message.T1 + (ulong)offset;
-            Raw(
-                _replyBuffer.AsSpan(
-                    0,
-                    SkeletonWriter.WriteProbeReply(_replyBuffer, message.Session, message.ProbeSequence, message.T1, t, t)
-                )
-            );
+            long t = message.T1 + offset;
+            Raw(_replyBuffer.AsSpan(0, MediaWriter.WriteProbeReply(_replyBuffer, message.Sequence, message.T1, t, t)));
         }
 
+        var records = new List<RecordKind>();
+        List<byte[]> due;
+        lock (_controlGate)
+        {
+            if (message.Type == MediaType.Control)
+            {
+                _control.OnControl(message, at);
+                while (_control.TryTakeRecord(_record, out RecordKind kind, out _))
+                {
+                    records.Add(kind);
+                }
+            }
+
+            due = Due();
+        }
+
+        Send(due);
         lock (_gate)
         {
-            _received.Add(new Received(message.Type, message.Session, at, message.ProbeSequence, message.T1));
+            if (message.Type != MediaType.Control)
+            {
+                _received.Add(new Received(message.Type, null, at, message.Sequence, message.T1));
+            }
+
+            foreach (RecordKind kind in records)
+            {
+                _received.Add(new Received(MediaType.Control, kind, at, 0, 0));
+            }
         }
     }
 }

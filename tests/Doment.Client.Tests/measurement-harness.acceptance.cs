@@ -5,11 +5,11 @@ using System.Text;
 using System.Text.Json;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -26,11 +26,6 @@ public sealed class MeasurementHarnessAcceptance
     private static readonly IPEndPoint HostAddress = new(IPAddress.Parse("10.0.0.1"), 9300);
     private static readonly IPEndPoint ClientAddress = new(IPAddress.Parse("10.0.0.2"), 40001);
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
-
-    private const byte Hello = 1;
-    private const byte Fragment = 4;
-    private const byte Timing = 8;
-    private const byte Probe = 9;
 
     private sealed class Log : TextWriter
     {
@@ -167,9 +162,9 @@ public sealed class MeasurementHarnessAcceptance
             );
     }
 
-    private sealed class RefusingSink(StreamParameters accepted, uint refuse) : IFrameSink
+    private sealed class RefusingSink(uint refuse) : IFrameSink
     {
-        private readonly VerifyingSink _inner = new(accepted);
+        private readonly ReferenceSink _inner = new();
 
         public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes) =>
             frameNumber != refuse && _inner.Frame(frameNumber, bytes);
@@ -218,7 +213,7 @@ public sealed class MeasurementHarnessAcceptance
                 socket,
                 _relay is null ? HostAddress : SecureRelay.Address,
                 parameters,
-                sink ?? new VerifyingSink(parameters),
+                sink ?? new ReferenceSink(),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -471,7 +466,7 @@ public sealed class MeasurementHarnessAcceptance
             {
                 using var pair = new Pair(Links());
                 var media = new Media(parameters);
-                return (pair.RunClient(parameters, media, new RefusingSink(parameters, 5)), media);
+                return (pair.RunClient(parameters, media, new RefusingSink(5)), media);
             }
 
             case 3:
@@ -564,20 +559,17 @@ public sealed class MeasurementHarnessAcceptance
     {
         var parameters = new StreamParameters(150, 60, 64, 64);
         using var pair = new Pair(Links());
-        // Frame 12 loses every fragment but keeps its Timing; frames 20 to 25 lose their Timing; frame 7 fails to decode.
+        // Frame 12 loses every Media packet but keeps its Timing; frames 20 to 25 lose their Timing; frame 7 fails to
+        // decode.
         pair.Drop(
             HostAddress,
             ClientAddress,
             (d, _) =>
-            {
-                if (d.Length < 12)
-                {
-                    return false;
-                }
-
-                uint frame = (uint)((d[8] << 24) | (d[9] << 16) | (d[10] << 8) | d[11]);
-                return (d[3] == Fragment && frame == 12) || (d[3] == Timing && frame is >= 20 and <= 25);
-            }
+                MediaParser.Parse(d, out MediaMessage message) == MediaRejection.None
+                && (
+                    (message.Type == MediaType.Media && message.Frame == 12)
+                    || (message.Type == MediaType.Timing && message.Frame is >= 20 and <= 25)
+                )
         );
         var media = new Media(parameters, decoderFaults: new CodecFaults { InvalidDataFrom = 7, InvalidDataTo = 7 });
 
@@ -707,7 +699,14 @@ public sealed class MeasurementHarnessAcceptance
         Assert.Equal(6, result.ExitCode);
         AssertDecodeOrPresentSums(result);
         Assert.Equal(0, result.Report.Timeline.Shown);
-        Assert.True(result.Report.Timeline.DecodeFailed >= 100, $"decodeFailed {result.Report.Timeline.DecodeFailed}");
+        // The decoder refuses three frames and no frame after them; a frame whose reference was never decoded is not
+        // given to it (media transport spec, section 4).
+        long undecoded = result.Report.Timeline.DecodeFailed + result.ReferenceLost;
+        Assert.True(result.Report.Timeline.DecodeFailed >= 3, $"decodeFailed {result.Report.Timeline.DecodeFailed}");
+        Assert.True(
+            undecoded >= 100,
+            $"decodeFailed {result.Report.Timeline.DecodeFailed}, referenceLost {result.ReferenceLost}"
+        );
         Assert.Equal(result.Report.Timeline.Captured - result.Report.Timeline.LostInNetwork, result.Report.Timeline.DecodeFailed);
     }
 
@@ -942,130 +941,26 @@ public sealed class MeasurementHarnessAcceptance
     // ---------------------------------------------------------------------------------------------------------
     // A10 and A11 against a scripted host
 
-    private sealed class ScriptedHost : IDisposable
-    {
-        private readonly IDatagramSocket _socket;
-        private readonly SocketAddress _client = ClientAddress.Serialize();
-        private readonly Thread _receiver;
-        private readonly Lock _gate = new();
-        private readonly List<(long At, uint Sequence, ulong T1)> _probes = [];
-        private volatile bool _disposed;
-        private long _acceptedAt;
-        private int _genuine;
-        private uint _clientSession;
-
-        public ScriptedHost(IDatagramSocket socket, StreamParameters parameters, long probeOffsetNs, bool forge)
-        {
-            _socket = socket;
-            _receiver = new Thread(() => Receive(parameters, probeOffsetNs, forge)) { IsBackground = true };
-            _receiver.Start();
-        }
-
-        public long AcceptedAt => Volatile.Read(ref _acceptedAt);
-
-        public int Genuine => Volatile.Read(ref _genuine);
-
-        public uint ClientSession => Volatile.Read(ref _clientSession);
-
-        public List<(long At, uint Sequence, ulong T1)> Probes()
-        {
-            lock (_gate)
-            {
-                return [.. _probes];
-            }
-        }
-
-        public void Send(ReadOnlySpan<byte> datagram) => _socket.Send(datagram, _client);
-
-        public void Dispose()
-        {
-            _disposed = true;
-            _receiver.Join();
-            _socket.Dispose();
-        }
-
-        private void Receive(StreamParameters parameters, long offset, bool forge)
-        {
-            var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
-            var reply = new byte[SkeletonLimits.MaxDatagram];
-            var from = new SocketAddress(AddressFamily.InterNetwork);
-            uint? sessionOfClient = null;
-            while (!_disposed)
-            {
-                if (!_socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(10), out int length))
-                {
-                    continue;
-                }
-
-                long at = Stopwatch.GetTimestamp();
-                if (length < 8 || buffer[3] != Hello && buffer[3] != Probe)
-                {
-                    continue;
-                }
-
-                uint id = (uint)((buffer[4] << 24) | (buffer[5] << 16) | (buffer[6] << 8) | buffer[7]);
-                if (buffer[3] == Hello)
-                {
-                    sessionOfClient = id;
-                    Volatile.Write(ref _clientSession, id);
-                    Volatile.Write(ref _acceptedAt, at);
-                    Send(reply.AsSpan(0, SkeletonWriter.WriteAccept(reply, id, parameters)));
-                    continue;
-                }
-
-                if (sessionOfClient is null || length != 20)
-                {
-                    continue;
-                }
-
-                uint sequence = (uint)((buffer[8] << 24) | (buffer[9] << 16) | (buffer[10] << 8) | buffer[11]);
-                ulong t1 = 0;
-                for (int i = 0; i < 8; i++)
-                {
-                    t1 = (t1 << 8) | buffer[12 + i];
-                }
-
-                lock (_gate)
-                {
-                    _probes.Add((at, sequence, t1));
-                }
-
-                // The host's clock reads `offset` ahead of the client's; the answer takes no time at the host.
-                ulong host = (ulong)((long)t1 + offset);
-                Send(reply.AsSpan(0, SkeletonWriter.WriteProbeReply(reply, id, sequence, t1, host, host)));
-                Interlocked.Increment(ref _genuine);
-                if (forge && sequence == 1)
-                {
-                    // A repeated reply for sequence 1, and replies for sequences never published: each would win
-                    // the lowest-round-trip filter (a negative round trip) and move the estimate by seconds.
-                    ulong skewed = host + 3_000_000_000UL;
-                    Send(reply.AsSpan(0, SkeletonWriter.WriteProbeReply(reply, id, 1, t1, skewed, skewed + 10_000_000_000UL)));
-                    Send(reply.AsSpan(0, SkeletonWriter.WriteProbeReply(reply, id, 9999, t1, skewed, skewed + 10_000_000_000UL)));
-                    Send(
-                        reply.AsSpan(0, SkeletonWriter.WriteProbeReply(reply, id, 500, 12345, skewed, skewed + 10_000_000_000UL))
-                    );
-                }
-            }
-        }
-    }
-
     private sealed class ScriptedRun : IDisposable
     {
         private readonly SimulatedDatagramNetwork _network = new();
         private readonly IDatagramSocket _clientSocket;
         private readonly CancellationTokenSource _interrupt = new();
         private readonly Thread _thread;
+        private readonly StreamParameters _parameters;
+        private readonly long _probeOffsetNs;
+        private readonly bool _forge;
         private ClientResult? _result;
 
+        // The host's clock reads `probeOffsetNs` ahead of the client's, and its answer to a Probe takes no time.
         public ScriptedRun(StreamParameters parameters, long probeOffsetNs, bool forge)
         {
+            _parameters = parameters;
+            _probeOffsetNs = probeOffsetNs;
+            _forge = forge;
             var keys = new PairedKeys();
-            Host = new ScriptedHost(
-                new SealedHostSocket(_network.Open(HostAddress), ClientAddress.Serialize(), keys.Host),
-                parameters,
-                probeOffsetNs,
-                forge
-            );
+            Host = new ScriptedHost(_network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
+            Host.AnswerProbes(probeOffsetNs);
             _clientSocket = _network.Open(ClientAddress);
             var media = new Media(parameters);
             var client = new ClientSession(
@@ -1086,14 +981,28 @@ public sealed class MeasurementHarnessAcceptance
 
         public ScriptedHost Host { get; }
 
+        public long AcceptedAt { get; private set; }
+
+        // Every Probe the host has received was answered once with its own sequence.
+        public int Genuine => Host.Count(MediaType.Probe);
+
         public void WaitAccepted()
         {
-            var watch = Stopwatch.StartNew();
-            while (Host.AcceptedAt == 0)
+            Host.WaitFor(RecordKind.StreamRequest, TimeSpan.FromSeconds(10));
+            AcceptedAt = Stopwatch.GetTimestamp();
+            Host.Accept(_parameters);
+            if (!_forge)
             {
-                Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), "the client never sent a Hello");
-                Thread.Sleep(2);
+                return;
             }
+
+            // A repeated reply for the first Probe, and replies for sequences never published: each would win the
+            // lowest-round-trip filter (a negative round trip) and move the estimate by seconds.
+            Received probe = Host.WaitFor(MediaType.Probe, TimeSpan.FromSeconds(10));
+            long skewed = probe.T1 + _probeOffsetNs + 3_000_000_000;
+            Host.ProbeReply(probe.Sequence, probe.T1, skewed, skewed + 10_000_000_000);
+            Host.ProbeReply(9999, probe.T1, skewed, skewed + 10_000_000_000);
+            Host.ProbeReply(500, 12345, skewed, skewed + 10_000_000_000);
         }
 
         public ClientResult Finish()
@@ -1114,27 +1023,16 @@ public sealed class MeasurementHarnessAcceptance
 
     private static long ClientNs() => Nanoseconds.FromTicks(SystemClock.Instance.Now, SystemClock.Instance.Frequency);
 
-    private static void SendFrame(ScriptedHost host, uint session, uint number, long hostOffset)
+    private static void SendFrame(ScriptedHost host, uint number, long hostOffset)
     {
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        byte[] payload = [1, 2, 3, 4];
-        host.Send(buffer.AsSpan(0, SkeletonWriter.WriteFragment(buffer, session, number, 4, 0, 1, payload)));
+        host.Frame(number);
         long now = ClientNs() + hostOffset;
-        host.Send(
-            buffer.AsSpan(
-                0,
-                SkeletonWriter.WriteTiming(
-                    buffer,
-                    session,
-                    number,
-                    (ulong)(now - 2_000_000),
-                    (ulong)(now - 1_000_000),
-                    (ulong)now
-                )
-            )
-        );
+        host.Timing(number, now - 2_000_000, now - 1_000_000, now);
     }
 
+    // Superseded by the media transport spec, section 12: the media format has no `frame-number` rejection. A Timing
+    // for a frame at or above the accepted count joins no frame and is not counted as received; the Timing the parser
+    // rejects is the one whose outcome is above 3, counted as `timing-outcome`.
     [Fact]
     public void a10_a_timing_with_a_frame_number_at_or_above_the_accepted_count_is_rejected_as_frame_number_and_counted()
     {
@@ -1142,18 +1040,24 @@ public sealed class MeasurementHarnessAcceptance
         using var run = new ScriptedRun(parameters, 0, forge: false);
         run.WaitAccepted();
         var buffer = new byte[64];
-        uint id = run.Host.ClientSession;
-        run.Host.Send(buffer.AsSpan(0, SkeletonWriter.WriteTiming(buffer, id, 10, 1, 2, 3)));
-        run.Host.Send(buffer.AsSpan(0, SkeletonWriter.WriteTiming(buffer, id, 4_000_000, 1, 2, 3)));
-        run.Host.Send(buffer.AsSpan(0, SkeletonWriter.WriteTiming(buffer, id, 3, 1, 2, 3)));
+        run.Host.Timing(10, 1, 2, 3);
+        run.Host.Timing(4_000_000, 1, 2, 3);
+        foreach (byte outcome in new byte[] { 4, 255 })
+        {
+            int length = MediaWriter.WriteTiming(buffer, 3, TimingOutcome.Sent, 1, 2, 3);
+            buffer[8] = outcome;
+            run.Host.Raw(buffer.AsSpan(0, length));
+        }
+
+        run.Host.Timing(3, 1, 2, 3);
         Thread.Sleep(300);
-        run.Host.Send(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id, 0, 0, 0, EndReason.Done)));
+        run.Host.End(0, 0);
 
         ClientResult result = run.Finish();
 
-        Assert.Contains(result.Rejected, p => p.Key == "frame-number" && p.Value == 2);
+        Assert.Contains(result.Rejected, p => p.Key == "timing-outcome" && p.Value == 2);
         Assert.Equal(1, Long(ReportOf(result), "timingsReceived"));
-        Assert.Equal(2, Long(ReportOf(result).GetProperty("rejected"), "frame-number"));
+        Assert.Equal(2, Long(ReportOf(result).GetProperty("rejected"), "timing-outcome"));
     }
 
     [Fact]
@@ -1170,19 +1074,17 @@ public sealed class MeasurementHarnessAcceptance
             Thread.Sleep(10);
         }
 
-        long acceptedAt = run.Host.AcceptedAt;
-        int inFirstSecond = run.Host.Probes().Count(p => (p.At - acceptedAt) / (double)Stopwatch.Frequency <= 1.0);
+        long acceptedAt = run.AcceptedAt;
+        int inFirstSecond = run.Host.All(MediaType.Probe).Count(p => (p.At - acceptedAt) / (double)Stopwatch.Frequency <= 1.0);
         Assert.InRange(inFirstSecond, 4, 6);
 
-        uint id = run.Host.ClientSession;
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
         for (uint frame = 0; frame < 60; frame++)
         {
-            SendFrame(run.Host, id, frame, offset);
+            SendFrame(run.Host, frame, offset);
             Thread.Sleep(50);
         }
 
-        run.Host.Send(buffer.AsSpan(0, SkeletonWriter.WriteEnd(buffer, id, 60, 0, 0, EndReason.Done)));
+        run.Host.End(60, 0);
         ClientResult result = run.Finish();
 
         JsonElement clock = ReportOf(result).GetProperty("clock");
@@ -1192,7 +1094,7 @@ public sealed class MeasurementHarnessAcceptance
         Assert.True(bound < 50_000_000, $"bound {bound}");
         Assert.True(Long(clock, "probesSent") >= 5);
         long answered = Long(clock, "probesAnswered");
-        Assert.InRange(answered, run.Host.Genuine - 2, run.Host.Genuine);
+        Assert.InRange(answered, run.Genuine - 2, run.Genuine);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -1209,14 +1111,15 @@ public sealed class MeasurementHarnessAcceptance
         var endpoint = new HostEndpoint(hostSocket, Links(), SystemClock.Instance, log, keys.HostSecurity());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
-        var parameters = new StreamParameters(1500, 120, 64, 64);
+        // A fixed rate: a `rate` line, which the sender thread writes when the target moves, is not steady state.
+        var parameters = new StreamParameters(1500, 120, 64, 64, 8000, 8000);
         using UdpDatagramSocket clientSocket = UdpDatagramSocket.Open(null);
         var media = new Media(parameters);
         var session = new ClientSession(
             clientSocket,
             hostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,

@@ -1,5 +1,6 @@
 using Doment.Core.Seams;
 using Doment.Core.Tests;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation.Tests;
 
@@ -17,6 +18,9 @@ public sealed class A7EncoderContract : VideoEncoderContract, IDisposable
 
     public void Dispose() => _capture.Dispose();
 
+    // A new encoder's first frame is a key frame: four deltas of 20,000 kbit/s at 60 fps, 41,666 bytes each.
+    protected override int FrameBytes => 4 * 41_666;
+
     protected override IVideoEncoder CreateEncoder() => new SimulatedEncoder(_clock, TimeSpan.Zero);
 
     protected override CapturedFrame NextFrame()
@@ -29,18 +33,22 @@ public sealed class A7EncoderContract : VideoEncoderContract, IDisposable
 /// <summary>The abstract decoder contract against the simulated decoder (A7).</summary>
 public sealed class A7DecoderContract : VideoDecoderContract
 {
-    private readonly byte[] _bitstream = new byte[64 * 64 * 4];
+    private readonly byte[] _bitstream = new byte[1024];
 
     protected override IVideoDecoder CreateDecoder() =>
         new SimulatedDecoder(new ManualClock(), TimeSpan.Zero, new SimulatedVideoFamily());
 
-    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber) => _bitstream;
+    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
+    }
 }
 
 /// <summary>The abstract presenter contract, with its two-thread case, against the simulated family (A7).</summary>
 public sealed class A7PresenterContract : FramePresenterContract
 {
-    private readonly byte[] _bitstream = new byte[64 * 64 * 4];
+    private readonly byte[] _bitstream = new byte[1024];
 
     protected override PresenterFamily CreateFamily(IMonotonicClock clock)
     {
@@ -52,7 +60,11 @@ public sealed class A7PresenterContract : FramePresenterContract
         );
     }
 
-    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber) => _bitstream;
+    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
+    }
 }
 
 /// <summary>
@@ -66,7 +78,13 @@ public sealed class MeasurementHarnessAcceptance
     private const long T = 20_000;
     private static readonly VideoFormat Format = new(64, 64, 60);
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(2);
-    private static readonly byte[] Bitstream = new byte[64 * 64 * 4];
+
+    private static byte[] Reference(uint frameNumber)
+    {
+        var bitstream = new byte[1024];
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, bitstream);
+        return bitstream;
+    }
 
     private sealed class Rig : IDisposable
     {
@@ -90,7 +108,7 @@ public sealed class MeasurementHarnessAcceptance
         public void SubmitAt(long tick, uint frame)
         {
             Clock.WaitUntil(tick, CancellationToken.None);
-            Assert.Equal(CodecStatus.Ok, Decoder.Decode(frame, Bitstream, out DecodedFrame decoded));
+            Assert.Equal(CodecStatus.Ok, Decoder.Decode(frame, Reference(frame), out DecodedFrame decoded));
             Presenter.Submit(in decoded);
         }
 
@@ -250,7 +268,8 @@ public sealed class MeasurementHarnessAcceptance
         Assert.Equal(CaptureStatus.Ok, capture.Start(new CaptureFormat(64, 64, 60)));
         using var encoder = new SimulatedEncoder(clock, TimeSpan.FromMilliseconds(4));
         Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
-        var destination = new byte[64 * 64 * 4];
+        // The first frame is a key frame: four deltas of 20,000 kbit/s at 60 fps, 41,666 bytes each.
+        var destination = new byte[4 * 41_666];
 
         for (int i = 0; i < 3; i++)
         {
@@ -260,7 +279,7 @@ public sealed class MeasurementHarnessAcceptance
             Assert.Equal(CodecStatus.Ok, encoder.Encode(in frame, destination, out int written));
 
             Assert.Equal(began + 4_000, clock.Now);
-            Assert.Equal(64 * 64 * 4, written);
+            Assert.Equal(i == 0 ? 4 * 41_666 : 41_666, written);
         }
     }
 
@@ -275,7 +294,7 @@ public sealed class MeasurementHarnessAcceptance
         {
             long began = clock.Now;
 
-            Assert.Equal(CodecStatus.Ok, decoder.Decode(n, Bitstream, out DecodedFrame frame));
+            Assert.Equal(CodecStatus.Ok, decoder.Decode(n, Reference(n), out DecodedFrame frame));
 
             Assert.Equal(began + 2_000, clock.Now);
             Assert.Equal(n, frame.FrameNumber);

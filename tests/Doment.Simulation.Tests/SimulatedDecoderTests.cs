@@ -7,12 +7,16 @@ namespace Doment.Simulation.Tests;
 
 public sealed class SimulatedDecoderContract : VideoDecoderContract
 {
-    private readonly byte[] _bitstream = new byte[64 * 64 * 4];
+    private readonly byte[] _bitstream = new byte[1024];
 
     protected override IVideoDecoder CreateDecoder() =>
         new SimulatedDecoder(new ManualClock(), TimeSpan.Zero, new SimulatedVideoFamily());
 
-    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber) => _bitstream;
+    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
+    }
 }
 
 public sealed class SimulatedDecoderCases
@@ -20,7 +24,7 @@ public sealed class SimulatedDecoderCases
     private static readonly VideoFormat Format = new(64, 64, 60);
     private readonly ManualClock _clock = new();
     private readonly SimulatedVideoFamily _family = new();
-    private readonly byte[] _bitstream = new byte[64 * 64 * 4];
+    private readonly byte[] _bitstream = new byte[1024];
 
     [Fact]
     public void DecodeTakesProcessingTimeAndKeepsTheFrameNumber()
@@ -29,7 +33,7 @@ public sealed class SimulatedDecoderCases
         Assert.Equal(CodecStatus.Ok, decoder.Start(Format));
         long began = _clock.Now;
 
-        Assert.Equal(CodecStatus.Ok, decoder.Decode(42, _bitstream, out var frame));
+        Assert.Equal(CodecStatus.Ok, decoder.Decode(42, Reference(42), out var frame));
 
         Assert.Equal(began + 3_000, _clock.Now);
         Assert.Equal(42u, frame.FrameNumber);
@@ -41,8 +45,9 @@ public sealed class SimulatedDecoderCases
     [Theory]
     [InlineData(0)]
     [InlineData(64 * 64 * 4 - 1)]
+    [InlineData(64 * 64 * 4)]
     [InlineData(64 * 64 * 4 + 1)]
-    public void WrongLengthIsInvalidData(int length)
+    public void ABitstreamThatIsNoReferenceFrameIsInvalidData(int length)
     {
         using var decoder = new SimulatedDecoder(_clock, TimeSpan.Zero, _family);
         Assert.Equal(CodecStatus.Ok, decoder.Start(Format));
@@ -72,7 +77,7 @@ public sealed class SimulatedDecoderCases
         changed[^1] ^= 1;
         Assert.Equal(CodecStatus.InvalidData, decoder.Decode(5, changed, out _));
 
-        Assert.Equal(CodecStatus.Ok, decoder.Decode(5, _bitstream, out _));
+        Assert.Equal(CodecStatus.Ok, decoder.Decode(5, reference, out _));
     }
 
     [Fact]
@@ -154,7 +159,7 @@ public sealed class SimulatedDecoderCases
 
         for (uint n = 0; n < 3; n++)
         {
-            Assert.Equal(CodecStatus.Ok, decoder.Decode(n, _bitstream, out var frame));
+            Assert.Equal(CodecStatus.Ok, decoder.Decode(n, Reference(n), out var frame));
             Assert.Equal(n, _family.Released);
             decoder.Release(frame);
             Assert.Equal(n + 1, _family.Released);
@@ -163,11 +168,17 @@ public sealed class SimulatedDecoderCases
 
     private CodecStatus Decode(SimulatedDecoder decoder, uint frameNumber)
     {
-        CodecStatus status = decoder.Decode(frameNumber, _bitstream, out var frame);
+        CodecStatus status = decoder.Decode(frameNumber, Reference(frameNumber), out var frame);
         if (status == CodecStatus.Ok)
         {
             decoder.Release(frame);
         }
         return status;
+    }
+
+    private byte[] Reference(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
     }
 }

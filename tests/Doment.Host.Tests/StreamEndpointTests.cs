@@ -9,7 +9,6 @@ using Doment.Core.Transport;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -90,7 +89,8 @@ public sealed class StreamEndpointTests
         rig.Open(Rig.Client(1)).Send(udp.Seal(buffer.AsSpan(0, keepalive)), reserved: true);
 
         // Wire format 0 does not run over TCP: its Hello starts no session.
-        tcp.Send(buffer.AsSpan(0, SkeletonWriter.WriteHello(buffer, 1, Short)));
+        // Magic, version 0, type 1 (Hello), session 1, then frames 10, 30 fps, 64 x 64.
+        tcp.Send([0x44, 0x4D, 0, 1, 0, 0, 0, 1, 0, 0, 0, 10, 0, 30, 0, 64, 0, 64]);
 
         // The reply to a Probe sent once all three have arrived shows the host has read them.
         Thread.Sleep(50);

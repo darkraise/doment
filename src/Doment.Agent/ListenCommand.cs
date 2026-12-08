@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using Doment.Core;
+using Doment.Core.TestStream;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Platform.Linux;
@@ -97,7 +98,7 @@ internal static class ListenCommand
         var screen = new SimulatedScreen(SystemClock.Instance);
         return new InProcessWorkerLink(
             () => new SimulatedCapture(screen),
-            () => new SimulatedEncoder(screen.Clock, encode),
+            () => new ReferenceEncoder(screen.Clock, encode),
             screen.Clock
         );
     }

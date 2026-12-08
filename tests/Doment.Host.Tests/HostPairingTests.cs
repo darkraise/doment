@@ -6,7 +6,6 @@ using Doment.Core.Security;
 using Doment.Core.Transport;
 using Doment.Protocol.Control;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Host.Tests;

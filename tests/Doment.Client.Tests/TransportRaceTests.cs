@@ -644,7 +644,6 @@ public sealed partial class TransportRaceTests
                 keys.ClientSecurity()
             )
             {
-                WireFormat0 = false,
                 Transport = choice,
                 OpenTcp = interrupt =>
                 {

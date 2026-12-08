@@ -3,21 +3,21 @@ using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.TestStream;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Worker.Tests;
 
 public sealed class MediaWorkerTests
 {
-    private const int SmallBytes = 64 * 64 * 4;
+    // A key frame at 20,000 kbit/s and 60 fps: four deltas of 41,666 bytes.
+    private const int SmallBytes = 4 * 41_666;
     private static readonly CaptureFormat Small = new(64, 64, 60);
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
 
     [Fact]
     public void StopAfterDisposeIsHarmless()
     {
-        using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(8, SmallBytes);
         var screen = new SimulatedScreen(new ManualClock());
         var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
@@ -39,7 +39,7 @@ public sealed class MediaWorkerTests
     [Fact]
     public void PublishesRequestedFrames()
     {
-        using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(8, SmallBytes);
         var screen = new SimulatedScreen(new ManualClock());
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
@@ -64,7 +64,7 @@ public sealed class MediaWorkerTests
     public void RecreatesAfterDeviceLost()
     {
         // A ring that holds the whole stream: no frame is dropped, so every number on both sides of the loss arrives.
-        using var ring = new MediaRing(32, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(32, SmallBytes);
         var screen = new SimulatedScreen(new ManualClock(), new ScreenFaults(LoseDeviceOnceAt: 10));
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
@@ -91,7 +91,7 @@ public sealed class MediaWorkerTests
     [InlineData("StartUnavailable")]
     public void EndReasons(string fault)
     {
-        using var ring = new MediaRing(8, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(8, SmallBytes);
         switch (fault)
         {
             case "LoseDeviceAlways":
@@ -183,7 +183,7 @@ public sealed class MediaWorkerTests
     public void EncodesIntoSlots()
     {
         var clock = new ManualClock();
-        using var ring = new MediaRing(32, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(32, SmallBytes);
         var screen = new SimulatedScreen(clock);
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
@@ -200,7 +200,7 @@ public sealed class MediaWorkerTests
         var taken = new List<uint>();
         while (ring.Take(Generous, CancellationToken.None, out var lease) == RingTake.Lease)
         {
-            Assert.True(SyntheticPattern.Verify(lease.FrameNumber, Small.Width, Small.Height, lease.Bytes));
+            Assert.True(ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes));
             Assert.Equal(Due(lease.FrameNumber), lease.CaptureTicks);
             Assert.True(
                 lease.EncodedTicks >= lease.CaptureTicks + processing,
@@ -250,7 +250,7 @@ public sealed class MediaWorkerTests
             _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, null),
         };
         uint frames = fault == "InvalidData" ? 200u : 30u;
-        using var ring = new MediaRing(fault == "InvalidData" ? 8 : 32, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(fault == "InvalidData" ? 8 : 32, SmallBytes);
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
             Encoders(clock, faults),
@@ -306,7 +306,7 @@ public sealed class MediaWorkerTests
             : new SimulatedScreen(clock);
         var losses = new HashSet<long>(captureLossBetween ? [9, 11] : [3, 6, 9]);
         int lossCount = losses.Count;
-        using var ring = new MediaRing(32, Small.Width * Small.Height * 4);
+        using var ring = new MediaRing(32, SmallBytes);
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
             () => new LosingEncoder(new SimulatedEncoder(clock, TimeSpan.Zero), losses),
@@ -356,7 +356,7 @@ public sealed class MediaWorkerTests
         for (int i = 0; i < 8; i++)
         {
             Assert.Equal(RingTake.Lease, link.Take(Generous, CancellationToken.None, out var lease));
-            Assert.True(SyntheticPattern.Verify(lease.FrameNumber, Small.Width, Small.Height, lease.Bytes));
+            Assert.True(ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes));
             held.Add(lease);
         }
 
@@ -388,7 +388,7 @@ public sealed class MediaWorkerTests
     public void WorkerLoopDoesNotAllocate()
     {
         var format = new CaptureFormat(64, 64, 120);
-        using var ring = new MediaRing(8, format.Width * format.Height * 4);
+        using var ring = new MediaRing(8, 4 * 20_833);
         var screen = new SimulatedScreen(SystemClock.Instance);
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
@@ -552,12 +552,12 @@ public sealed class MediaWorkerTests
         }
 
         // An encoder that takes no directive reports no kind: every lease is a key frame referencing itself.
-        using var plainRing = new MediaRing(8, Small.Width * Small.Height * 4);
+        using var plainRing = new MediaRing(8, SmallBytes);
         var plainScreen = new SimulatedScreen(new ManualClock());
         using var plainCapture = new GatedCapture(new SimulatedCapture(plainScreen));
         using var plain = new MediaWorker(
             () => plainCapture,
-            () => new SimulatedEncoder(plainScreen.Clock, TimeSpan.Zero),
+            () => new LosingEncoder(new SimulatedEncoder(plainScreen.Clock, TimeSpan.Zero), []),
             plainScreen.Clock,
             plainRing,
             Small,
@@ -786,7 +786,7 @@ public sealed class MediaWorkerTests
             Assert.True(lease.First);
             Assert.True(lease.Last);
             Assert.True(
-                SyntheticPattern.Verify(lease.FrameNumber, format.Width, format.Height, lease.Bytes),
+                ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes),
                 $"frame {lease.FrameNumber} differs from the pattern"
             );
             taken.Add(lease.FrameNumber);

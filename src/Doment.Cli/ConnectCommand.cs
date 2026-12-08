@@ -5,10 +5,10 @@ using System.Net;
 using Doment.Client;
 using Doment.Core;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Cli;
@@ -127,7 +127,7 @@ internal static class ConnectCommand
                 socket,
                 options.Host,
                 parameters,
-                new VerifyingSink(parameters),
+                new ReferenceSink(),
                 () => new SimulatedDecoder(SystemClock.Instance, decode, family),
                 () => new SimulatedPresenter(SystemClock.Instance, family, anchor),
                 new PresentOptions(options.RefreshHz, options.DeadlineMs),

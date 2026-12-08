@@ -1,15 +1,15 @@
 using System.Net;
 using System.Net.Sockets;
 using Doment.Core.Transport;
-using Doment.Protocol.Skeleton;
+using Doment.Protocol.Media;
 
 namespace Doment.Host.Tests;
 
 // Passes everything through to `inner`, except that the nth sent datagram of type `failOn` throws a socket error that
 // is not a loss, as UdpDatagramSocket.Send does.
-internal delegate bool DatagramType(ReadOnlySpan<byte> datagram, out MessageType type);
+internal delegate bool DatagramType(ReadOnlySpan<byte> datagram, out MediaType type);
 
-internal sealed class FailingSocket(IDatagramSocket inner, MessageType failOn, int nth) : IDatagramSocket
+internal sealed class FailingSocket(IDatagramSocket inner, MediaType failOn, int nth) : IDatagramSocket
 {
     private int _seen;
 
@@ -22,7 +22,7 @@ internal sealed class FailingSocket(IDatagramSocket inner, MessageType failOn, i
     {
         if (
             Classify is { } classify
-            && classify(datagram, out MessageType type)
+            && classify(datagram, out MediaType type)
             && type == failOn
             && Interlocked.Increment(ref _seen) == nth
         )

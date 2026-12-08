@@ -59,10 +59,7 @@ public sealed class SimulatedDecoder(
             return CodecStatus.DeviceLost;
         }
 
-        if (
-            _faults.InvalidAt(frameNumber)
-            || (bitstream.Length != _format.Width * _format.Height * 4 && !ReferenceFrames.Verify(frameNumber, bitstream))
-        )
+        if (_faults.InvalidAt(frameNumber) || !ReferenceFrames.Verify(frameNumber, bitstream))
         {
             return CodecStatus.InvalidData;
         }

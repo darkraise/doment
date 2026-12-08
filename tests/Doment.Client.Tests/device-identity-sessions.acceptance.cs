@@ -5,12 +5,12 @@ using System.Runtime.Versioning;
 using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -241,7 +241,7 @@ public sealed class DeviceIdentitySessionsClientAcceptance
                 socket,
                 HostAddress,
                 parameters,
-                new VerifyingSink(parameters),
+                new ReferenceSink(),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -311,7 +311,7 @@ public sealed class DeviceIdentitySessionsClientAcceptance
         foreach (byte[] datagram in toHost.Concat(toClient))
         {
             Assert.Contains(TypeOf(datagram), allowed);
-            Assert.NotEqual(Rejection.None, SkeletonParser.Parse(datagram, out _));
+            Assert.NotEqual(MediaRejection.None, MediaParser.Parse(datagram, out _));
         }
     }
 
@@ -529,7 +529,7 @@ public sealed class DeviceIdentitySessionsClientAcceptance
                 _clientSocket,
                 RawHostAddress,
                 Short,
-                new VerifyingSink(Short),
+                new ReferenceSink(),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -699,7 +699,7 @@ public sealed class DeviceIdentitySessionsClientAcceptance
             clientSocket,
             new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(hostAddress)).Port),
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,

@@ -1,11 +1,12 @@
 using Doment.Core.Seams;
 using Doment.Core.Tests;
+using Doment.Core.TestStream;
 
 namespace Doment.Simulation.Tests;
 
 public sealed class SimulatedPresenterContract : FramePresenterContract
 {
-    private readonly byte[] _bitstream = new byte[64 * 64 * 4];
+    private readonly byte[] _bitstream = new byte[1024];
 
     protected override PresenterFamily CreateFamily(IMonotonicClock clock)
     {
@@ -17,7 +18,11 @@ public sealed class SimulatedPresenterContract : FramePresenterContract
         );
     }
 
-    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber) => _bitstream;
+    protected override ReadOnlySpan<byte> Bitstream(uint frameNumber)
+    {
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, _bitstream);
+        return _bitstream;
+    }
 }
 
 public sealed class SimulatedPresenterCases : IDisposable
@@ -28,7 +33,6 @@ public sealed class SimulatedPresenterCases : IDisposable
     private readonly ManualClock _clock = new();
     private readonly SimulatedVideoFamily _family = new();
     private readonly SimulatedDecoder _decoder;
-    private readonly byte[] _bitstream = new byte[64 * 64 * 4];
 
     public SimulatedPresenterCases()
     {
@@ -122,7 +126,7 @@ public sealed class SimulatedPresenterCases : IDisposable
             for (uint f = 30; f < 40; f++)
             {
                 clock.WaitUntil(1_000_000 + (f - 30) * 16_667, CancellationToken.None);
-                decoder.Decode(f, _bitstream, out var frame);
+                decoder.Decode(f, Reference(f), out var frame);
                 presenter.Submit(frame);
                 Assert.Equal(PresentStatus.Ok, presenter.WaitRefresh(Generous, CancellationToken.None, out var refresh));
                 events.Add(refresh);
@@ -191,7 +195,7 @@ public sealed class SimulatedPresenterCases : IDisposable
 
     private void Submit(SimulatedPresenter presenter, uint frameNumber)
     {
-        Assert.Equal(CodecStatus.Ok, _decoder.Decode(frameNumber, _bitstream, out var frame));
+        Assert.Equal(CodecStatus.Ok, _decoder.Decode(frameNumber, Reference(frameNumber), out var frame));
         presenter.Submit(frame);
     }
 
@@ -199,5 +203,12 @@ public sealed class SimulatedPresenterCases : IDisposable
     {
         Assert.Equal(PresentStatus.Ok, presenter.WaitRefresh(Generous, CancellationToken.None, out var refresh));
         return refresh;
+    }
+
+    private static byte[] Reference(uint frameNumber)
+    {
+        var bitstream = new byte[1024];
+        ReferenceFrames.Write(frameNumber, frameNumber, FrameKind.Key, bitstream);
+        return bitstream;
     }
 }

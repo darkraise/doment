@@ -3,7 +3,6 @@ using Doment.Core.Security;
 using Doment.Protocol.Control;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Host.Tests;
@@ -11,7 +10,6 @@ namespace Doment.Host.Tests;
 [Collection(HostGroup.Name)]
 public sealed class RevokeTests
 {
-    private const uint Session = 0x0a0b0c0d;
     private static readonly TimeSpan Generous = HostPairingTests.Generous;
 
     [Fact]
@@ -44,7 +42,7 @@ public sealed class RevokeTests
         Assert.Null(reply.Cause);
         Assert.Equal(3, ClosedReceived(client));
         TimedLine close = host.Log.WaitLine(
-            l => l.StartsWith($"session {Session:x8} close ", StringComparison.Ordinal),
+            l => l.StartsWith($"session {client.ConnectionId:x8} close ", StringComparison.Ordinal),
             Generous
         );
         Assert.Contains(" end revoked ", close.Text, StringComparison.Ordinal);
@@ -99,7 +97,7 @@ public sealed class RevokeTests
         Assert.Equal("read-only file system", reply.Cause);
         Assert.Equal(3, ClosedReceived(client));
         TimedLine close = host.Log.WaitLine(
-            l => l.StartsWith($"session {Session:x8} close ", StringComparison.Ordinal),
+            l => l.StartsWith($"session {client.ConnectionId:x8} close ", StringComparison.Ordinal),
             Generous
         );
         Assert.Contains(" end revoked ", close.Text, StringComparison.Ordinal);
@@ -122,19 +120,14 @@ public sealed class RevokeTests
         return reply!;
     }
 
-    // Sends a sealed Hello for a 30-second stream and waits for its Accept.
+    // Requests a 30-second stream and waits for its StreamAccept.
     private static void StartStream(SecureRawClient client)
     {
-        var buffer = new byte[SkeletonLimits.MaxDatagram];
-        client.Send(buffer.AsSpan(0, SkeletonWriter.WriteHello(buffer, Session, new StreamParameters(900, 30, 64, 64))));
-        var plaintext = new byte[SecureLimits.MaxDatagram];
+        client.Request(new StreamParameters(900, 30, 64, 64, 8000, 8000));
         while (true)
         {
-            Assert.True(client.TryReceive(plaintext, Generous, out int length), "no Accept");
-            if (
-                SkeletonParser.Parse(plaintext.AsSpan(0, length), out SkeletonMessage message) == Rejection.None
-                && message.Type == MessageType.Accept
-            )
+            Assert.True(client.TryReceiveRecord(Generous, out ControlRecord record), "no StreamAccept");
+            if (record.Kind == RecordKind.StreamAccept)
             {
                 return;
             }

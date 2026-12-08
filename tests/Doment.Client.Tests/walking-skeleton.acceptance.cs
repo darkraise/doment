@@ -5,10 +5,10 @@ using System.Text;
 using System.Text.Json;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -30,13 +30,12 @@ public sealed class WalkingSkeletonAcceptance
     // its windows close; the budget only bounds the run (50 s at 120 fps).
     private const uint SteadyWindowFrameBudget = 6000;
 
-    private const byte Hello = 1;
-    private const byte Accept = 2;
-    private const byte Busy = 3;
-    private const byte Fragment = 4;
-    private const byte End = 5;
-    private const byte Bye = 6;
-    private const byte Keepalive = 7;
+    private const byte TypeControl = 42;
+    private const byte TypeMedia = 43;
+    private const byte TypeTiming = 44;
+    private const byte TypeKeepalive = 49;
+    private const byte KindStreamBusy = 3;
+    private const byte KindBye = 5;
 
     private sealed class TimedLog : TextWriter
     {
@@ -146,7 +145,7 @@ public sealed class WalkingSkeletonAcceptance
                 socket,
                 _relay is null ? HostAddress : SecureRelay.Address,
                 parameters,
-                sink ?? new VerifyingSink(parameters),
+                sink ?? new ReferenceSink(),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -166,7 +165,52 @@ public sealed class WalkingSkeletonAcceptance
         }
     }
 
-    private static byte TypeOf(ReadOnlySpan<byte> datagram) => datagram.Length >= 4 ? datagram[3] : (byte)0;
+    private static bool IsType(ReadOnlySpan<byte> plaintext, MediaType type) =>
+        MediaParser.Parse(plaintext, out MediaMessage message) == MediaRejection.None && message.Type == type;
+
+    // True for a Control datagram that carries a record of this kind.
+    private static bool Carries(ReadOnlySpan<byte> plaintext, RecordKind kind)
+    {
+        if (MediaParser.Parse(plaintext, out MediaMessage message) != MediaRejection.None || message.Type != MediaType.Control)
+        {
+            return false;
+        }
+
+        var reader = new RecordReader(message.Records);
+        while (reader.Next(out ControlRecord record, out bool done) == MediaRejection.None && !done)
+        {
+            if (record.Kind == kind)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The end reason of the StreamEnd record a Control datagram carries, or -1 when it carries none.
+    private static int EndReasonOf(ReadOnlySpan<byte> plaintext)
+    {
+        if (MediaParser.Parse(plaintext, out MediaMessage message) != MediaRejection.None || message.Type != MediaType.Control)
+        {
+            return -1;
+        }
+
+        var reader = new RecordReader(message.Records);
+        while (reader.Next(out ControlRecord record, out bool done) == MediaRejection.None && !done)
+        {
+            if (record.Kind == RecordKind.StreamEnd)
+            {
+                return (int)record.End;
+            }
+        }
+
+        return -1;
+    }
+
+    // The sequence number of a Control datagram, which a resend keeps.
+    private static uint ControlSequenceOf(ReadOnlySpan<byte> plaintext) =>
+        (uint)((plaintext[4] << 24) | (plaintext[5] << 16) | (plaintext[6] << 8) | plaintext[7]);
 
     // ---------------------------------------------------------------------------------------------------------
     // A4
@@ -176,7 +220,11 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int hellos = 0;
-        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Hello && Interlocked.Increment(ref hellos) <= 2);
+        pair.Drop(
+            ClientAddress,
+            HostAddress,
+            (d, _) => Carries(d, RecordKind.StreamRequest) && Interlocked.Increment(ref hellos) <= 2
+        );
         var parameters = new StreamParameters(30, 60, 64, 64);
 
         ClientResult result = pair.RunClient(parameters);
@@ -194,7 +242,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int ends = 0;
-        pair.Drop(HostAddress, ClientAddress, (d, _) => TypeOf(d) == End && Interlocked.Increment(ref ends) <= 5);
+        pair.Drop(HostAddress, ClientAddress, (d, _) => EndReasonOf(d) >= 0 && Interlocked.Increment(ref ends) <= 5);
 
         ClientResult result = pair.RunClient(new StreamParameters(30, 60, 64, 64));
 
@@ -210,7 +258,7 @@ public sealed class WalkingSkeletonAcceptance
     {
         using var pair = new Pair(SimulatedLinks());
         int byes = 0;
-        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Bye && Interlocked.Increment(ref byes) == 1);
+        pair.Drop(ClientAddress, HostAddress, (d, _) => Carries(d, RecordKind.Bye) && Interlocked.Increment(ref byes) == 1);
 
         ClientResult result = pair.RunClient(new StreamParameters(30, 60, 64, 64));
 
@@ -221,12 +269,19 @@ public sealed class WalkingSkeletonAcceptance
         Assert.True(Volatile.Read(ref byes) >= 2, $"{byes} Byes were sent");
     }
 
+    // Superseded by the media transport spec, section 7: a client sends a Keepalive only after 500 ms without sending
+    // anything, so a streaming client sends none. What it sends on a timer is the Probe every 200 ms, and this drops
+    // every second one.
     [Fact]
     public void a4_a_session_where_every_second_keepalive_is_dropped_runs_to_ended_true_and_never_closes_client_lost()
     {
         using var pair = new Pair(SimulatedLinks());
         int keepalives = 0;
-        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Keepalive && Interlocked.Increment(ref keepalives) % 2 == 0);
+        pair.Drop(
+            ClientAddress,
+            HostAddress,
+            (d, _) => IsType(d, MediaType.Probe) && Interlocked.Increment(ref keepalives) % 2 == 0
+        );
 
         ClientResult result = pair.RunClient(new StreamParameters(300, 60, 64, 64));
 
@@ -234,9 +289,13 @@ public sealed class WalkingSkeletonAcceptance
         Assert.Equal(0, result.ExitCode);
         pair.Log.WaitFor(IsClose, Generous);
         Assert.DoesNotContain(pair.Log.Lines(), l => l.Contains("client-lost", StringComparison.Ordinal));
-        Assert.True(Volatile.Read(ref keepalives) >= 6, $"{keepalives} keepalives in a 5 second stream");
+        Assert.True(Volatile.Read(ref keepalives) >= 6, $"{keepalives} probes in a 5 second stream");
     }
 
+    // Rewritten for the media transport spec, section 7 and A17: the host closes `no-bye` 2 s after the client
+    // acknowledged its StreamEnd. A client's Bye usually travels in the Control datagram that carries that
+    // acknowledgement, and then a host that never receives it has an unacknowledged StreamEnd and closes
+    // `control-timeout` 10 s after it first sent it.
     [Fact]
     public void a4_a_host_that_receives_no_bye_closes_end_no_bye_2_to_3_seconds_after_the_worker_ended()
     {
@@ -247,7 +306,7 @@ public sealed class WalkingSkeletonAcceptance
             ClientAddress,
             (d, _) =>
             {
-                if (TypeOf(d) == End)
+                if (EndReasonOf(d) >= 0)
                 {
                     Interlocked.CompareExchange(ref firstEnd, Stopwatch.GetTimestamp(), 0);
                 }
@@ -255,28 +314,35 @@ public sealed class WalkingSkeletonAcceptance
                 return false;
             }
         );
-        pair.Drop(ClientAddress, HostAddress, (d, _) => TypeOf(d) == Bye);
+        pair.Drop(ClientAddress, HostAddress, (d, _) => Carries(d, RecordKind.Bye));
 
         ClientResult result = pair.RunClient(new StreamParameters(10, 60, 64, 64));
 
         Assert.True(result.Ended);
-        (string close, long closedAt) = pair.Log.WaitFor(IsClose, Generous);
-        Assert.Contains(" end no-bye ", close, StringComparison.Ordinal);
+        (string close, long closedAt) = pair.Log.WaitFor(IsClose, TimeSpan.FromSeconds(15));
         double seconds = (closedAt - Volatile.Read(ref firstEnd)) / (double)Stopwatch.Frequency;
-        Assert.InRange(seconds, 2.0, 3.0);
+        if (close.Contains(" end no-bye ", StringComparison.Ordinal))
+        {
+            // The client acknowledged the StreamEnd in a datagram of its own, before it queued its Bye.
+            Assert.InRange(seconds, 2.0, 3.0);
+        }
+        else
+        {
+            Assert.True(close.Contains(" end control-timeout ", StringComparison.Ordinal), $"{close} after {seconds} s");
+            Assert.InRange(seconds, 9.0, 11.0);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------
     // A8, client side
 
-    private static byte[] Header(byte type, uint session, int total, byte version = 0)
+    private static byte[] Header(byte type, int total, byte version = 1)
     {
         var d = new byte[total];
         d[0] = 0x44;
         d[1] = 0x4D;
         d[2] = version;
         d[3] = type;
-        U32(d, 4, session);
         return d;
     }
 
@@ -294,44 +360,46 @@ public sealed class WalkingSkeletonAcceptance
         d[at + 1] = (byte)value;
     }
 
-    private static uint SessionOf(byte[] d) => (uint)((d[4] << 24) | (d[5] << 16) | (d[6] << 8) | d[7]);
-
-    private static byte[] ControlOf(byte type, uint session, uint frames, int fps, int width, int height)
+    // A Control datagram outside the host's own stream, holding the given record bytes.
+    private static byte[] ControlOf(uint sequence, params byte[] records)
     {
-        byte[] d = Header(type, session, 18);
-        U32(d, 8, frames);
-        U16(d, 12, fps);
-        U16(d, 14, width);
-        U16(d, 16, height);
+        byte[] d = Header(TypeControl, 12 + records.Length);
+        U32(d, 4, sequence);
+        records.CopyTo(d, 12);
         return d;
     }
 
-    private static byte[] FragmentOf(uint session, uint number, uint length, int index, int count, int payload)
+    private static byte[] TimingOf(byte outcome)
     {
-        byte[] d = Header(Fragment, session, 20 + payload);
-        U32(d, 8, number);
-        U32(d, 12, length);
-        U16(d, 16, index);
-        U16(d, 18, count);
+        byte[] d = Header(TypeTiming, 33);
+        d[8] = outcome;
         return d;
     }
 
-    private static byte[] OneByte(byte type, uint session, byte value, int total)
+    // The first Media packet of frame 0, a key frame in one block.
+    private static byte[] MediaOf(byte dataShards, byte parityShards, uint frameBytes, int shardBytes)
     {
-        byte[] d = Header(type, session, total);
-        d[total - 1] = value;
+        byte[] d = Header(TypeMedia, 24 + shardBytes);
+        d[9] = 1;
+        d[11] = dataShards;
+        d[12] = parityShards;
+        d[13] = 1;
+        U32(d, 18, frameBytes);
+        U16(d, 22, shardBytes);
         return d;
     }
 
-    private static byte[] EndOf(uint session, uint framesSent, uint ringDrops, byte reason)
+    private static byte[] WrongMagic()
     {
-        byte[] d = Header(End, session, 21);
-        U32(d, 8, framesSent);
-        U32(d, 12, ringDrops);
-        d[20] = reason;
+        byte[] d = Header(TypeTiming, 33);
+        d[1] = 0x4E;
         return d;
     }
 
+    // One identifier per rejection a client counts on the media path (media transport spec, section 12). Version 0's
+    // identifiers left with its messages: what replaces accept-bounds, busy-reason, end-reason, the fragment
+    // identifiers, frame-size and frame-number is the record and Media rules below, and a version-0 plaintext itself
+    // is `version`.
     public static TheoryData<string> ClientRejections =>
         [
             "short",
@@ -339,35 +407,31 @@ public sealed class WalkingSkeletonAcceptance
             "version",
             "type",
             "length",
-            "accept-bounds",
-            "busy-reason",
-            "end-reason",
-            "fragment-length",
-            "fragment-count",
-            "fragment-index",
-            "fragment-payload",
-            "frame-size",
-            "frame-number",
+            "timing-outcome",
+            "media-k",
+            "control-record-length",
+            "control-record-kind",
+            "control-record-size",
+            "control-sequence",
+            "media-inconsistent",
             "accept-mismatch",
         ];
 
-    private static byte[] BadDatagram(string identifier, uint session) =>
+    private static byte[] BadDatagram(string identifier) =>
         identifier switch
         {
-            "short" => [0x44, 0x4D, 0, Fragment, 0, 0, 0],
-            "magic" => [0x44, 0x4E, 0, End, (byte)(session >> 24), (byte)(session >> 16), (byte)(session >> 8), (byte)session],
-            "version" => Header(End, session, 17, version: 2),
-            "type" => Header(11, session, 8),
-            "length" => Header(End, session, 18),
-            "accept-bounds" => ControlOf(Accept, session, 0, 60, 64, 64),
-            "busy-reason" => OneByte(Busy, session, 0, 9),
-            "end-reason" => OneByte(End, session, 7, 21),
-            "fragment-length" => FragmentOf(session, 0, 262145, 0, 223, 1180),
-            "fragment-count" => FragmentOf(session, 0, 16384, 0, 15, 1180),
-            "fragment-index" => FragmentOf(session, 0, 16384, 14, 14, 0),
-            "fragment-payload" => FragmentOf(session, 0, 16384, 0, 14, 1000),
-            "frame-size" => FragmentOf(session, 0, 2360, 0, 2, 1180),
-            "frame-number" => FragmentOf(session, 3, 16384, 0, 14, 1180),
+            "short" => [0x44, 0x4D, 1],
+            "magic" => WrongMagic(),
+            "version" => Header(5, 21, version: 0),
+            "type" => Header(50, 8),
+            "length" => Header(TypeKeepalive, 5),
+            "timing-outcome" => TimingOf(4),
+            "media-k" => MediaOf(0, 0, 10, 10),
+            "control-record-length" => ControlOf(1000, KindStreamBusy, 0, 9),
+            "control-record-kind" => ControlOf(1000, 9, 0, 0),
+            "control-record-size" => ControlOf(1000, KindStreamBusy, 0, 2, 1, 1),
+            "control-sequence" => ControlOf(0, KindBye, 0, 0),
+            "media-inconsistent" => MediaOf(4, 1, 6000, 1000),
             _ => throw new ArgumentOutOfRangeException(nameof(identifier), identifier, null),
         };
 
@@ -375,47 +439,25 @@ public sealed class WalkingSkeletonAcceptance
     [MemberData(nameof(ClientRejections))]
     public void a8_a_client_fed_one_rejected_datagram_mid_session_counts_it_and_ends_normally(string identifier)
     {
-        var network = new SimulatedDatagramNetwork();
-        var keys = new PairedKeys();
-        using var host = new SealedHostSocket(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
         var parameters = new StreamParameters(3, 60, 64, 64);
-        ClientResult? result = null;
-        var client = new Thread(() => result = new ClientRunner(network, keys).Run(parameters)) { IsBackground = true };
-        client.Start();
-
-        var buffer = new byte[2048];
-        var from = new SocketAddress(AddressFamily.InterNetwork);
-        SocketAddress clientAddress = ClientAddress.Serialize();
-        Assert.True(host.TryReceive(buffer, from, Generous, out int length));
-        byte[] hello = buffer[..length];
-        Assert.Equal(Hello, hello[3]);
-        uint session = SessionOf(hello);
+        using var pair = new ScriptedPair(parameters, TimeSpan.FromSeconds(60));
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
 
         if (identifier == "accept-mismatch")
         {
-            host.Send(ControlOf(Accept, session, 4, 60, 64, 64), clientAddress);
+            pair.Host.Accept(parameters with { Frames = 4 });
         }
 
-        host.Send(ControlOf(Accept, session, 3, 60, 64, 64), clientAddress);
+        pair.Host.Accept(parameters);
         if (identifier != "accept-mismatch")
         {
-            host.Send(BadDatagram(identifier, session), clientAddress);
+            pair.Host.Raw(BadDatagram(identifier));
         }
 
-        host.Send(EndOf(session, 0, 0, 1), clientAddress);
-        bool byeSeen = false;
-        var watch = Stopwatch.StartNew();
-        while (!byeSeen && watch.Elapsed < Generous)
-        {
-            if (host.TryReceive(buffer, from, TimeSpan.FromMilliseconds(100), out length))
-            {
-                byeSeen = TypeOf(buffer.AsSpan(0, length)) == Bye;
-            }
-        }
+        pair.Host.End(0, 0);
+        pair.Host.WaitFor(RecordKind.Bye, Generous);
+        ClientResult result = pair.Finish(Generous);
 
-        Assert.True(client.Join(Generous));
-        Assert.True(byeSeen, "no Bye after End");
-        Assert.NotNull(result);
         Assert.True(result.Accepted);
         Assert.True(result.Ended);
         Assert.Equal(0, result.ExitCode);
@@ -436,7 +478,7 @@ public sealed class WalkingSkeletonAcceptance
                 socket,
                 HostAddress,
                 parameters,
-                new VerifyingSink(parameters),
+                new ReferenceSink(),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -453,78 +495,49 @@ public sealed class WalkingSkeletonAcceptance
     [Fact]
     public void a11_when_the_host_stops_sending_mid_stream_the_client_sends_a_bye_and_exits_3_3_to_4_seconds_later()
     {
-        var network = new SimulatedDatagramNetwork();
-        var keys = new PairedKeys();
-        using var host = new SealedHostSocket(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
         var parameters = new StreamParameters(600, 60, 64, 64);
-        ClientResult? result = null;
-        long returnedAt = 0;
-        var client = new Thread(() =>
-        {
-            result = new ClientRunner(network, keys).Run(parameters);
-            returnedAt = Stopwatch.GetTimestamp();
-        })
-        {
-            IsBackground = true,
-        };
-        client.Start();
+        using var pair = new ScriptedPair(parameters, TimeSpan.FromSeconds(60));
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.Accept(parameters);
 
-        var buffer = new byte[2048];
-        var from = new SocketAddress(AddressFamily.InterNetwork);
-        SocketAddress clientAddress = ClientAddress.Serialize();
-        Assert.True(host.TryReceive(buffer, from, Generous, out int length));
-        uint session = SessionOf(buffer[..length]);
-        host.Send(ControlOf(Accept, session, 600, 60, 64, 64), clientAddress);
-        for (int i = 0; i < 4; i++)
+        // Read before the last frame goes out: the host waits a moment after each frame.
+        long lastSent = 0;
+        for (uint i = 0; i < 4; i++)
         {
-            host.Send(FragmentOf(session, (uint)i, 16384, 0, 14, 1180), clientAddress);
+            lastSent = Stopwatch.GetTimestamp();
+            pair.Host.Frame(i);
         }
 
-        long lastSent = Stopwatch.GetTimestamp();
-        int byes = 0;
-        var watch = Stopwatch.StartNew();
-        while (watch.Elapsed < TimeSpan.FromSeconds(8) && Volatile.Read(ref returnedAt) == 0)
-        {
-            if (
-                host.TryReceive(buffer, from, TimeSpan.FromMilliseconds(50), out length)
-                && TypeOf(buffer.AsSpan(0, length)) == Bye
-            )
-            {
-                byes++;
-            }
-        }
+        ClientResult result = pair.Finish(TimeSpan.FromSeconds(8));
+        long returnedAt = Stopwatch.GetTimestamp();
 
-        Assert.True(client.Join(TimeSpan.FromSeconds(5)));
-        Assert.NotNull(result);
         Assert.Equal(3, result.ExitCode);
         Assert.False(result.Ended);
         Assert.True(result.Accepted);
         double seconds = (returnedAt - lastSent) / (double)Stopwatch.Frequency;
         Assert.InRange(seconds, 3.0, 4.0);
-        while (host.TryReceive(buffer, from, TimeSpan.FromMilliseconds(50), out length))
-        {
-            if (TypeOf(buffer.AsSpan(0, length)) == Bye)
-            {
-                byes++;
-            }
-        }
-
-        Assert.Equal(1, byes);
+        Thread.Sleep(100);
+        Assert.Equal(1, pair.Host.Count(RecordKind.Bye));
     }
 
     [Fact]
     public void a11_a_timeout_of_1_second_on_a_longer_stream_sends_one_bye_and_exits_3_with_ended_false()
     {
         using var pair = new Pair(SimulatedLinks());
-        int byes = 0;
+        // A resend of the Control datagram that carries the Bye is the same Bye: it keeps its sequence number.
+        var gate = new Lock();
+        var byes = new HashSet<uint>();
         pair.Drop(
             ClientAddress,
             HostAddress,
             (d, _) =>
             {
-                if (TypeOf(d) == Bye)
+                if (Carries(d, RecordKind.Bye))
                 {
-                    Interlocked.Increment(ref byes);
+                    lock (gate)
+                    {
+                        byes.Add(ControlSequenceOf(d));
+                    }
                 }
 
                 return false;
@@ -540,7 +553,10 @@ public sealed class WalkingSkeletonAcceptance
         Assert.True(result.Accepted);
         Assert.InRange(watch.Elapsed.TotalSeconds, 0.9, 3.0);
         pair.Log.WaitFor(IsClose, Generous);
-        Assert.Equal(1, Volatile.Read(ref byes));
+        lock (gate)
+        {
+            Assert.Single(byes);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -617,7 +633,8 @@ public sealed class WalkingSkeletonAcceptance
         const int Width = 64;
         const int Height = 64;
         var screen = new SimulatedScreen(SystemClock.Instance);
-        using var ring = new MediaRing(8, Width * Height * 4);
+        // Slots hold a key frame of the reference encoder: four times 20,000 kbit/s at 120 frames per second.
+        using var ring = new MediaRing(8, 4 * 20_833);
         using var worker = new MediaWorker(
             () => new SimulatedCapture(screen),
             () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
@@ -648,14 +665,15 @@ public sealed class WalkingSkeletonAcceptance
         var endpoint = new HostEndpoint(hostSocket, SimulatedLinks(), SystemClock.Instance, log, keys.HostSecurity());
         var hostThread = new Thread(() => endpoint.Run(stop.Token)) { IsBackground = true };
         hostThread.Start();
-        var parameters = new StreamParameters(SteadyWindowFrameBudget, 120, 64, 64);
+        // A fixed rate: a `rate` line, which the sender thread writes when the target moves, is not steady state.
+        var parameters = new StreamParameters(SteadyWindowFrameBudget, 120, 64, 64, 8000, 8000);
         using UdpDatagramSocket clientSocket = UdpDatagramSocket.Open(null);
         var media = new SimulatedMedia(parameters);
         var session = new ClientSession(
             clientSocket,
             hostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -712,9 +730,9 @@ public sealed class WalkingSkeletonAcceptance
     // ---------------------------------------------------------------------------------------------------------
     // A24
 
-    private sealed class FlippingSink(StreamParameters accepted, uint flipFrame) : IFrameSink
+    private sealed class FlippingSink(uint flipFrame) : IFrameSink
     {
-        private readonly VerifyingSink _inner = new(accepted);
+        private readonly ReferenceSink _inner = new();
 
         public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
         {
@@ -809,7 +827,7 @@ public sealed class WalkingSkeletonAcceptance
         using var pair = new Pair(SimulatedLinks());
         var parameters = new StreamParameters(60, 60, 64, 64);
 
-        ClientResult result = pair.RunClient(parameters, new FlippingSink(parameters, flipFrame: 2));
+        ClientResult result = pair.RunClient(parameters, new FlippingSink(flipFrame: 2));
 
         Assert.True(result.Ended);
         Assert.Equal(1, result.Corrupt);
@@ -820,21 +838,13 @@ public sealed class WalkingSkeletonAcceptance
     [Fact]
     public void a24_a_stall_exits_3_and_prints_the_summary()
     {
-        var network = new SimulatedDatagramNetwork();
-        var keys = new PairedKeys();
-        using var host = new SealedHostSocket(network.Open(HostAddress), ClientAddress.Serialize(), keys.Host);
         var parameters = new StreamParameters(10, 60, 64, 64);
-        ClientResult? result = null;
-        var client = new Thread(() => result = new ClientRunner(network, keys).Run(parameters)) { IsBackground = true };
-        client.Start();
-        var buffer = new byte[2048];
-        var from = new SocketAddress(AddressFamily.InterNetwork);
-        Assert.True(host.TryReceive(buffer, from, Generous, out int length));
-        host.Send(ControlOf(Accept, SessionOf(buffer[..length]), 10, 60, 64, 64), ClientAddress.Serialize());
+        using var pair = new ScriptedPair(parameters, TimeSpan.FromSeconds(60));
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.Accept(parameters);
 
-        Assert.True(client.Join(TimeSpan.FromSeconds(10)));
+        ClientResult result = pair.Finish(TimeSpan.FromSeconds(10));
 
-        Assert.NotNull(result);
         Assert.Equal(3, result.ExitCode);
         Assert.False(result.Ended);
         AssertSummary(result);
@@ -905,8 +915,10 @@ public sealed class WalkingSkeletonAcceptance
                     Thread.Sleep(1000 / format.FramesPerSecond);
                     if (ring.TryAcquire(out RingSlot slot))
                     {
-                        SyntheticPattern.Fill(i, format.Width, format.Height, slot.Bytes);
-                        ring.Publish(in slot, i, format.Width * format.Height * 4, true, true, 0, 0);
+                        // Every frame is a small key frame, so no frame needs another to verify.
+                        int length = Math.Min(slot.Bytes.Length, 1024);
+                        ReferenceFrames.Write(i, i, FrameKind.Key, slot.Bytes[..length]);
+                        ring.Publish(in slot, i, length, true, true, 0, 0);
                     }
                 }
 
@@ -1008,9 +1020,10 @@ public sealed class WalkingSkeletonAcceptance
             (d, _) =>
             {
                 Interlocked.CompareExchange(ref acceptAt, Stopwatch.GetTimestamp(), 0);
-                if (TypeOf(d) == End && Interlocked.CompareExchange(ref endAt, Stopwatch.GetTimestamp(), 0) == 0)
+                int end = EndReasonOf(d);
+                if (end >= 0 && Interlocked.CompareExchange(ref endAt, Stopwatch.GetTimestamp(), 0) == 0)
                 {
-                    endReasonByte = d[20];
+                    endReasonByte = end;
                 }
 
                 return false;

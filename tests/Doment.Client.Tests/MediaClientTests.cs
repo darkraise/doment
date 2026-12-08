@@ -167,9 +167,7 @@ public sealed class MediaClientTests
             TimeSpan.FromSeconds(30),
             keys.ClientSecurity()
         )
-        {
-            WireFormat0 = false,
-        };
+        { };
         ClientResult? result = null;
         var client = new Thread(() => result = session.Run(CancellationToken.None)) { IsBackground = true };
         client.Start();
@@ -447,9 +445,7 @@ public sealed class MediaClientTests
                 TimeSpan.FromSeconds(30),
                 keys.ClientSecurity()
             )
-            {
-                WireFormat0 = false,
-            };
+            { };
             _client = new Thread(() => _result = session.Run(CancellationToken.None)) { IsBackground = true };
             _client.Start();
         }
@@ -568,9 +564,7 @@ public sealed class MediaClientTests
                 TimeSpan.FromSeconds(60),
                 keys.ClientSecurity()
             )
-            {
-                WireFormat0 = false,
-            };
+            { };
         }
 
         public CountingSink Sink { get; } = new();

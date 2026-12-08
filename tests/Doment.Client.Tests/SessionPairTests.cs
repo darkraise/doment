@@ -2,12 +2,12 @@ using System.Net;
 using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -15,9 +15,9 @@ namespace Doment.Client.Tests;
 
 public enum DropRuleCase
 {
-    FirstTwoHellosDropped,
+    FirstTwoRequestsDropped,
     FirstByeDropped,
-    EverySecondKeepaliveDropped,
+    EverySecondProbeDropped,
     RingDropsReachTheClient,
     StartUnavailable,
     LoseDeviceAlways,
@@ -49,9 +49,9 @@ public sealed class SessionPairTests
     ];
 
     [Theory]
-    [InlineData(DropRuleCase.FirstTwoHellosDropped)]
+    [InlineData(DropRuleCase.FirstTwoRequestsDropped)]
     [InlineData(DropRuleCase.FirstByeDropped)]
-    [InlineData(DropRuleCase.EverySecondKeepaliveDropped)]
+    [InlineData(DropRuleCase.EverySecondProbeDropped)]
     [InlineData(DropRuleCase.RingDropsReachTheClient)]
     [InlineData(DropRuleCase.StartUnavailable)]
     [InlineData(DropRuleCase.LoseDeviceAlways)]
@@ -80,10 +80,10 @@ public sealed class SessionPairTests
         int seen = 0;
         DropRule? drop = rule switch
         {
-            DropRuleCase.FirstTwoHellosDropped => (d, ordinal) => ordinal < 2 && Interlocked.Increment(ref seen) > 0,
-            DropRuleCase.FirstByeDropped => (d, _) => IsType(d, MessageType.Bye) && Interlocked.Increment(ref seen) == 1,
-            DropRuleCase.EverySecondKeepaliveDropped => (d, _) =>
-                IsType(d, MessageType.Keepalive) && Interlocked.Increment(ref seen) % 2 == 0,
+            DropRuleCase.FirstTwoRequestsDropped => (d, ordinal) => ordinal < 2 && Interlocked.Increment(ref seen) > 0,
+            DropRuleCase.FirstByeDropped => (d, _) => CarriesBye(d) && Interlocked.Increment(ref seen) == 1,
+            DropRuleCase.EverySecondProbeDropped => (d, _) =>
+                IsType(d, MediaType.Probe) && Interlocked.Increment(ref seen) % 2 == 0,
             _ => null,
         };
         // A drop rule reads plaintext, so the client then reaches the host through a relay that opens both directions.
@@ -93,7 +93,7 @@ public sealed class SessionPairTests
 
         var parameters = rule switch
         {
-            DropRuleCase.EverySecondKeepaliveDropped => new StreamParameters(600, 60, 64, 64),
+            DropRuleCase.EverySecondProbeDropped => new StreamParameters(600, 60, 64, 64),
             DropRuleCase.RingDropsReachTheClient => new StreamParameters(60, 60, 64, 64),
             _ => new StreamParameters(30, 60, 64, 64),
         };
@@ -108,7 +108,7 @@ public sealed class SessionPairTests
             clientSocket,
             relay is null ? HostAddress : SecureRelay.Address,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -158,9 +158,9 @@ public sealed class SessionPairTests
                 string close = Assert.Single(lines, IsSessionClose);
                 Assert.Equal(FramesSent(close), result.Complete);
                 Assert.True(result.Complete >= parameters.Frames / 2, $"complete {result.Complete}; {close}");
-                // The rule fired: two Hellos dropped, or a later Bye or Keepalive sent after the one dropped.
+                // The rule fired: the first two datagrams dropped, or a later Bye or Probe sent after the one dropped.
                 Assert.True(
-                    rule == DropRuleCase.FirstTwoHellosDropped ? Volatile.Read(ref seen) == 2 : Volatile.Read(ref seen) >= 2,
+                    rule == DropRuleCase.FirstTwoRequestsDropped ? Volatile.Read(ref seen) == 2 : Volatile.Read(ref seen) >= 2,
                     $"{rule} saw {Volatile.Read(ref seen)}"
                 );
                 Assert.Equal(0, result.Corrupt);
@@ -404,7 +404,7 @@ public sealed class SessionPairTests
             clientSocket,
             hostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -496,7 +496,7 @@ public sealed class SessionPairTests
             clientSocket,
             HostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -518,8 +518,28 @@ public sealed class SessionPairTests
         return long.Parse(words[Array.IndexOf(words, "frames") + 1], System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static bool IsType(ReadOnlySpan<byte> datagram, MessageType type) =>
-        SkeletonParser.Parse(datagram, out SkeletonMessage message) == Rejection.None && message.Type == type;
+    private static bool IsType(ReadOnlySpan<byte> datagram, MediaType type) =>
+        MediaParser.Parse(datagram, out MediaMessage message) == MediaRejection.None && message.Type == type;
+
+    // A Control message that carries a Bye record.
+    private static bool CarriesBye(ReadOnlySpan<byte> datagram)
+    {
+        if (MediaParser.Parse(datagram, out MediaMessage message) != MediaRejection.None || message.Type != MediaType.Control)
+        {
+            return false;
+        }
+
+        var reader = new RecordReader(message.Records);
+        while (reader.Next(out ControlRecord record, out bool done) == MediaRejection.None && !done)
+        {
+            if (record.Kind == RecordKind.Bye)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     // Connections log close lines too; these tests read the session's.
     private static bool IsSessionClose(string line) =>

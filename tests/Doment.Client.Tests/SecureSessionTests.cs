@@ -3,12 +3,12 @@ using System.Net;
 using Doment.Core;
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Host;
 using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 using Doment.Worker;
 
@@ -136,7 +136,7 @@ public sealed class SecureSessionTests
             case RefusalRule.DeniedVideo:
             {
                 scene.Host.Connect();
-                scene.Host.SealedHello();
+                scene.Host.SealedRequest();
                 scene.Host.Denied(2);
                 ClientResult result = scene.Finish();
                 Assert.Equal(8, result.ExitCode);
@@ -147,10 +147,10 @@ public sealed class SecureSessionTests
             case RefusalRule.ClosedAfterFrames:
             {
                 scene.Host.Connect();
-                uint session = scene.Host.SealedHello();
-                scene.Host.Accept(session, Three);
-                scene.Host.Frame(session, 0, Three);
-                scene.Host.Frame(session, 1, Three);
+                scene.Host.SealedRequest();
+                scene.Host.Accept(Three);
+                scene.Host.Frame(0);
+                scene.Host.Frame(1);
                 Thread.Sleep(Quiet);
                 var watch = Stopwatch.StartNew();
                 scene.Host.Closed();
@@ -184,8 +184,8 @@ public sealed class SecureSessionTests
             Assert.False(result.NoCommonSuite);
         }
 
-        // A HelloRefused during a slow handshake that then succeeds: the sealed Hellos keep their 200 ms spacing from the
-        // first one, and a later exit 4 for want of an answer is not "no common suite".
+        // A HelloRefused during a slow handshake that then succeeds: the ClientFinish goes again every 200 ms while the
+        // host seals nothing, and a later exit 4 for want of an answer is not "no common suite".
         using (var scene = new SecureScene(Three))
         {
             byte[] hello = scene.Host.Expect(SecureType.ClientHello);
@@ -194,11 +194,11 @@ public sealed class SecureSessionTests
             scene.Host.Start(hello);
             scene.Host.Expect(SecureType.ClientFinish);
             Thread.Sleep(100);
-            Assert.True(scene.Host.Count(SecureType.Sealed) <= 2, $"{scene.Host.Count(SecureType.Sealed)} sealed Hellos");
+            Assert.True(scene.Host.Count(SecureType.Sealed) <= 2, $"{scene.Host.Count(SecureType.Sealed)} sealed datagrams");
             ClientResult result = scene.Finish();
             Assert.Equal(4, result.ExitCode);
             Assert.False(result.NoCommonSuite);
-            Assert.Equal(25, scene.Host.Count(SecureType.Sealed));
+            Assert.Equal(25, scene.Host.Count(SecureType.ClientFinish));
         }
 
         // Only HelloRefused: 25 ClientHellos, then exit 4 with no common suite.
@@ -271,7 +271,7 @@ public sealed class SecureSessionTests
             clientSocket,
             hostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -344,7 +344,7 @@ internal sealed class SecureScene : IDisposable
             _clientSocket,
             HostAddress,
             parameters,
-            new VerifyingSink(parameters),
+            new ReferenceSink(),
             media.Decoder,
             media.Presenter,
             media.Options,

@@ -2,8 +2,8 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Worker.Tests;
@@ -17,7 +17,9 @@ public sealed class MeasurementHarnessAcceptance
 {
     private const int Width = 64;
     private const int Height = 64;
-    private const int FrameBytes = Width * Height * 4;
+
+    // A key frame at 20,000 kbit/s and 120 fps: four deltas of 20,833 bytes.
+    private const int FrameBytes = 4 * 20_833;
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
     private static readonly CaptureFormat Format = new(Width, Height, 120);
 
@@ -60,7 +62,7 @@ public sealed class MeasurementHarnessAcceptance
         RingTake take;
         while ((take = ring.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
-            frames.Add((lease.FrameNumber, SyntheticPattern.Verify(lease.FrameNumber, Width, Height, lease.Bytes)));
+            frames.Add((lease.FrameNumber, ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes)));
             leases.Add(lease);
             ring.Release(lease);
         }
@@ -118,7 +120,7 @@ public sealed class MeasurementHarnessAcceptance
         RingTake take;
         while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
-            Assert.True(SyntheticPattern.Verify(lease.FrameNumber, Width, Height, lease.Bytes));
+            Assert.True(ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes));
             frames++;
             link.Release(lease);
         }
@@ -171,7 +173,7 @@ public sealed class MeasurementHarnessAcceptance
         while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             Assert.True(
-                SyntheticPattern.Verify(lease.FrameNumber, Width, Height, lease.Bytes),
+                ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes),
                 $"frame {lease.FrameNumber} does not match the synthetic pattern"
             );
             numbers.Add(lease.FrameNumber);

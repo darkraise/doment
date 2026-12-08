@@ -103,7 +103,7 @@ public sealed partial class BenchScenarioTests(SimulationBuild build)
         string open = Assert.Single(log, l => IsSession(l, " open peer "));
         string close = Assert.Single(log, l => IsSession(l, " close peer "));
         Assert.True(complete + incomplete <= FramesSent(close), $"complete {complete} + incomplete {incomplete}; {close}");
-        Assert.InRange(complete, 90, 210);
+        Assert.True(complete >= 285, $"complete {complete}");
         Assert.NotEmpty(run.Packets("agent/up", "loss"));
         Assert.Contains(" open peer 203.0.113.1:", open, StringComparison.Ordinal);
         Assert.Contains(" close peer 203.0.113.1:", close, StringComparison.Ordinal);

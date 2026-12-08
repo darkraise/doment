@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using Doment.Core;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Protocol.Media;
-using Doment.Protocol.Skeleton;
 using Doment.Simulation;
 
 namespace Doment.Worker.Tests;
@@ -144,7 +144,7 @@ public sealed class WalkingSkeletonAcceptance
         const int Height = 64;
         var screen = new SimulatedScreen(SystemClock.Instance, new ScreenFaults(LoseDeviceOnceAt: 10));
         int created = 0;
-        using var ring = new MediaRing(8, Width * Height * 4);
+        using var ring = new MediaRing(8, 4 * 41_666);
         using var worker = new MediaWorker(
             () =>
             {
@@ -164,10 +164,11 @@ public sealed class WalkingSkeletonAcceptance
         while ((take = ring.Take(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
             Assert.True(lease.First && lease.Last);
-            Assert.Equal(Width * Height * 4, lease.Bytes.Length);
+            // A key frame at 20,000 kbit/s and 60 fps, or one of the deltas that follow it.
+            Assert.Contains(lease.Bytes.Length, new[] { 4 * 41_666, 41_666 });
             Assert.True(
-                SyntheticPattern.Verify(lease.FrameNumber, Width, Height, lease.Bytes),
-                $"pixels of frame {lease.FrameNumber} do not match the pattern"
+                ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes),
+                $"frame {lease.FrameNumber} is not its reference frame"
             );
             numbers.Add(lease.FrameNumber);
             ring.Release(lease);
@@ -197,13 +198,13 @@ public sealed class WalkingSkeletonAcceptance
             () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
             screen.Clock
         );
-        Assert.Equal(MediaStartStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30, 64 * 64 * 4));
+        Assert.Equal(MediaStartStatus.Ok, link.Start(new CaptureFormat(64, 64, 60), 30, 4 * 41_666));
 
         var numbers = new List<uint>();
         RingTake take;
         while ((take = link.TakeFrame(Generous, CancellationToken.None, out RingLease lease)) == RingTake.Lease)
         {
-            Assert.True(SyntheticPattern.Verify(lease.FrameNumber, 64, 64, lease.Bytes));
+            Assert.True(ReferenceFrames.Verify(lease.FrameNumber, lease.Bytes));
             numbers.Add(lease.FrameNumber);
             link.Release(lease);
         }

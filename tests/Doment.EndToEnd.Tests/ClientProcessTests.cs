@@ -6,8 +6,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Doment.Core.Transport;
+using Doment.Protocol.Media;
 using Doment.Protocol.Secure;
-using Doment.Protocol.Skeleton;
 
 namespace Doment.EndToEnd.Tests;
 
@@ -214,10 +214,14 @@ public sealed partial class ClientProcessTests : IClassFixture<PairedState>, IDi
         )
         {
             var buffer = new byte[SecureLimits.MaxDatagram];
-            Assert.True(host.TryReceive(buffer, Wait, out int length), "no Hello");
-            Assert.Equal(Rejection.None, SkeletonParser.Parse(buffer.AsSpan(0, length), out SkeletonMessage hello));
-            Assert.Equal(MessageType.Hello, hello.Type);
-            Assert.Equal(300u, hello.Parameters.Frames);
+            Assert.True(host.TryReceive(buffer, Wait, out int length), "no StreamRequest");
+            Assert.Equal(MediaRejection.None, MediaParser.Parse(buffer.AsSpan(0, length), out MediaMessage control));
+            Assert.Equal(MediaType.Control, control.Type);
+            var records = new RecordReader(control.Records);
+            Assert.Equal(MediaRejection.None, records.Next(out ControlRecord request, out bool done));
+            Assert.False(done);
+            Assert.Equal(RecordKind.StreamRequest, request.Kind);
+            Assert.Equal(300u, request.Parameters.Frames);
             client.Signal("KILL");
             client.WaitForExit(Wait);
         }
@@ -378,7 +382,7 @@ public sealed partial class ClientProcessTests : IClassFixture<PairedState>, IDi
     // Counts the datagrams already queued on the socket (of one type, or all when type is null).
     private static int Drain(UdpDatagramSocket socket, SecureType? type)
     {
-        var buffer = new byte[SkeletonLimits.MaxDatagram * 2];
+        var buffer = new byte[SecureLimits.MaxDatagram * 2];
         var from = new SocketAddress(AddressFamily.InterNetwork);
         int count = 0;
         while (socket.TryReceive(buffer, from, TimeSpan.FromMilliseconds(300), out int length))

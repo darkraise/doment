@@ -94,7 +94,7 @@ public sealed class ClientSession(
     private MediaClient? _mediaClient;
 
     // True: wire format 0. False: Run plays the session in the media format (MediaClient).
-    public bool WireFormat0 { get; init; } = true;
+    public bool WireFormat0 { get; init; }
 
     // The transport of a session in the media format. Tcp and Auto need OpenTcp.
     public ClientTransportChoice Transport { get; init; }
