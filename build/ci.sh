@@ -194,7 +194,8 @@ timing() {
 # Acceptance scripts under tests/build/. `acceptance` runs all of them, whatever the scope: the first two repository
 # suites, the fixture scripts, then the rest.
 REPO_SUITES=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
-  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh)
+  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
+  media-transport.acceptance.sh)
 QUICK_SUITES=("${REPO_SUITES[@]:2}")
 FIXTURE_SCRIPTS=(run.sh architecture-decisions.acceptance.sh)
 ALL_SCRIPTS=("${REPO_SUITES[@]:0:2}" "${FIXTURE_SCRIPTS[@]}" "${REPO_SUITES[@]:2}")

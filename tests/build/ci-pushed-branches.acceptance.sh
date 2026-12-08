@@ -78,7 +78,8 @@ line_is() { grep -Fxq -- "$1" <<<"$OUT" || note "no output line is '$1'; output:
 CI_STUBS=(build/check.sh build/gate.sh tests/build/repository-build.acceptance.sh
   tests/build/repository-build-nativeaot.acceptance.sh tests/build/ci-pushed-branches.acceptance.sh
   tests/build/gates-declared.acceptance.sh tests/build/walking-skeleton.acceptance.sh
-  tests/build/measurement-harness.acceptance.sh tests/build/run.sh tests/build/architecture-decisions.acceptance.sh)
+  tests/build/measurement-harness.acceptance.sh tests/build/media-transport.acceptance.sh tests/build/run.sh
+  tests/build/architecture-decisions.acceptance.sh)
 CI_TOOLS=(clang jq file ps pgrep flock ip unshare nsenter setpriv)
 
 # ci_setup <name>: a stand-in tree $TREE holding a copy of build/ci.sh and stubs of the scripts it runs, a clean
@@ -118,7 +119,8 @@ ci() { # ci <args...>: runs the stand-in's build/ci.sh with only $TREE/sys and $
 }
 
 REPO_LIST=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
-  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh)
+  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
+  media-transport.acceptance.sh)
 FIXTURE_LIST=(run.sh architecture-decisions.acceptance.sh)
 ALL_LIST=("${REPO_LIST[@]:0:2}" "${FIXTURE_LIST[@]}" "${REPO_LIST[@]:2}")
 suite_lines() { # suite_lines <name>...: the ci: suite lines for those scripts passing, in order
@@ -142,13 +144,13 @@ t_A4() {
     eq "$(head -n 1 <<<"$OUT")" "ci: scope=${scope/-/full}" "the first line"
     want=$(suite_lines "${ALL_LIST[@]}" | sed 's|\(nativeaot.acceptance.sh exit=\)0|\13|')
     eq "$(grep '^ci: suite ' <<<"$OUT")" "$want" "suite lines in order"
-    count_is '^stub tests/build/' 8
+    count_is '^stub tests/build/' 9
     hasnt '^::notice::'
   done
   case_ "acceptance, every script passes"
   a4_scope - acceptance
   rc_is 0
-  count_is ' exit=0$' 8
+  count_is ' exit=0$' 9
   for scope in - '' full; do
     case_ "acceptance-repo, scope '$scope'"
     a4_scope "$scope" acceptance-repo

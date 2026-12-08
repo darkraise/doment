@@ -216,11 +216,13 @@ t_A16() {
 # ---------------------------------------------------------------- build/ci.sh on a stand-in tree
 
 SUITES=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh run.sh architecture-decisions.acceptance.sh
-  ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh)
-REPO6=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
-  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh)
-QUICK4=(ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh
-  measurement-harness.acceptance.sh)
+  ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
+  media-transport.acceptance.sh)
+REPO7=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
+  gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
+  media-transport.acceptance.sh)
+QUICK5=(ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh
+  measurement-harness.acceptance.sh media-transport.acceptance.sh)
 FIX2=(run.sh architecture-decisions.acceptance.sh)
 MODES=(verify check timing acceptance acceptance-repo acceptance-fixtures)
 
@@ -235,7 +237,7 @@ rc=0
 [[ -f "@TREE@/rc/@NAME@" ]] && rc=$(<"@TREE@/rc/@NAME@")
 exit "$rc"'
 
-# ci_tree <name>: $TREE holds a copy of build/ci.sh, stubs of check.sh, gate.sh and the eight acceptance scripts, a
+# ci_tree <name>: $TREE holds a copy of build/ci.sh, stubs of check.sh, gate.sh and the nine acceptance scripts, a
 # clean stand-in framework, and tool directories: $TREE/stub (stub tools, a logging `timeout` and `df`) before $TREE/sys.
 ci_tree() {
   TREE=$OUTSIDE/$1
@@ -299,8 +301,8 @@ t_A3() {
           ;;
         check) count_is '^stub ' 2 ;;
         timing) count_is '^stub ' 1 ;;
-        acceptance) count_is '^stub ' 8 ;;
-        acceptance-repo) count_is '^stub ' 6 ;;
+        acceptance) count_is '^stub ' 9 ;;
+        acceptance-repo) count_is '^stub ' 7 ;;
         acceptance-fixtures) count_is '^stub ' 2 ;;
       esac
       if [[ $mode != verify ]]; then
@@ -331,8 +333,8 @@ t_A4() {
     ci acceptance-repo
     rc_is 0
     eq "$(head -n 1 <<<"$OUT")" "ci: scope=full" "first line"
-    eq "$(suite_seq)" "$(join_list "${REPO6[@]}")" "the suites run, in order"
-    eq "$(grep -E '^ci: suite ' <<<"$OUT")" "$(suite_pairs "${REPO6[@]}")" "suite lines"
+    eq "$(suite_seq)" "$(join_list "${REPO7[@]}")" "the suites run, in order"
+    eq "$(grep -E '^ci: suite ' <<<"$OUT")" "$(suite_pairs "${REPO7[@]}")" "suite lines"
     hasnt '^::notice::'
     case_ "acceptance-fixtures, scope $scope"
     : > "$TREE/timeout.log"
@@ -352,13 +354,13 @@ t_A4() {
   ci acceptance-repo
   rc_is 0
   eq "$(head -n 1 <<<"$OUT")" "ci: scope=quick" "first line"
-  eq "$(suite_seq)" "$(join_list "${QUICK4[@]}")" "the suites run, in order"
-  eq "$(grep -E '^ci: suite ' <<<"$OUT")" "$(suite_pairs "${QUICK4[@]}")" "suite lines"
+  eq "$(suite_seq)" "$(join_list "${QUICK5[@]}")" "the suites run, in order"
+  eq "$(grep -E '^ci: suite ' <<<"$OUT")" "$(suite_pairs "${QUICK5[@]}")" "suite lines"
   count_is '^::notice::' 2
   for n in repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh; do
     count_is "^::notice::.*tests/build/${n//./\\.}" 1
   done
-  for n in "${QUICK4[@]}" "${FIX2[@]}"; do hasnt "^::notice::.*tests/build/${n//./\\.}"; done
+  for n in "${QUICK5[@]}" "${FIX2[@]}"; do hasnt "^::notice::.*tests/build/${n//./\\.}"; done
   case_ "acceptance-fixtures, scope quick"
   : > "$TREE/timeout.log"
   ci acceptance-fixtures
@@ -380,7 +382,7 @@ t_A5() {
     ci acceptance
     rc_is 0
     eq "$(head -n 1 <<<"$OUT")" "ci: scope=$([[ $scope == quick ]] && echo quick || echo full)" "first line"
-    eq "$(suite_seq)" "$(join_list "${SUITES[@]}")" "the eight scripts, in order"
+    eq "$(suite_seq)" "$(join_list "${SUITES[@]}")" "the nine scripts, in order"
     eq "$(grep -E '^ci: suite ' <<<"$OUT")" "$(suite_pairs "${SUITES[@]}")" "suite lines"
     hasnt '^::notice::'
   done
@@ -395,13 +397,13 @@ t_A5() {
   ci acceptance
   all_seq=$(suite_seq)
   eq "$(tr ' ' '\n' <<<"$repo_seq $fix_seq" | sort | paste -sd' ' -)" "$(tr ' ' '\n' <<<"$all_seq" | sort | paste -sd' ' -)" "union of the full lists vs acceptance"
-  eq "$(wc -w <<<"$all_seq" | tr -d ' ')" 8 "scripts run by acceptance"
+  eq "$(wc -w <<<"$all_seq" | tr -d ' ')" 9 "scripts run by acceptance"
 
   scope_env full
   for mode in acceptance acceptance-repo acceptance-fixtures; do
     case "$mode" in
       acceptance) list=("${SUITES[@]}") ;;
-      acceptance-repo) list=("${REPO6[@]}") ;;
+      acceptance-repo) list=("${REPO7[@]}") ;;
       acceptance-fixtures) list=("${FIX2[@]}") ;;
     esac
     for i in "${!list[@]}"; do
@@ -1050,7 +1052,7 @@ TESTS=(
   "A2: build/check.sh refuses 0, -1 and two for DOMENT_CHECK_TEST_MODULES before any step|t_A2"
   "A3: every mode of build/ci.sh exports DOMENT_CHECK_TEST_MODULES=1|t_A3"
   "A4: acceptance-repo and acceptance-fixtures run their lists per scope, the fixtures under timeout -k 30 2400|t_A4"
-  "A5: acceptance runs all eight scripts in order, equals the two full lists, and runs every script through failures|t_A5"
+  "A5: acceptance runs all nine scripts in order, equals the two full lists, and runs every script through failures|t_A5"
   "A6: ci.sh refuses any other DOMENT_CI_SCOPE with exit 2|t_A6"
   "A6: no event but a push to a branch other than master gets quick|t_A6_scope"
   "A7: the workflow's matrix, run step and DOMENT_CI_SCOPE per event|t_A7"
