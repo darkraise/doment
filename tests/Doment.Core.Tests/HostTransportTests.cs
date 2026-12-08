@@ -56,15 +56,22 @@ public sealed class HostTransportTests
             );
         }
 
-        // Each frame's Timing follows its last packet.
+        // Each frame's Timing follows its last packet, and its sent instant is that of the frame's last data shard: a
+        // client can complete the frame from there on, before the parity shards have left.
+        bool parityLeftLater = false;
         for (uint frame = 0; frame <= 10; frame++)
         {
             int last = rig.Packets.FindLastIndex(p => p.Type == MediaType.Media && p.Frame == frame);
             Packet timing = rig.Packets[last + 1];
             Assert.Equal((MediaType.Timing, frame, TimingOutcome.Sent), (timing.Type, timing.Frame, timing.Outcome));
             Assert.Equal(frame * Frequency / Fps, timing.CaptureNs);
-            Assert.Equal(rig.Packets[last].At, timing.SentNs);
+            List<Packet> media = rig.Media(frame);
+            long lastData = media[media[0].DataShards - 1].At;
+            Assert.Equal(lastData, timing.SentNs);
+            parityLeftLater |= lastData < rig.Packets[last].At;
         }
+
+        Assert.True(parityLeftLater, "no frame's parity shards left after its data shards");
 
         rig.Transport.OnOutcome(11, TimingOutcome.Skipped, 11 * Interval, 0, rig.Now);
         var plaintext = new byte[MediaLimits.MaxPlaintext];

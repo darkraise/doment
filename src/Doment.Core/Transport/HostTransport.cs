@@ -50,6 +50,9 @@ public sealed class HostTransport
     private bool _sending;
     private Entry _current;
     private int _packetSealedBytes;
+    private int _dataShards;
+    private int _handedOut;
+    private long _sentAt = -1;
     private bool _opened;
 
     private double _parityShare;
@@ -276,6 +279,13 @@ public sealed class HostTransport
         {
             if (_sending)
             {
+                // The frame's first packets are its data shards, and a client can complete it once the last of them
+                // arrives: that instant is its sent instant, not the one after its parity shards.
+                if (_sentAt < 0 && _handedOut >= _dataShards)
+                {
+                    _sentAt = now;
+                }
+
                 if (_packetiser.Remaining == 0)
                 {
                     length = MediaWriter.WriteTiming(
@@ -284,7 +294,7 @@ public sealed class HostTransport
                         TimingOutcome.Sent,
                         Nanoseconds.FromTicks(_current.CaptureTicks, _frequency),
                         Nanoseconds.FromTicks(_current.EncodedTicks, _frequency),
-                        Nanoseconds.FromTicks(now, _frequency)
+                        Nanoseconds.FromTicks(_sentAt, _frequency)
                     );
                     _sending = false;
                     FramesSent++;
@@ -298,6 +308,7 @@ public sealed class HostTransport
                 }
 
                 _packetiser.TryNext(plaintext, out length);
+                _handedOut++;
                 _pacer.Sent(_packetSealedBytes, now);
                 return true;
             }
@@ -474,6 +485,9 @@ public sealed class HostTransport
         }
 
         _current = entry;
+        _dataShards = plan.Shards;
+        _handedOut = 0;
+        _sentAt = -1;
         _sending = true;
     }
 
