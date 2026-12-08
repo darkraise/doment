@@ -74,7 +74,8 @@ public sealed class HarnessScenarioTests(SimulationBuild build)
         JsonElement[] afterAnchor = [.. frames.Where(f => f.GetProperty("frame").GetInt64() >= Anchor)];
         long replacedAfter = afterAnchor.LongCount(f => Class(f) == "replaced");
         Assert.True(replacedAfter * 100 <= afterAnchor.Length, $"{replacedAfter} replaced of {afterAnchor.Length} from {Anchor}");
-        long lost = Count("ringDrops") + Count("encodeFailed") + Count("lostInNetwork") + Count("decodeFailed");
+        long referenceLost = report.GetProperty("referenceLost").GetInt64();
+        long lost = Count("ringDrops") + Count("encodeFailed") + Count("lostInNetwork") + Count("decodeFailed") + referenceLost;
         Assert.True(lost * 100 <= Count("captured"), $"lost against captured: {delivery}");
 
         Assert.Equal(
@@ -86,7 +87,7 @@ public sealed class HarnessScenarioTests(SimulationBuild build)
             Assert.True(frames.LongCount(f => Class(f) == name) == Count(name), $"{name} records against {delivery}");
         }
 
-        Assert.True(frames.LongCount(f => Class(f) == "lostInNetwork") <= Count("lostInNetwork"));
+        Assert.True(frames.LongCount(f => Class(f) == "lostInNetwork") <= Count("lostInNetwork") + referenceLost);
         Assert.DoesNotContain(frames, f => Class(f) is "ringDrops" or "encodeFailed");
 
         long[] endToEnd =

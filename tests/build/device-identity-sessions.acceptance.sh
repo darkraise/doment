@@ -132,7 +132,7 @@ delivery = report["delivery"]
 anchor = report["fps"] // 2
 frames = [f for f in report["frames"] if f["frame"] >= anchor]
 replaced = sum(1 for f in frames if f["class"] == "replaced")
-loss = delivery["ringDrops"] + delivery["encodeFailed"] + delivery["lostInNetwork"] + delivery["decodeFailed"]
+loss = delivery["ringDrops"] + delivery["encodeFailed"] + delivery["lostInNetwork"] + delivery["decodeFailed"] + report["referenceLost"]
 ok = (
     report["exitCode"] == 0
     and delivery["shown"] > 0

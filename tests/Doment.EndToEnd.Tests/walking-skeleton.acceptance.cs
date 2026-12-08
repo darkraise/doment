@@ -83,17 +83,24 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
         return document.RootElement.Clone();
     }
 
-    // A17: captured is what the agent sent plus what its worker dropped, and the drop classes sum to dropped.
-    private static void AssertDeliverySums(JsonElement delivery, string closeLine)
+    // Media transport spec section 10, replacing measurement-harness A17's five classes: captured is what the agent
+    // sent plus what its worker dropped or skipped, and the seven classes sum to dropped.
+    private static void AssertDeliverySums(JsonElement report, string closeLine)
     {
+        JsonElement delivery = report.GetProperty("delivery");
+        long congestionSkips = report.GetProperty("congestionSkips").GetInt64();
         Match drops = WorkerDropsField().Match(closeLine);
         Assert.True(drops.Success, closeLine);
         long ringDrops = long.Parse(drops.Groups[1].Value, CultureInfo.InvariantCulture);
         long encodeFailed = long.Parse(drops.Groups[2].Value, CultureInfo.InvariantCulture);
-        Assert.Equal(FramesOf(closeLine) + ringDrops + encodeFailed, delivery.GetProperty("captured").GetInt64());
+        Assert.Equal(
+            FramesOf(closeLine) + ringDrops + encodeFailed + congestionSkips,
+            delivery.GetProperty("captured").GetInt64()
+        );
         long sum = new[] { "ringDrops", "encodeFailed", "lostInNetwork", "decodeFailed", "replaced" }.Sum(c =>
             delivery.GetProperty(c).GetInt64()
         );
+        sum += congestionSkips + report.GetProperty("referenceLost").GetInt64();
         Assert.Equal(delivery.GetProperty("dropped").GetInt64(), sum);
     }
 
@@ -144,9 +151,11 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
             Assert.Equal(0, counters.GetProperty("tunTxDropped").GetInt64());
         }
 
-        JsonElement delivery = ReportOf(run).GetProperty("delivery");
-        AssertDeliverySums(delivery, close);
+        JsonElement report = ReportOf(run);
+        JsonElement delivery = report.GetProperty("delivery");
+        AssertDeliverySums(report, close);
         Assert.Equal(0, delivery.GetProperty("lostInNetwork").GetInt64());
+        Assert.Equal(0, report.GetProperty("referenceLost").GetInt64());
         Assert.Equal(0, delivery.GetProperty("decodeFailed").GetInt64());
     }
 
@@ -226,8 +235,12 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
 
         JsonElement report = ReportOf(run);
         JsonElement delivery = report.GetProperty("delivery");
-        AssertDeliverySums(delivery, close);
-        Assert.True(delivery.GetProperty("lostInNetwork").GetInt64() <= 15, $"lostInNetwork in {delivery}");
+        AssertDeliverySums(report, close);
+        long referenceLost = report.GetProperty("referenceLost").GetInt64();
+        Assert.True(
+            delivery.GetProperty("lostInNetwork").GetInt64() + referenceLost <= 15,
+            $"lostInNetwork in {delivery}, referenceLost {referenceLost}"
+        );
         JsonElement clock = report.GetProperty("clock");
         long offset = clock.GetProperty("offsetNs").GetInt64();
         long bound = clock.GetProperty("boundNs").GetInt64();

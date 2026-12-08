@@ -179,7 +179,7 @@ public sealed class SessionPairTests
 
         Assert.Equal(0, result.ExitCode);
         TimelineSummary timeline = result.Report.Timeline;
-        AssertAccounted(timeline);
+        AssertAccounted(result.Report);
         Assert.True(timeline.Shown > 0, "no frame was shown");
         Assert.True(timeline.EndToEnd.Count > 0, "no frame was timed");
     }
@@ -207,7 +207,7 @@ public sealed class SessionPairTests
         Assert.Equal(0, result.ExitCode);
         Assert.Null(result.Failure);
         Assert.Equal(4, presenter ? media.PresentersCreated : media.DecodersCreated);
-        AssertAccounted(result.Report.Timeline);
+        AssertAccounted(result.Report);
     }
 
     [Theory]
@@ -256,7 +256,7 @@ public sealed class SessionPairTests
 
         ClientResult result = RunPair(parameters, media);
         TimelineSummary timeline = result.Report.Timeline;
-        AssertAccounted(timeline);
+        AssertAccounted(result.Report);
         Assert.True(result.Ended, "no End");
         // Every decoded frame is released exactly once: by the presenter, or unsubmitted by the client.
         Assert.Equal(timeline.Frames.Count(r => r.DecodedNs is not null), media.Family.Released);
@@ -431,15 +431,23 @@ public sealed class SessionPairTests
         Assert.Equal(0, session.ReceiveSteadyAllocatedBytes);
     }
 
-    // Spec sections 8 and 9: every captured frame is shown or in one drop class, and the stages count the timed shows.
-    private static void AssertAccounted(TimelineSummary timeline)
+    // Every captured frame is shown or in one of the seven drop classes (media transport spec, section 10), and the
+    // stages count the timed shows.
+    private static void AssertAccounted(HarnessReportModel report)
     {
+        TimelineSummary timeline = report.Timeline;
         long captured = Assert.NotNull(timeline.Captured);
         long dropped = Assert.NotNull(timeline.Dropped);
         Assert.Equal(captured, timeline.Shown + dropped);
         Assert.Equal<long?>(
             dropped,
-            timeline.RingDrops + timeline.EncodeFailed + timeline.LostInNetwork + timeline.DecodeFailed + timeline.Replaced
+            timeline.RingDrops
+                + timeline.EncodeFailed
+                + timeline.LostInNetwork
+                + timeline.DecodeFailed
+                + timeline.Replaced
+                + report.CongestionSkips
+                + report.ReferenceLost
         );
         Assert.True(timeline.Refreshes >= timeline.Shown, $"refreshes {timeline.Refreshes}, shown {timeline.Shown}");
         StageStats[] stages =

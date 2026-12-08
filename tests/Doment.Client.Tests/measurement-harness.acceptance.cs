@@ -261,7 +261,9 @@ public sealed class MeasurementHarnessAcceptance
                     + Long(delivery, "encodeFailed")
                     + Long(delivery, "lostInNetwork")
                     + Long(delivery, "decodeFailed")
-                    + Long(delivery, "replaced"),
+                    + Long(delivery, "replaced")
+                    + Long(report, "congestionSkips")
+                    + Long(report, "referenceLost"),
                 dropped
             );
         }
@@ -619,7 +621,7 @@ public sealed class MeasurementHarnessAcceptance
         Assert.Equal(Long(delivery, "untimed"), Count("untimed"));
         Assert.Equal(Long(delivery, "decodeFailed"), Count("decodeFailed"));
         Assert.Equal(Long(delivery, "replaced"), Count("replaced"));
-        Assert.True(Count("lostInNetwork") <= Long(delivery, "lostInNetwork"));
+        Assert.True(Count("lostInNetwork") <= Long(delivery, "lostInNetwork") + Long(report, "referenceLost"));
         Assert.Equal(0, Count("ringDrops"));
         Assert.Equal(0, Count("encodeFailed"));
 
@@ -713,7 +715,13 @@ public sealed class MeasurementHarnessAcceptance
             undecoded >= 100,
             $"decodeFailed {result.Report.Timeline.DecodeFailed}, referenceLost {result.ReferenceLost}"
         );
-        Assert.Equal(result.Report.Timeline.Captured - result.Report.Timeline.LostInNetwork, result.Report.Timeline.DecodeFailed);
+        Assert.Equal(
+            result.Report.Timeline.Captured
+                - result.Report.CongestionSkips
+                - result.Report.Timeline.LostInNetwork
+                - result.ReferenceLost,
+            result.Report.Timeline.DecodeFailed
+        );
     }
 
     [Fact]
@@ -924,6 +932,7 @@ public sealed class MeasurementHarnessAcceptance
             Long(report.GetProperty("delivery"), "captured")
                 - Long(report.GetProperty("delivery"), "ringDrops")
                 - Long(report.GetProperty("delivery"), "encodeFailed")
+                - Long(report, "congestionSkips")
         );
         int checkedFrames = 0;
         foreach (JsonElement record in report.GetProperty("frames").EnumerateArray())

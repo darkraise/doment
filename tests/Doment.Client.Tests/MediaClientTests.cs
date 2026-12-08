@@ -333,7 +333,7 @@ public sealed class MediaClientTests
         scripted.Send(Scripted.Packets(5, FrameKind.Delta, 4));
         scripted.Send(Scripted.Packets(6, FrameKind.Delta, 5));
         scripted.Send(Scripted.Packets(7, FrameKind.Recovery, 3));
-        ClientResult result = scripted.End(congestionSkips: 4);
+        ClientResult result = scripted.End(framesSent: 8, congestionSkips: 4);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(5, result.Complete);
@@ -345,6 +345,15 @@ public sealed class MediaClientTests
         Assert.Equal(3, result.FecRecoveredFrames);
         Assert.Equal(4, result.CongestionSkips);
         Assert.Empty(result.Rejected);
+
+        // Frame 4 was lost in the network; frames 5 and 6 are the two reference-lost frames.
+        TimelineSummary delivery = result.Report.Timeline;
+        Assert.Equal(12, delivery.Captured);
+        Assert.Equal(1, delivery.LostInNetwork);
+        Assert.Equal(2, result.Report.ReferenceLost);
+        Assert.Equal(4, result.Report.CongestionSkips);
+        Assert.Equal<long?>(12 - delivery.Shown, delivery.Dropped);
+        Assert.Equal<long?>(4 + 1 + 2 + delivery.DecodeFailed + delivery.Replaced, delivery.Dropped);
     }
 
     [Fact]
@@ -493,9 +502,9 @@ public sealed class MediaClientTests
         }
 
         // StreamEnd, then the client's Bye acknowledged: the session's result.
-        public ClientResult End(uint congestionSkips = 0)
+        public ClientResult End(uint framesSent = 0, uint congestionSkips = 0)
         {
-            int n = MediaWriter.WriteRecord(_buffer, RecordKind.StreamEnd, 0, 0, 0, congestionSkips, EndReason.Done);
+            int n = MediaWriter.WriteRecord(_buffer, RecordKind.StreamEnd, framesSent, 0, 0, congestionSkips, EndReason.Done);
             _raw.SendRecord(RecordKind.StreamEnd, _buffer.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes));
             var watch = Stopwatch.StartNew();
             while (_client.IsAlive && watch.Elapsed < Generous)

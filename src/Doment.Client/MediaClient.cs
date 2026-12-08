@@ -553,7 +553,10 @@ internal sealed class MediaClient(
             : !ended ? 3
             : _corrupt > 0 ? 1
             : 0;
-        EndCounts? end = _workerEnd is { } reason ? new EndCounts(_framesSent, _ringDrops, _encodeFailures, reason) : null;
+        long referenceLost = _transport.ReferenceLost;
+        EndCounts? end = _workerEnd is { } reason
+            ? new EndCounts(_framesSent, _ringDrops, _encodeFailures, reason) { CongestionSkips = _congestionSkips }
+            : null;
         var report = new HarnessReportModel
         {
             Session = session,
@@ -573,12 +576,12 @@ internal sealed class MediaClient(
             ProbesSent = _probesSent,
             ProbesAnswered = _probesAnswered,
             MinRoundTripNs = _probesAnswered > 0 ? _minRoundTripNs : null,
-            Timeline = media.Timeline.Summarize(end, requested.Frames),
+            Timeline = media.Timeline.Summarize(end, requested.Frames, referenceLost),
             Transport = _stream is null ? "udp" : "tcp",
             KeyFrames = _transport.KeyFrames,
             RecoveryFrames = _transport.RecoveryFrames,
             FecRecoveredFrames = _transport.FecRecoveredFrames,
-            ReferenceLost = _transport.ReferenceLost,
+            ReferenceLost = referenceLost,
             CongestionSkips = _congestionSkips,
         };
         return new ClientResult(

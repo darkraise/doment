@@ -176,21 +176,24 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         Assert.InRange(P50Ms(report.GetProperty("stages"), "receive"), -0.5, 2);
     }
 
-    private static void AssertCleanSums(string output, JsonElement delivery)
+    private static void AssertCleanSums(string output, JsonElement report)
     {
+        JsonElement delivery = report.GetProperty("delivery");
         string log = File.ReadAllText(Path.Combine(output, "nodes", "agent.log"));
         Match close = CloseCounts().Match(log);
         Assert.True(close.Success, "no agent close line in:\n" + log);
         long framesSent = long.Parse(close.Groups[1].Value, CultureInfo.InvariantCulture);
         long ringDrops = long.Parse(close.Groups[2].Value, CultureInfo.InvariantCulture);
         long encodeFailed = long.Parse(close.Groups[3].Value, CultureInfo.InvariantCulture);
-        Assert.Equal(framesSent + ringDrops + encodeFailed, Long(delivery, "captured"));
+        Assert.Equal(framesSent + ringDrops + encodeFailed + Long(report, "congestionSkips"), Long(delivery, "captured"));
         Assert.Equal(
             Long(delivery, "ringDrops")
                 + Long(delivery, "encodeFailed")
                 + Long(delivery, "lostInNetwork")
                 + Long(delivery, "decodeFailed")
-                + Long(delivery, "replaced"),
+                + Long(delivery, "replaced")
+                + Long(report, "congestionSkips")
+                + Long(report, "referenceLost"),
             Long(delivery, "dropped")
         );
         Assert.Equal(Long(delivery, "captured") - Long(delivery, "shown"), Long(delivery, "dropped"));
@@ -218,9 +221,11 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         (BenchResult result, string output) = RunBench(scenario, "a17-clean");
 
         Assert.True(result.ExitCode == 0, $"bench exit {result.ExitCode}: {result.StandardError}");
-        JsonElement delivery = ReadReport(output).GetProperty("delivery");
-        AssertCleanSums(output, delivery);
+        JsonElement report = ReadReport(output);
+        JsonElement delivery = report.GetProperty("delivery");
+        AssertCleanSums(output, report);
         Assert.Equal(0, Long(delivery, "lostInNetwork"));
+        Assert.Equal(0, Long(report, "referenceLost"));
         Assert.Equal(0, Long(delivery, "decodeFailed"));
     }
 
@@ -269,8 +274,11 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         Assert.True(result.ExitCode == 0, $"bench exit {result.ExitCode}: {result.StandardError}");
         JsonElement report = ReadReport(output);
         JsonElement delivery = report.GetProperty("delivery");
-        AssertCleanSums(output, delivery);
-        Assert.True(Long(delivery, "lostInNetwork") <= 15, $"lostInNetwork in {delivery}");
+        AssertCleanSums(output, report);
+        Assert.True(
+            Long(delivery, "lostInNetwork") + Long(report, "referenceLost") <= 15,
+            $"lostInNetwork in {delivery}, referenceLost {Long(report, "referenceLost")}"
+        );
         JsonElement clock = report.GetProperty("clock");
         long offset = Long(clock, "offsetNs");
         long bound = Long(clock, "boundNs");
@@ -297,7 +305,8 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
             Long(delivery, "ringDrops")
             + Long(delivery, "encodeFailed")
             + Long(delivery, "lostInNetwork")
-            + Long(delivery, "decodeFailed");
+            + Long(delivery, "decodeFailed")
+            + Long(report, "referenceLost");
         Assert.True(lost * 100 <= Long(delivery, "captured"), $"{lost} lost of {Long(delivery, "captured")} captured");
     }
 
