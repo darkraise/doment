@@ -1,3 +1,5 @@
+using Doment.Core.Transport;
+using Doment.Core.Transport.ErrorCorrection;
 using Doment.Protocol.Media;
 using Doment.Simulation;
 
@@ -621,4 +623,159 @@ public sealed class MediaTransportAcceptance
 
     private static string Describe(ScenarioResult result) =>
         $"presented {result.Presented.Count}, unverified {result.Unverified}, {result.Host}, {result.Client}";
+}
+
+/// <summary>
+/// Independent acceptance tests of statements A3 (the receiver's drops) and A4 (Reed-Solomon), written from the spec's text.
+/// </summary>
+public sealed class MediaTransportCoreQaAcceptance
+{
+    private const long Frequency = 1_000_000_000;
+    private const int ShardBytes = 1000;
+
+    [Fact]
+    public void A4_any_k_of_k_plus_m_shards_rebuild_the_data_for_every_k_and_m()
+    {
+        int failures = 0;
+        string? first = null;
+        int cases = 0;
+        Parallel.For(
+            1,
+            201,
+            new ParallelOptions { MaxDegreeOfParallelism = 4 },
+            k =>
+            {
+                var codec = new ReedSolomon();
+                var random = new Random(1000 + k);
+                const int bytes = 12;
+                int maxParity = Math.Min((k + 1) / 2, 255 - k);
+                for (int m = 1; m <= maxParity; m++)
+                {
+                    byte[] data = new byte[k * bytes];
+                    byte[] shards = new byte[(k + m) * bytes];
+                    byte[] parity = new byte[m * bytes];
+                    bool[] present = new bool[k + m];
+                    for (int set = 0; set < 4; set++)
+                    {
+                        random.NextBytes(data);
+                        codec.Encode(k, m, data, bytes, parity);
+                        Array.Clear(present);
+                        data.CopyTo(shards, 0);
+                        parity.CopyTo(shards, k * bytes);
+                        int[] order = [.. Enumerable.Range(0, k + m).OrderBy(_ => random.Next())];
+                        int[] keep = set == 0 ? [.. Enumerable.Range(m, k)] : order[..k];
+                        foreach (int index in keep)
+                        {
+                            present[index] = true;
+                        }
+                        for (int s = 0; s < k + m; s++)
+                        {
+                            if (!present[s])
+                            {
+                                Array.Fill(shards, (byte)0xEE, s * bytes, bytes);
+                            }
+                        }
+                        bool ok = codec.Decode(k, m, shards, bytes, present);
+                        bool same = ok && shards.AsSpan(0, k * bytes).SequenceEqual(data);
+                        Interlocked.Increment(ref cases);
+                        if (!same)
+                        {
+                            Interlocked.Increment(ref failures);
+                            Interlocked.CompareExchange(ref first, $"k={k} m={m} set={set} ok={ok}", null);
+                        }
+                    }
+                }
+            }
+        );
+
+        Assert.True(failures == 0, $"{failures} of {cases} erasure sets failed; first: {first}");
+        Assert.True(cases >= 3 * 9000, $"only {cases} cases ran");
+    }
+
+    private static MediaMessage Parsed(
+        uint frame,
+        byte k = 2,
+        byte m = 1,
+        byte shard = 0,
+        bool key = false,
+        bool recovery = false,
+        uint reference = 0,
+        uint frameBytes = 2000,
+        int shardBytes = ShardBytes,
+        byte blocks = 1
+    )
+    {
+        byte[] d = new byte[MediaLimits.MediaHeaderBytes + shardBytes];
+        MediaWriter.WriteMediaHead(d, frame, 0, blocks, shard, k, m, key, recovery, reference, frameBytes, (ushort)shardBytes);
+        Assert.Equal(MediaRejection.None, MediaParser.Parse(d, out MediaMessage message));
+        return new MediaMessage
+        {
+            Type = message.Type,
+            Frame = message.Frame,
+            Block = message.Block,
+            Blocks = message.Blocks,
+            Shard = message.Shard,
+            DataShards = message.DataShards,
+            ParityShards = message.ParityShards,
+            Key = message.Key,
+            Recovery = message.Recovery,
+            Reference = message.Reference,
+            FrameBytes = message.FrameBytes,
+            Payload = new byte[shardBytes],
+        };
+    }
+
+    private static ClientTransport NewClient() =>
+        new(new ClientTransportSettings(new StreamParameters(600, 120, 256, 256), Frequency, 400_000));
+
+    [Fact]
+    public void A3_a_packet_that_differs_from_the_first_of_its_frame_is_dropped_and_counted_media_inconsistent()
+    {
+        Func<MediaMessage>[] differing =
+        [
+            () => Parsed(10, shard: 1, frameBytes: 1999),
+            () => Parsed(10, shard: 1, shardBytes: 900),
+            () => Parsed(10, shard: 1, key: true, reference: 0),
+            () => Parsed(10, shard: 1, recovery: true, reference: 0),
+            () => Parsed(10, shard: 1, reference: 9),
+            () => Parsed(10, shard: 1, k: 3),
+            () => Parsed(10, shard: 1, blocks: 2),
+        ];
+        for (int i = 0; i < differing.Length; i++)
+        {
+            ClientTransport client = NewClient();
+            MediaMessage first = Parsed(10, shard: 0);
+            client.OnMedia(first, 0, 1_000_000);
+
+            client.OnMedia(differing[i](), 1, 1_100_000);
+
+            Assert.True(1 == client.MediaInconsistent, $"variant {i}: counted {client.MediaInconsistent}");
+            Assert.Equal(0, client.MediaStale);
+        }
+    }
+
+    [Fact]
+    public void A3_a_consistent_packet_of_the_same_frame_is_not_counted()
+    {
+        ClientTransport client = NewClient();
+        client.OnMedia(Parsed(10, shard: 0), 0, 1_000_000);
+        client.OnMedia(Parsed(10, shard: 1), 1, 1_100_000);
+
+        Assert.Equal(0, client.MediaInconsistent);
+        Assert.Equal(0, client.MediaStale);
+    }
+
+    [Fact]
+    public void A3_a_packet_of_a_frame_older_than_the_64_frame_window_is_dropped_and_counted_media_stale()
+    {
+        ClientTransport client = NewClient();
+        client.OnMedia(Parsed(100, shard: 0), 0, 1_000_000);
+
+        client.OnMedia(Parsed(36, shard: 0), 1, 1_100_000);
+        Assert.Equal(1, client.MediaStale);
+
+        client.OnMedia(Parsed(10, shard: 0), 2, 1_200_000);
+        Assert.Equal(2, client.MediaStale);
+        Assert.Equal(0, client.MediaInconsistent);
+    }
 }
