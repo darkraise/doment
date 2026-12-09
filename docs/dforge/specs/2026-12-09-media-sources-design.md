@@ -156,8 +156,9 @@ libx264; approved 2026-12-09 through decision 2); no shipped binary invokes it.
 
 A `ContentModel` is a set of activity states, each with:
 
-- a relative-size distribution: eleven quantiles of size ÷ budget (p0, p10, …, p90, p99, p100 — eleven values, sampled
-  by inverse transform with linear interpolation between them);
+- a relative-size distribution: fourteen quantiles of size ÷ budget (p0, p10, …, p90, p99, p99.5, p99.9, p100 —
+  fourteen values, sampled by inverse transform with linear interpolation between them; owner ruling t13-a7,
+  2026-12-10, added p99.5 and p99.9 so that a state whose top 1% holds one outlier frame meets A7 whatever the seed);
 - a mean dwell in frames (each visit lasts a real number of frames drawn uniformly from 50% (inclusive) to 150%
   (exclusive) of that mean, rounded half up, at least 1; a mean of 1 therefore always gives 1);
 - the probability of moving to each other state when the dwell ends.

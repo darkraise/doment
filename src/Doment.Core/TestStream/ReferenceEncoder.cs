@@ -144,10 +144,10 @@ public static class ReferenceFrames
         Span<byte> content = destination[HeaderBytes..];
         while (content.Length >= sizeof(ulong))
         {
-            BinaryPrimitives.WriteUInt64BigEndian(content, Next(ref state));
+            BinaryPrimitives.WriteUInt64BigEndian(content, TestStreamRandom.Next(ref state));
             content = content[sizeof(ulong)..];
         }
-        ulong last = Next(ref state);
+        ulong last = TestStreamRandom.Next(ref state);
         for (int i = 0; i < content.Length; i++)
         {
             content[i] = (byte)(last >> (56 - 8 * i));
@@ -192,7 +192,7 @@ public static class ReferenceFrames
         ReadOnlySpan<byte> content = bytes[HeaderBytes..];
         while (content.Length >= sizeof(ulong))
         {
-            ulong wanted = Next(ref state);
+            ulong wanted = TestStreamRandom.Next(ref state);
             ulong held = BinaryPrimitives.ReadUInt64BigEndian(content);
             if (held != wanted)
             {
@@ -203,7 +203,7 @@ public static class ReferenceFrames
             }
             content = content[sizeof(ulong)..];
         }
-        ulong last = Next(ref state);
+        ulong last = TestStreamRandom.Next(ref state);
         for (int i = 0; i < content.Length; i++)
         {
             byte wanted = (byte)(last >> (56 - 8 * i));
@@ -229,15 +229,7 @@ public static class ReferenceFrames
     {
         ulong state = frame;
         ulong capture = (ulong)captureNs;
-        return Next(ref state) ^ ((ulong)reference << 8 | (byte)kind) ^ Next(ref capture);
-    }
-
-    private static ulong Next(ref ulong state)
-    {
-        ulong z = state += 0x9E3779B97F4A7C15;
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
-        return z ^ (z >> 31);
+        return TestStreamRandom.Next(ref state) ^ ((ulong)reference << 8 | (byte)kind) ^ TestStreamRandom.Next(ref capture);
     }
 }
 
