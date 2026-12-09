@@ -150,8 +150,8 @@ A `ContentModel` is a set of activity states, each with:
 
 - a relative-size distribution: eleven quantiles of size ÷ budget (p0, p10, …, p90, p99, p100 — eleven values, sampled
   by inverse transform with linear interpolation between them);
-- a mean dwell in frames (each visit lasts a number of frames drawn uniformly from 50% to 150% of that mean, rounded,
-  at least 1);
+- a mean dwell in frames (each visit lasts a real number of frames drawn uniformly from 50% (inclusive) to 150%
+  (exclusive) of that mean, rounded half up, at least 1; a mean of 1 therefore always gives 1);
 - the probability of moving to each other state when the dwell ends.
 
 A model starts in the state of its trace's first frame. With the bounded dwell, one pass through the desktop states ends
@@ -166,7 +166,7 @@ in replay (section 6).
 
 `ContentModels.Desktop` has the states `still`, `typing`, `scroll`, `drag` and `video`; `ContentModels.Game` has
 `motion` and `cut` (`cut` has a dwell of one frame). Their numbers are fitted from the committed traces: each state's
-quantiles from the `d` frames carrying its segment label (`k` frames count toward the dwell and the key size only), its dwell from the mean run length of the label, its
+quantiles from the `d` frames carrying its segment label (`k` frames count toward the dwell and the key size only), its dwell from the mean run length of the label, runs counted in file order and not joined across the wrap; its
 transitions from the label changes, counted cyclically (the frame after the last is the first, as replay wraps), so
 every state has an exit. The fitter is test code (`ContentModelFitTests` in `Doment.Core.Tests`), which
 fails when the committed `ContentModels` data differs from what it computes and prints the data that would match.
@@ -281,7 +281,8 @@ host is a named owner action in the plan, placed before that push.
 `listen --content desktop|game --seed 1`, `connect --frames <5400 desktop, 1200 game> --fps 120 --size 2560x1440
 --refresh 120` with `--bitrate` and `--max-bitrate` at 30,000 (desktop) or 50,000 (game). The bound is on the
 `encodedToReceived` stage less the scenario's 1 ms one-way delay. Desktop runs 5,400 frames (45 s) so that one pass
-through its states fits (section 5).
+through its states fits (section 5). The three desktop scenario files set `timeoutSeconds` to 120; the game files keep
+the bench's default 60 (`tools/Doment.Bench/Scenario.cs:73`).
 
 The named bitrate is the send target (media transport section 11's convention, review U2): `--bitrate` and
 `--max-bitrate` equal cap what the controller sends, and the encoder's target is what fits under it after parity and
@@ -332,11 +333,11 @@ A8. [test, high] Two synthetic runs with the same seed produce the same sizes an
 A9. [test, high] Over the link model with no loss, at 2560 × 1440 and 120 fps with `--bitrate` and `--max-bitrate` at each content's bitrate (reference at 50,000), a run of each source (5,400 frames of synthetic desktop, 3,600 of each committed trace, 1,200 of reference and of synthetic game) ends with `corrupt`, `orderBroken`, `timingBroken` and `captureMismatch` all 0 and `lostInNetwork`, `referenceLost` and `decodeFailed` 0; frames skipped for congestion are allowed and counted.
 A10. [test, neg, high] The sink refuses and counts a frame with one changed byte (`corrupt`); a frame number not above the last verified, a delta whose reference is not the last verified frame, a recovery frame whose reference was never verified, and a first frame that is not a key frame (`orderBroken`); a capture instant more than 1 µs off its grid slot or not after the previous one (`timingBroken`). None of them reaches the decoder, and `connect` exits 1.
 A11. [test, neg, high] A frame whose header capture instant differs from its Timing message's is counted `captureMismatch`, and `connect` exits 1.
-A12. [test, high] Over the link model at 120 fps and 2560 × 1440, with `ContentModels.Game` (seed 1, 2,400 frames) and the game trace's replay at 50,000 kbit/s and `ContentModels.Desktop` (seed 1, 5,400 frames) and the desktop trace's replay at 30,000 kbit/s, each at 0%, 1% and 5% random loss (twelve runs): at 0% and 1% at least 99% of frames are presented, at 5% at least 95%; in every run, over every presented frame, the instant the client could decode it less its encoded instant (a list `TransportScenario` records, equal to its `CaptureToReceive` because its encoder takes no virtual time), less the 1 ms one-way delay, is at most 8 ms at p50 and 16 ms at p99, and the sink counters are 0. This is the gating proof of the transport bound (section 9).
+A12. [test, high] Over the link model at 120 fps and 2560 × 1440, with `ContentModels.Game` (seed 1) and the game trace's replay, each 2,400 frames at 50,000 kbit/s, and `ContentModels.Desktop` (seed 1) and the desktop trace's replay, each 5,400 frames at 30,000 kbit/s, each at 0%, 1% and 5% random loss (twelve runs): at 0% and 1% at least 99% of frames are presented, at 5% at least 95%; in every run, over every presented frame, the instant the client could decode it less its encoded instant (a list `TransportScenario` records, equal to its `CaptureToReceive` because its encoder takes no virtual time), less the 1 ms one-way delay, is at most 8 ms at p50 and 16 ms at p99, and the sink counters are 0. This is the gating proof of the transport bound (section 9).
 A13. [test, high] On the bench, each of the six exit-criterion scenarios of section 9 has the sink verify at least 99% of its frames at 0% and 1% loss and at least 95% at 5%, its report's `encodedToReceived` stage less 1 ms is at most 8 ms at p50 and 16 ms at p99, and its sink counters are 0, in a local run on this host recorded in the M2 register's row 3 (section 9: gating CI checks only the functional parts).
 A14. [test, high] `listen --content desktop`, `--content game` with `--seed 7`, and `--trace <committed game trace>` each print their `content` line and stream; `--content` with `--trace`, an unknown content name and a seed that is not an unsigned 64-bit number are usage errors (exit 2); with no option `listen` streams `reference`, and the media transport's A27 (`clean` harness scenario) still passes.
 A15. [test, high] A 2560 × 1440 StreamRequest is granted; width or height 7,681 is StreamBusy 2 from the host and a usage error (exit 2) in `connect`.
-A16. [test, high] The encoder with each `IFrameSizes`, the replay source and the sink allocate no bytes per frame after the first 120 frames of a 1,200-frame run (`GC.GetAllocatedBytesForCurrentThread`).
+A16. [test, high] The encoder with each `IFrameSizes`, the replay source and the sink allocate no bytes per frame after the first 120 frames of a 1,200-frame run (5,400 frames for `ContentModels.Desktop` and for the desktop trace's replay, so a state change and the replay's wrap are measured) (`GC.GetAllocatedBytesForCurrentThread`).
 A17. [test, high] The harness report and the JSON summary carry the `sink` object with `verified` and its four counters and the `encodedToReceived` stage with `count`, `p50Ns` and `p99Ns`; `encodedToReceived` equals send plus receive for every shown frame in a `--report-frames` report; a refused frame's per-frame class is its verdict, and `connect` prints the first refusal with its frame number and rule.
 A18. [demo, high] `tools/media-traces/record-nvenc.sh` and `tools/media-traces/README.md` give the owner's Windows recording command and the conversion step, `docs/third-party-exceptions.md` lists ffmpeg as B4, `docs/architecture.md` records section 10's changes, and the register rows cite the statements above.
 A19. [test, neg, high] A synthetic model whose fitted states run in a line keeps cycling through every state over 36,000 frames, and a trace with no key frame is rejected `no-key` before `listen` streams.
@@ -430,3 +431,6 @@ From `.dforge/spec-review-2026-12-09-media-sources-design-1-report.md` (24 rulin
 - F15 a miss in the first task or in A12 goes to the owner; nothing is loosened to pass (Riskiest assumption).
 - F16 small definitions: R26's "received", `--seed` ignored where unused, top-level `corrupt` kept, 32 MiB file limit
   (sections 6, 7, 8).
+- Round 2 (`.dforge/spec-review-2026-12-09-media-sources-design-2-report.md`, 12 rulings): F1 closed. The drawn dwell
+  is rounded half up, not its bounds; run lengths are not joined across the wrap; A12's replay runs carry the frame
+  counts of their content; the desktop scenario files set `timeoutSeconds` 120; A16 runs 5,400 frames for desktop.
