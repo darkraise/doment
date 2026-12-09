@@ -217,12 +217,12 @@ t_A16() {
 
 SUITES=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh run.sh architecture-decisions.acceptance.sh
   ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
-  media-transport.acceptance.sh)
+  media-transport.acceptance.sh media-sources.acceptance.sh)
 REPO7=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
   gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
-  media-transport.acceptance.sh)
+  media-transport.acceptance.sh media-sources.acceptance.sh)
 QUICK5=(ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh
-  measurement-harness.acceptance.sh media-transport.acceptance.sh)
+  measurement-harness.acceptance.sh media-transport.acceptance.sh media-sources.acceptance.sh)
 FIX2=(run.sh architecture-decisions.acceptance.sh)
 MODES=(verify check timing acceptance acceptance-repo acceptance-fixtures)
 
@@ -237,7 +237,7 @@ rc=0
 [[ -f "@TREE@/rc/@NAME@" ]] && rc=$(<"@TREE@/rc/@NAME@")
 exit "$rc"'
 
-# ci_tree <name>: $TREE holds a copy of build/ci.sh, stubs of check.sh, gate.sh and the nine acceptance scripts, a
+# ci_tree <name>: $TREE holds a copy of build/ci.sh, stubs of check.sh, gate.sh and the ten acceptance scripts, a
 # clean stand-in framework, and tool directories: $TREE/stub (stub tools, a logging `timeout` and `df`) before $TREE/sys.
 ci_tree() {
   TREE=$OUTSIDE/$1
@@ -251,7 +251,7 @@ ci_tree() {
     printf '#!%s\n%s\n' "$BASH_BIN" "$body" > "$TREE/$rel"
   done
   for t in bash dirname git find grep awk mktemp rm sort nproc; do ln -s "$(command -v "$t")" "$TREE/sys/$t"; done
-  for t in clang jq file ps pgrep flock ip unshare nsenter setpriv; do
+  for t in clang jq file ps pgrep flock ip unshare nsenter setpriv ffmpeg ffprobe; do
     printf '#!/bin/sh\nexit 0\n' > "$TREE/stub/$t"
     chmod +x "$TREE/stub/$t"
   done
@@ -382,7 +382,7 @@ t_A5() {
     ci acceptance
     rc_is 0
     eq "$(head -n 1 <<<"$OUT")" "ci: scope=$([[ $scope == quick ]] && echo quick || echo full)" "first line"
-    eq "$(suite_seq)" "$(join_list "${SUITES[@]}")" "the nine scripts, in order"
+    eq "$(suite_seq)" "$(join_list "${SUITES[@]}")" "the ten scripts, in order"
     eq "$(grep -E '^ci: suite ' <<<"$OUT")" "$(suite_pairs "${SUITES[@]}")" "suite lines"
     hasnt '^::notice::'
   done
@@ -1052,7 +1052,7 @@ TESTS=(
   "A2: build/check.sh refuses 0, -1 and two for DOMENT_CHECK_TEST_MODULES before any step|t_A2"
   "A3: every mode of build/ci.sh exports DOMENT_CHECK_TEST_MODULES=1|t_A3"
   "A4: acceptance-repo and acceptance-fixtures run their lists per scope, the fixtures under timeout -k 30 2400|t_A4"
-  "A5: acceptance runs all nine scripts in order, equals the two full lists, and runs every script through failures|t_A5"
+  "A5: acceptance runs all ten scripts in order, equals the two full lists, and runs every script through failures|t_A5"
   "A6: ci.sh refuses any other DOMENT_CI_SCOPE with exit 2|t_A6"
   "A6: no event but a push to a branch other than master gets quick|t_A6_scope"
   "A7: the workflow's matrix, run step and DOMENT_CI_SCOPE per event|t_A7"

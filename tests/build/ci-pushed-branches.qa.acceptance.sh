@@ -476,6 +476,7 @@ t_A4() {
   stand_in "$t/tests/build/walking-skeleton.acceptance.sh" 0
   stand_in "$t/tests/build/measurement-harness.acceptance.sh" 0
   stand_in "$t/tests/build/media-transport.acceptance.sh" 0
+  stand_in "$t/tests/build/media-sources.acceptance.sh" 0
   for combo in "0 0 0" "3 0 0" "0 4 0" "0 0 5" "3 4 5" "0 4 5"; do
     read -r a b c <<<"$combo"
     case_ "suites exit $a $b $c"
@@ -487,7 +488,7 @@ t_A4() {
     RC=$(<"$S/a4.rc")
     OUT=$(<"$S/a4.out")
     if [[ $a == 0 && $b == 0 && $c == 0 ]]; then rc_is 0; else rc_is 1; fi
-    eq "$(cut -d' ' -f1 "$QA_LOG" | paste -sd,)" "repository-build.acceptance.sh,repository-build-nativeaot.acceptance.sh,run.sh,architecture-decisions.acceptance.sh,ci-pushed-branches.acceptance.sh,gates-declared.acceptance.sh,walking-skeleton.acceptance.sh,measurement-harness.acceptance.sh,media-transport.acceptance.sh" "suites run, in order"
+    eq "$(cut -d' ' -f1 "$QA_LOG" | paste -sd,)" "repository-build.acceptance.sh,repository-build-nativeaot.acceptance.sh,run.sh,architecture-decisions.acceptance.sh,ci-pushed-branches.acceptance.sh,gates-declared.acceptance.sh,walking-skeleton.acceptance.sh,measurement-harness.acceptance.sh,media-transport.acceptance.sh,media-sources.acceptance.sh" "suites run, in order"
   done
   case_ "usage"
   run 30 bash "$t/build/ci.sh"
@@ -659,7 +660,7 @@ t_A11() {
   : > "$S/a11zlib/zlib.h"
   : > "$S/a11tun"
   for c in git grep find df awk dirname sed cat tr head sort mktemp uname; do ln -sf "$(command -v "$c")" "$bin/$c"; done
-  for c in clang jq file ps pgrep flock ip unshare nsenter setpriv; do
+  for c in clang jq file ps pgrep flock ip unshare nsenter setpriv ffmpeg ffprobe; do
     printf '#!/bin/sh\nexit 0\n' > "$bin/$c"
     chmod +x "$bin/$c"
   done
@@ -749,7 +750,7 @@ t_A16() {
   case_ "acceptance suites run without it"
   mkdir -p "$t/tests/build"
   local f
-  for f in repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh run.sh architecture-decisions.acceptance.sh ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh media-transport.acceptance.sh; do stand_in "$t/tests/build/$f" 0; done
+  for f in repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh run.sh architecture-decisions.acceptance.sh ci-pushed-branches.acceptance.sh gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh media-transport.acceptance.sh media-sources.acceptance.sh; do stand_in "$t/tests/build/$f" 0; done
   : > "$QA_LOG"
   OUT=$(env DOMENT_CI_PIN_ON_MASTER=1 timeout -k 10 60 bash "$t/build/ci.sh" acceptance 2>&1) && RC=0 || RC=$?
   rc_is 0
@@ -937,7 +938,7 @@ EOF
 
 declare -A DESC=(
   [A1]="a push of any branch runs every job on self-hosted doment-linux" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
-  [A3]="framework checked out at the pin without LFS objects, strict pin" [A4]="ci.sh acceptance runs the nine scripts, each, and fails when any failed"
+  [A3]="framework checked out at the pin without LFS objects, strict pin" [A4]="ci.sh acceptance runs the ten scripts, each, and fails when any failed"
   [A5]="DOMENT_GATE_PIN_ON_MASTER=1 makes the gate check ancestry on any branch or detached HEAD" [A6]="DOMENT_CI_PIN_ON_MASTER for master pushes and pull requests only"
   [A7]="on: allowlist and the fork pull request condition" [A8]="no GitHub-hosted runner, every action at a full SHA"
   [A9]="the secret in the framework checkout only, verify finds no key, contents: read" [A10]="a pin absent from the framework's remote fails at the checkout with an annotation"

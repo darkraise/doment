@@ -71,7 +71,7 @@ verify() {
 
   local tool pkg
   for tool in clang:clang jq:jq file:file ps:procps pgrep:procps flock:util-linux ip:iproute2 unshare:util-linux \
-    nsenter:util-linux setpriv:util-linux; do
+    nsenter:util-linux setpriv:util-linux ffmpeg:ffmpeg ffprobe:ffmpeg; do
     pkg=${tool#*:}
     tool=${tool%%:*}
     if ! command -v "$tool" > /dev/null 2>&1; then
@@ -195,7 +195,7 @@ timing() {
 # suites, the fixture scripts, then the rest.
 REPO_SUITES=(repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh ci-pushed-branches.acceptance.sh
   gates-declared.acceptance.sh walking-skeleton.acceptance.sh measurement-harness.acceptance.sh
-  media-transport.acceptance.sh)
+  media-transport.acceptance.sh media-sources.acceptance.sh)
 QUICK_SUITES=("${REPO_SUITES[@]:2}")
 FIXTURE_SCRIPTS=(run.sh architecture-decisions.acceptance.sh)
 ALL_SCRIPTS=("${REPO_SUITES[@]:0:2}" "${FIXTURE_SCRIPTS[@]}" "${REPO_SUITES[@]:2}")

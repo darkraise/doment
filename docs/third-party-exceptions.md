@@ -22,6 +22,7 @@ Licences of B1 to B3 were read on their repositories on 2026-11-24 (`xunit/xunit
 | B1 | xUnit v3 | `xunit.v3`, `xunit.v3.*`, `xunit.analyzers`, `Microsoft.Bcl.AsyncInterfaces`, `Microsoft.Win32.Registry`, `System.Security.AccessControl` | Unit tests | Apache-2.0; MIT for the three Microsoft-published packages | 2026-11-24 |
 | B2 | Microsoft Testing Platform | `Microsoft.Testing.Platform`, `Microsoft.Testing.Platform.*`, `Microsoft.Testing.Extensions.*`, `Microsoft.ApplicationInsights` | Test runner | MIT | 2026-11-24 |
 | B3 | CSharpier | `csharpier` | Formatting | MIT | 2026-11-24 |
+| B4 | FFmpeg | `ffmpeg`, `ffprobe` (with libx264) | Recording and converting size traces | LGPL-2.1-or-later; GPL-2.0-or-later with libx264 | 2026-12-09 |
 
 ## Platform packages
 

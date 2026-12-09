@@ -87,7 +87,7 @@ t_A16() {
   has '^gate: [0-9]+ projects checked, [0-9]+ packages seen, 0 violations$'
 }
 
-CI_TOOLS=(clang jq file ps pgrep flock ip unshare nsenter setpriv)
+CI_TOOLS=(clang jq file ps pgrep flock ip unshare nsenter setpriv ffmpeg ffprobe)
 
 # ci_tree <name>: a stand-in tree with a copy of build/ci.sh, a clean framework checkout, and a PATH made of system
 # tool links and stub tools, so only the stubs vary.
