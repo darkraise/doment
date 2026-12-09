@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using Doment.Core.Seams;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
@@ -168,8 +169,14 @@ public static class ReferenceFrames
         return true;
     }
 
-    public static bool ContentMatches(in FrameHeader header, ReadOnlySpan<byte> bytes)
+    public static bool ContentMatches(in FrameHeader header, ReadOnlySpan<byte> bytes) =>
+        ContentMatches(header, bytes, out _, out _);
+
+    // On a mismatch, expected and actual are the first content byte that differs and the byte the frame holds there.
+    internal static bool ContentMatches(in FrameHeader header, ReadOnlySpan<byte> bytes, out byte expected, out byte actual)
     {
+        expected = 0;
+        actual = 0;
         if (bytes.Length < HeaderBytes)
         {
             return false;
@@ -179,8 +186,13 @@ public static class ReferenceFrames
         ReadOnlySpan<byte> content = bytes[HeaderBytes..];
         while (content.Length >= sizeof(ulong))
         {
-            if (BinaryPrimitives.ReadUInt64BigEndian(content) != Next(ref state))
+            ulong wanted = Next(ref state);
+            ulong held = BinaryPrimitives.ReadUInt64BigEndian(content);
+            if (held != wanted)
             {
+                int shift = 56 - 8 * (BitOperations.LeadingZeroCount(held ^ wanted) / 8);
+                expected = (byte)(wanted >> shift);
+                actual = (byte)(held >> shift);
                 return false;
             }
             content = content[sizeof(ulong)..];
@@ -188,8 +200,11 @@ public static class ReferenceFrames
         ulong last = Next(ref state);
         for (int i = 0; i < content.Length; i++)
         {
-            if (content[i] != (byte)(last >> (56 - 8 * i)))
+            byte wanted = (byte)(last >> (56 - 8 * i));
+            if (content[i] != wanted)
             {
+                expected = wanted;
+                actual = content[i];
                 return false;
             }
         }
