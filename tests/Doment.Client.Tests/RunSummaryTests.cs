@@ -80,7 +80,8 @@ public sealed class RunSummaryTests
             "{\"session\":\"0a0b0c0d\",\"peer\":\"10.0.0.1:7000\",\"requested\":600,\"accepted\":true,\"complete\":590,"
                 + "\"incomplete\":4,\"late\":0,\"missing\":6,\"corrupt\":0,\"outOfOrder\":0,\"ringDrops\":1,"
                 + "\"rejected\":{\"length\":2},\"ended\":true,\"transport\":\"tcp\",\"keyFrames\":2,\"recoveryFrames\":3,"
-                + "\"fecRecoveredFrames\":4,\"referenceLost\":5,\"congestionSkips\":6}",
+                + "\"fecRecoveredFrames\":4,\"referenceLost\":5,\"congestionSkips\":6,\"sink\":{\"verified\":0,"
+                + "\"corrupt\":0,\"orderBroken\":0,\"timingBroken\":0,\"captureMismatch\":0},\"firstRefusal\":null}",
             result.ToJson()
         );
     }

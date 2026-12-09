@@ -1,3 +1,4 @@
+using Doment.Core.Transport;
 using Doment.Protocol.Media;
 
 namespace Doment.Core.Timing;
@@ -22,6 +23,10 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
     private readonly bool[] _decoded = new bool[frames];
     private readonly long[] _decodedAt = new long[frames];
     private readonly bool[] _decodeFailed = new bool[frames];
+    private readonly bool[] _verified = new bool[frames];
+    private readonly bool[] _hasInBand = new bool[frames];
+    private readonly long[] _inBandCapture = new long[frames];
+    private readonly FrameVerdict[] _refusals = new FrameVerdict[frames];
     private readonly bool[] _shown = new bool[frames];
     private readonly long[] _presented = new long[frames];
     private readonly bool[] _hasPrevious = new bool[frames];
@@ -35,6 +40,10 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
     private long _repeats;
     private bool _hasLastRefresh;
     private long _lastRefresh;
+    private long _verifiedCount;
+    private long _corrupt;
+    private long _orderBroken;
+    private long _timingBroken;
 
     public void HostInstants(uint frame, long captureNs, long encodedNs, long sentNs)
     {
@@ -88,6 +97,44 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
         }
     }
 
+    // The sink passed the frame. The capture instant is the one its header carries, null when it has no header (a test
+    // sink that passes any bytes).
+    public void Verified(uint frame, long? captureNs)
+    {
+        _verifiedCount++;
+        if (frame < frames)
+        {
+            _verified[frame] = true;
+            _hasInBand[frame] = captureNs is not null;
+            _inBandCapture[frame] = captureNs ?? 0;
+        }
+    }
+
+    // The sink refused the frame: it counts decodeFailed like a frame the decoder failed, and in its verdict's counter.
+    public void Refused(uint frame, FrameVerdict verdict)
+    {
+        switch (verdict)
+        {
+            case FrameVerdict.Corrupt:
+                _corrupt++;
+                break;
+            case FrameVerdict.OrderBroken:
+                _orderBroken++;
+                break;
+            case FrameVerdict.TimingBroken:
+                _timingBroken++;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(verdict), verdict, "not a refusal");
+        }
+
+        if (frame < frames)
+        {
+            _decodeFailed[frame] = true;
+            _refusals[frame] = verdict;
+        }
+    }
+
     public void Refreshed(long refreshNs, uint frame, bool isNew)
     {
         _refreshes++;
@@ -117,6 +164,7 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
         var decode = new List<long>();
         var present = new List<long>();
         var endToEnd = new List<long>();
+        var encodedToReceived = new List<long>();
         var records = new List<FrameRecord>();
         long shown = 0,
             onTime = 0,
@@ -125,7 +173,8 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             decodeFailed = 0,
             replaced = 0,
             completed = 0,
-            timings = 0;
+            timings = 0,
+            captureMismatch = 0;
         long? maxBound = null;
         long firstShowing = long.MaxValue,
             lastShowing = long.MinValue;
@@ -142,6 +191,11 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             if (_completed[f])
             {
                 completed++;
+            }
+
+            if (_verified[f] && _hasInBand[f] && _hasHost[f] && _inBandCapture[f] != _capture[f])
+            {
+                captureMismatch++;
             }
 
             OffsetEstimate? estimate =
@@ -202,7 +256,13 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             else if (_decodeFailed[f])
             {
                 decodeFailed++;
-                cls = "decodeFailed";
+                cls = _refusals[f] switch
+                {
+                    FrameVerdict.Corrupt => "corrupt",
+                    FrameVerdict.OrderBroken => "orderBroken",
+                    FrameVerdict.TimingBroken => "timingBroken",
+                    _ => "decodeFailed",
+                };
             }
             else if (_completed[f])
             {
@@ -212,6 +272,11 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             else
             {
                 cls = "lostInNetwork";
+            }
+
+            if (_verified[f] && timed && _completed[f] && (_shown[f] || cls == "replaced"))
+            {
+                encodedToReceived.Add(_received[f] - (_encoded[f] - offset));
             }
 
             if (_hasHost[f] || _completed[f] || _decoded[f] || _decodeFailed[f] || _shown[f])
@@ -241,6 +306,7 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             Decode = Percentiles.Of(decode.ToArray()),
             Present = Percentiles.Of(present.ToArray()),
             EndToEnd = Percentiles.Of(endToEnd.ToArray()),
+            EncodedToReceived = Percentiles.Of(encodedToReceived.ToArray()),
             Captured = captured,
             Skipped = end is { Reason: EndReason.Done } ? requested - captured : null,
             Dropped = captured - shown,
@@ -255,6 +321,11 @@ public sealed class FrameTimeline(uint frames, int deadlineMs)
             Untimed = untimed,
             DecodeFailed = decodeFailed,
             Replaced = replaced,
+            Verified = _verifiedCount,
+            Corrupt = _corrupt,
+            OrderBroken = _orderBroken,
+            TimingBroken = _timingBroken,
+            CaptureMismatch = captureMismatch,
             Refreshes = shown == 0 ? 0 : _refreshesAtShow[last] - _refreshesAtShow[first] + 1,
             Duplicated = shown == 0 ? 0 : _repeatsAtShow[last] - _repeatsAtShow[first],
             TimingsReceived = timings,

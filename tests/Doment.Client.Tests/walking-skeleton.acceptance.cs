@@ -767,7 +767,8 @@ public sealed class WalkingSkeletonAcceptance
         }
     }
 
-    // The thirteen fields of walking-skeleton A24, then the six the media transport spec adds (section 10).
+    // The thirteen fields of walking-skeleton A24, the six the media transport spec adds (section 10), then the media
+    // sources spec's two (section 7).
     private static readonly string[] Fields =
     [
         "session",
@@ -789,6 +790,8 @@ public sealed class WalkingSkeletonAcceptance
         "fecRecoveredFrames",
         "referenceLost",
         "congestionSkips",
+        "sink",
+        "firstRefusal",
     ];
 
     private static void AssertSummary(ClientResult result)
@@ -802,7 +805,7 @@ public sealed class WalkingSkeletonAcceptance
             Fields.Order(StringComparer.Ordinal),
             root.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)
         );
-        Assert.Equal(19, root.EnumerateObject().Count());
+        Assert.Equal(21, root.EnumerateObject().Count());
         Assert.Matches("^[0-9a-f]{8}$", root.GetProperty("session").GetString());
         Assert.Matches(@"^\d+\.\d+\.\d+\.\d+:\d+$", root.GetProperty("peer").GetString());
         foreach (

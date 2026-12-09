@@ -34,8 +34,8 @@ public sealed record ClientResult(
     long CongestionSkips = 0
 )
 {
-    // One line: the thirteen fields in the spec's order, then the six transport fields; ExitCode, Busy, Report, Failure,
-    // UntrustedKey and NoCommonSuite are not written.
+    // One line: the thirteen fields in the spec's order, the six transport fields, then the sink's two from the report;
+    // ExitCode, Busy, Report, Failure, UntrustedKey and NoCommonSuite are not written.
     public string ToJson()
     {
         using var stream = new MemoryStream();
@@ -67,6 +67,7 @@ public sealed record ClientResult(
             json.WriteNumber("fecRecoveredFrames", FecRecoveredFrames);
             json.WriteNumber("referenceLost", ReferenceLost);
             json.WriteNumber("congestionSkips", CongestionSkips);
+            HarnessReport.Sink(json, Report.Timeline, Report.FirstRefusal);
             json.WriteEndObject();
         }
 

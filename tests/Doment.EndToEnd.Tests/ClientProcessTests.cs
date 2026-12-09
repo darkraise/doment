@@ -273,7 +273,7 @@ public sealed partial class ClientProcessTests : IClassFixture<PairedState>, IDi
         ProcessResult result = SimulationBuild.Run("doment", Connect(address, "--frames", "60", "--report", path), Generous);
 
         Assert.True(result.ExitCode == 0, $"exited {result.ExitCode}: {result.Error}");
-        Assert.Equal(19, JsonLine(result.Output).EnumerateObject().Count());
+        Assert.Equal(21, JsonLine(result.Output).EnumerateObject().Count());
         Assert.False(File.Exists(path + ".tmp"), "the temporary file is left");
         using (JsonDocument report = JsonDocument.Parse(File.ReadAllText(path)))
         {

@@ -46,7 +46,8 @@ public sealed class ClientSession(
     // The wait of a session over TCP for a record or a datagram. Null: one over the operating system's sockets.
     public IReadinessWait? Readiness { get; init; }
 
-    // Gets the session's `session <id> transport udp|tcp` line and its `dscp` line. Null: neither is written.
+    // Gets the session's `session <id> transport udp|tcp` line, its `dscp` line and the sink's `sink refused frame` line.
+    // Null: none is written.
     public TextWriter? Log { get; init; }
 
     // Read after Run returns.

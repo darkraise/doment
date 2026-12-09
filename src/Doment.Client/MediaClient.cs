@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using Doment.Core.Seams;
 using Doment.Core.Security;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
@@ -90,7 +91,6 @@ internal sealed class MediaClient(
     private long _mainSteadyAllocatedBytes = -1;
     private long _framesCompleted;
     private long _complete;
-    private long _corrupt;
     private ClientHandshake? _handshake;
     private SessionKeys? _keys;
     private RecordSealer? _sealer;
@@ -472,10 +472,6 @@ internal sealed class MediaClient(
             media.Timeline.Completed(number, receivedNs, estimate);
             Volatile.Write(ref _framesCompleted, ++_complete);
             FrameOutcome outcome = media.Decode(number, _frame.AsSpan(0, length));
-            if (outcome == FrameOutcome.Refused)
-            {
-                _corrupt++;
-            }
 
             now = clock.Now;
             lock (_gate)
@@ -569,6 +565,22 @@ internal sealed class MediaClient(
         uint session = _keys?.ConnectionId ?? 0;
         BusyReason? busy = _busy == 0 ? null : (BusyReason)_busy;
         string? failure = media.Failure ?? _keyFailure;
+        long referenceLost = _transport.ReferenceLost;
+        EndCounts? end = _workerEnd is { } reason
+            ? new EndCounts(_framesSent, _ringDrops, _encodeFailures, reason) { CongestionSkips = _congestionSkips }
+            : null;
+        TimelineSummary timeline = media.Timeline.Summarize(end, requested.Frames, referenceLost);
+        SinkRefusal? firstRefusal = media.FirstRefusal;
+        if (firstRefusal is { } refusal)
+        {
+            Log?.Write(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"sink refused frame {refusal.Frame} {refusal.Rule} expected {refusal.Expected} actual {refusal.Actual}\n"
+                )
+            );
+        }
+
         int exitCode =
             failure is not null ? 6
             : noAnswer && !ended ? 4
@@ -576,12 +588,8 @@ internal sealed class MediaClient(
             : _refused ? 8
             : busy is not null ? 5
             : !ended ? 3
-            : _corrupt > 0 ? 1
+            : timeline.Corrupt + timeline.OrderBroken + timeline.TimingBroken + timeline.CaptureMismatch > 0 ? 1
             : 0;
-        long referenceLost = _transport.ReferenceLost;
-        EndCounts? end = _workerEnd is { } reason
-            ? new EndCounts(_framesSent, _ringDrops, _encodeFailures, reason) { CongestionSkips = _congestionSkips }
-            : null;
         var report = new HarnessReportModel
         {
             Session = session,
@@ -601,13 +609,14 @@ internal sealed class MediaClient(
             ProbesSent = _probesSent,
             ProbesAnswered = _probesAnswered,
             MinRoundTripNs = _probesAnswered > 0 ? _minRoundTripNs : null,
-            Timeline = media.Timeline.Summarize(end, requested.Frames, referenceLost),
+            Timeline = timeline,
             Transport = _stream is null ? "udp" : "tcp",
             KeyFrames = _transport.KeyFrames,
             RecoveryFrames = _transport.RecoveryFrames,
             FecRecoveredFrames = _transport.FecRecoveredFrames,
             ReferenceLost = referenceLost,
             CongestionSkips = _congestionSkips,
+            FirstRefusal = firstRefusal,
         };
         return new ClientResult(
             session,
@@ -618,7 +627,7 @@ internal sealed class MediaClient(
             _transport.LostInNetwork,
             0,
             requested.Frames - _complete - _transport.LostInNetwork,
-            _corrupt,
+            timeline.Corrupt,
             0,
             _ringDrops,
             rejected,

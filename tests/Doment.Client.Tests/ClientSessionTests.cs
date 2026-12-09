@@ -498,6 +498,8 @@ public sealed class ClientSessionTests
                     "fecRecoveredFrames",
                     "referenceLost",
                     "congestionSkips",
+                    "sink",
+                    "firstRefusal",
                 ],
                 root.EnumerateObject().Select(p => p.Name)
             );

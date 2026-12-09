@@ -27,6 +27,8 @@ public sealed class VerifyingSink(SinkChecks checks) : IFrameSink
     private uint _firstFrame;
     private long _firstCapture;
 
+    public SinkChecks Checks => checks;
+
     public long Verified { get; private set; }
 
     public long Corrupt { get; private set; }

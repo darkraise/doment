@@ -1,4 +1,5 @@
 using Doment.Core.Timing;
+using Doment.Core.Transport;
 using Doment.Protocol.Media;
 
 namespace Doment.Core.Tests;
@@ -259,6 +260,54 @@ public sealed class FrameTimelineTests
                 timeline.Refreshed(capture + ((10 + f) * Ms), f, true);
             }
             return timeline.Summarize(new EndCounts(2, 0, 0, EndReason.Done), 2);
+        }
+    }
+
+    [Fact]
+    public void encoded_to_received_counts_verified_frames()
+    {
+        var timeline = new FrameTimeline(4, 33);
+        long[] encodedMs = [1, 2, 3];
+        long[] receivedMs = [5, 6, 30];
+        for (uint f = 0; f < 3; f++)
+        {
+            long encoded = Offset + encodedMs[f] * Ms;
+            timeline.HostInstants(f, encoded - Ms / 2, encoded, encoded + Ms / 4);
+            timeline.Completed(f, receivedMs[f] * Ms, Estimate);
+        }
+
+        timeline.Verified(0, Offset + Ms / 2);
+        timeline.Decoded(0, 7 * Ms);
+        timeline.Refreshed(8 * Ms, 0, true);
+        timeline.Verified(1, Offset + 3 * Ms / 2);
+        timeline.Refused(2, FrameVerdict.Corrupt);
+
+        TimelineSummary summary = timeline.Summarize(new EndCounts(3, 0, 0, EndReason.Done), 3);
+
+        Assert.Equal("onTime", ClassOf(summary, 0));
+        Assert.Equal("replaced", ClassOf(summary, 1));
+        Assert.Equal("corrupt", ClassOf(summary, 2));
+        Assert.Equal(2, summary.EncodedToReceived.Count);
+        Assert.Equal(4 * Ms, summary.EncodedToReceived.P50Ns);
+        Assert.Equal(2, summary.Verified);
+        Assert.Equal(1, summary.Corrupt);
+        Assert.Equal(1, summary.DecodeFailed);
+    }
+
+    [Fact]
+    public void capture_mismatch_counts_differences()
+    {
+        Assert.Equal(1, Mismatches(inBand: 1_000, timing: 2_000));
+        Assert.Equal(0, Mismatches(inBand: 1_000, timing: 1_000));
+
+        static long Mismatches(long inBand, long timing)
+        {
+            var timeline = new FrameTimeline(1, 33);
+            timeline.HostInstants(0, timing, timing + Ms, timing + 2 * Ms);
+            timeline.Completed(0, 5 * Ms, Estimate);
+            timeline.Verified(0, inBand);
+            timeline.Decoded(0, 6 * Ms);
+            return timeline.Summarize(new EndCounts(1, 0, 0, EndReason.Done), 1).CaptureMismatch;
         }
     }
 

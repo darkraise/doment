@@ -303,6 +303,8 @@ public sealed class MeasurementHarnessAcceptance
         "fecRecoveredFrames",
         "referenceLost",
         "congestionSkips",
+        "sink",
+        "firstRefusal",
     ];
 
     private static readonly string[] ClockFields =
@@ -314,7 +316,16 @@ public sealed class MeasurementHarnessAcceptance
         "probesAnswered",
         "minRoundTripNs",
     ];
-    private static readonly string[] StageNames = ["encode", "send", "receive", "decode", "present", "endToEnd"];
+    private static readonly string[] StageNames =
+    [
+        "encode",
+        "send",
+        "receive",
+        "decode",
+        "present",
+        "endToEnd",
+        "encodedToReceived",
+    ];
     private static readonly string[] StageFields = ["count", "p50Ns", "p99Ns", "minNs", "maxNs"];
 
     private static readonly string[] DeliveryFields =

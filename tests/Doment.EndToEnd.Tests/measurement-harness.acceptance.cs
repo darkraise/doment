@@ -352,7 +352,8 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         );
     }
 
-    // The thirteen fields of measurement-harness A12, then the six the media transport spec adds (section 10).
+    // The thirteen fields of measurement-harness A12, the six the media transport spec adds (section 10), then the media
+    // sources spec's two (section 7).
     private static readonly string[] SummaryFields =
     [
         "session",
@@ -374,6 +375,8 @@ public sealed partial class MeasurementHarnessAcceptance : IClassFixture<PairedS
         "fecRecoveredFrames",
         "referenceLost",
         "congestionSkips",
+        "sink",
+        "firstRefusal",
     ];
 
     [Fact]

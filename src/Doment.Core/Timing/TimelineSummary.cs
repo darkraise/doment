@@ -34,6 +34,9 @@ public sealed record TimelineSummary
 
     public required StageStats EndToEnd { get; init; }
 
+    // From the encoded to the received instant of each frame the sink verified whose Timing arrived, shown or replaced.
+    public StageStats EncodedToReceived { get; init; } = Percentiles.Of([]);
+
     public long? Captured { get; init; }
 
     public long? Skipped { get; init; }
@@ -57,6 +60,17 @@ public sealed record TimelineSummary
     public long DecodeFailed { get; init; }
 
     public long Replaced { get; init; }
+
+    public long Verified { get; init; }
+
+    public long Corrupt { get; init; }
+
+    public long OrderBroken { get; init; }
+
+    public long TimingBroken { get; init; }
+
+    // Verified frames whose header capture instant differs from the one their Timing message carried.
+    public long CaptureMismatch { get; init; }
 
     public long Refreshes { get; init; }
 

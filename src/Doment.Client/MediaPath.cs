@@ -1,4 +1,5 @@
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
@@ -114,13 +115,26 @@ internal sealed class MediaPath
 
     public void StartSink(int framesPerSecond) => _sink.Start(framesPerSecond);
 
+    // Null unless the sink is a verifying one; read on the decoding thread or after it stopped.
+    public SinkRefusal? FirstRefusal => (_sink as VerifyingSink)?.FirstRefusal;
+
     public FrameOutcome Decode(uint frameNumber, ReadOnlySpan<byte> bytes)
     {
-        if (_sink.Frame(frameNumber, bytes) != FrameVerdict.Ok)
+        FrameVerdict verdict = _sink.Frame(frameNumber, bytes);
+        if (verdict != FrameVerdict.Ok)
         {
-            Timeline.DecodeFailed(frameNumber);
+            Timeline.Refused(frameNumber, verdict);
             return FrameOutcome.Refused;
         }
+
+        // Integrity fixtures write capture instant 0 beside real Timing instants by design: only a sink that runs every
+        // check hands the header's capture instant on for the capture-mismatch comparison.
+        Timeline.Verified(
+            frameNumber,
+            _sink is VerifyingSink { Checks: SinkChecks.All } && ReferenceFrames.TryReadHeader(bytes, out FrameHeader header)
+                ? header.CaptureNs
+                : null
+        );
 
         if (!_decoding || _decoder is null)
         {

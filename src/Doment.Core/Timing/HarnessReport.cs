@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Doment.Core.TestStream;
 using Doment.Protocol.Media;
 
 namespace Doment.Core.Timing;
@@ -54,6 +55,9 @@ public sealed record HarnessReportModel
     public long ReferenceLost { get; init; }
 
     public long CongestionSkips { get; init; }
+
+    // The verifying sink's first refusal; null when it refused nothing or the client's sink is not a verifying one.
+    public SinkRefusal? FirstRefusal { get; init; }
 }
 
 public static class HarnessReport
@@ -112,6 +116,7 @@ public static class HarnessReport
         Stage(json, "decode", t.Decode);
         Stage(json, "present", t.Present);
         Stage(json, "endToEnd", t.EndToEnd);
+        Stage(json, "encodedToReceived", t.EncodedToReceived);
         json.WriteEndObject();
 
         json.WriteStartObject("delivery");
@@ -137,6 +142,7 @@ public static class HarnessReport
         json.WriteNumber("fecRecoveredFrames", model.FecRecoveredFrames);
         json.WriteNumber("referenceLost", model.ReferenceLost);
         json.WriteNumber("congestionSkips", model.CongestionSkips);
+        Sink(json, t, model.FirstRefusal);
 
         if (frames)
         {
@@ -160,6 +166,33 @@ public static class HarnessReport
         }
 
         json.WriteEndObject();
+    }
+
+    // The JSON summary writes the same two fields.
+    public static void Sink(Utf8JsonWriter json, TimelineSummary timeline, SinkRefusal? firstRefusal)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(timeline);
+        json.WriteStartObject("sink");
+        json.WriteNumber("verified", timeline.Verified);
+        json.WriteNumber("corrupt", timeline.Corrupt);
+        json.WriteNumber("orderBroken", timeline.OrderBroken);
+        json.WriteNumber("timingBroken", timeline.TimingBroken);
+        json.WriteNumber("captureMismatch", timeline.CaptureMismatch);
+        json.WriteEndObject();
+        if (firstRefusal is { } refusal)
+        {
+            json.WriteStartObject("firstRefusal");
+            json.WriteNumber("frame", refusal.Frame);
+            json.WriteString("rule", refusal.Rule);
+            json.WriteNumber("expected", refusal.Expected);
+            json.WriteNumber("actual", refusal.Actual);
+            json.WriteEndObject();
+        }
+        else
+        {
+            json.WriteNull("firstRefusal");
+        }
     }
 
     private static void Stage(Utf8JsonWriter json, string name, StageStats stats)

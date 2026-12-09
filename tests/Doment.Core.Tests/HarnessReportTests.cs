@@ -86,10 +86,11 @@ public sealed class HarnessReportTests
             "{schema:s,session:s,peer:s,width:n,height:n,fps:n,refreshHz:n,deadlineMs:n,requested:n,accepted:b,ended:b,"
                 + "exitCode:n,busy:null,rejected:{length:n},timingsReceived:n,workerEnd:s,"
                 + "clock:{offsetNs:n,boundNs:n,maxBoundNs:n,probesSent:n,probesAnswered:n,minRoundTripNs:null},"
-                + $"stages:{{encode:{stats},send:{stats},receive:{none},decode:{stats},present:{stats},endToEnd:{stats}}},"
+                + $"stages:{{encode:{stats},send:{stats},receive:{none},decode:{stats},present:{stats},endToEnd:{stats},encodedToReceived:{none}}},"
                 + "delivery:{captured:n,skipped:n,shown:n,onTime:n,late:n,untimed:n,dropped:n,ringDrops:null,encodeFailed:n,"
                 + "lostInNetwork:n,decodeFailed:n,replaced:n,refreshes:n,duplicated:n},"
-                + "transport:s,keyFrames:n,recoveryFrames:n,fecRecoveredFrames:n,referenceLost:n,congestionSkips:n}",
+                + "transport:s,keyFrames:n,recoveryFrames:n,fecRecoveredFrames:n,referenceLost:n,congestionSkips:n,"
+                + "sink:{verified:n,corrupt:n,orderBroken:n,timingBroken:n,captureMismatch:n},firstRefusal:null}",
             Shape(root)
         );
         Assert.StartsWith("{\"schema\":\"doment-harness-report/1\",", text, StringComparison.Ordinal);
@@ -124,7 +125,8 @@ public sealed class HarnessReportTests
         Assert.Equal(6, root.GetProperty("congestionSkips").GetInt64());
         Assert.EndsWith(
             ",\"transport\":\"tcp\",\"keyFrames\":2,\"recoveryFrames\":3,\"fecRecoveredFrames\":4,\"referenceLost\":5,"
-                + "\"congestionSkips\":6,\"frames\":[]}",
+                + "\"congestionSkips\":6,\"sink\":{\"verified\":0,\"corrupt\":0,\"orderBroken\":0,\"timingBroken\":0,"
+                + "\"captureMismatch\":0},\"firstRefusal\":null,\"frames\":[]}",
             text,
             StringComparison.Ordinal
         );
