@@ -43,16 +43,17 @@ bitrate=$((10#$bitrate))
 command -v ffprobe > /dev/null 2>&1 || die "ffprobe missing"
 [[ -r $input ]] || die "cannot read $input"
 
-size=$(timeout 120 ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$input") ||
-  die "ffprobe cannot read the video stream of $input"
+# A Windows ffprobe under Git Bash ends its lines with CR LF.
+size=$(timeout 120 ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$input" |
+  tr -d '\r') || die "ffprobe cannot read the video stream of $input"
 # A container with programs (MPEG-TS) lists the stream once per program and once more on its own.
 size=$(awk 'NF { print; exit }' <<< "$size")
 [[ $size =~ ^[0-9]+x[0-9]+$ ]] || die "no video stream in $input"
 
 packets=$(mktemp) || die "cannot create a temporary file"
 trap 'rm -f "$packets"' EXIT
-timeout 600 ffprobe -v error -select_streams v:0 -show_entries packet=pts,dts,size,flags -of compact=p=0 "$input" \
-  > "$packets" || die "ffprobe cannot read the packets of $input"
+timeout 600 ffprobe -v error -select_streams v:0 -show_entries packet=pts,dts,size,flags -of compact=p=0 "$input" |
+  tr -d '\r' > "$packets" || die "ffprobe cannot read the packets of $input"
 
 count=$(wc -l < "$packets")
 ((count > 0)) || die "no packets in $input"
