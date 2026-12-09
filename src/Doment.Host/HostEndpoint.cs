@@ -245,7 +245,7 @@ public sealed class HostEndpoint
     private void DropStream(AcceptedStream stream)
     {
         stream.ForgetHandshake();
-        _streams.Remove(stream);
+        _streams.Remove(stream, _clock.Now);
         _streamConnections.Remove(stream.Connection);
         stream.Connection.Dispose();
     }

@@ -48,7 +48,9 @@ internal sealed class AcceptedStream(IStreamConnection connection, SocketAddress
 
 // The accepted TCP connections and the limits on those without a completed handshake (spec section 8): 64 in all, 4
 // per source address without its port, each closed 5 s after accept. UDP's pending handshakes are counted elsewhere.
-// Handshake starts over TCP have a rate of their own, so a flood on one transport leaves the other its starts.
+// Handshake starts over TCP have a rate of their own, so a flood on one transport leaves the other its starts. An
+// unfinished connection that ends sooner keeps counting against its source until 5 s after its accept: a source that
+// connects, sends a ClientHello and closes would otherwise take every start.
 internal sealed class StreamAdmission(long frequency, long now)
 {
     public const int MaxUnfinished = 64;
@@ -59,6 +61,12 @@ internal sealed class StreamAdmission(long frequency, long now)
     public const int LingerSeconds = 5;
 
     private readonly List<AcceptedStream> _streams = [];
+
+    // How many ended connections are remembered; past it the oldest is forgotten, which frees its source early.
+    private const int MaxHeld = 1024;
+
+    // The sources of unfinished connections that ended before their 5 s, oldest first.
+    private readonly List<(SocketAddress Source, long AcceptedAt)> _held = [];
     private readonly HandshakeStartBucket _starts = new(frequency, now);
 
     public IReadOnlyList<AcceptedStream> Streams => _streams;
@@ -68,8 +76,21 @@ internal sealed class StreamAdmission(long frequency, long now)
     {
         SocketAddress peer = connection.Peer;
         SocketAddress source = WithoutPort(peer);
+        for (int i = _held.Count - 1; i >= 0; i--)
+        {
+            if (now - _held[i].AcceptedAt >= HandshakeSeconds * frequency)
+            {
+                _held.RemoveAt(i);
+            }
+        }
+
         int unfinished = 0;
         int fromSource = 0;
+        foreach ((SocketAddress held, _) in _held)
+        {
+            fromSource += held.Equals(source) ? 1 : 0;
+        }
+
         foreach (AcceptedStream stream in _streams)
         {
             if (stream.Unfinished)
@@ -89,7 +110,20 @@ internal sealed class StreamAdmission(long frequency, long now)
         return admitted;
     }
 
-    public void Remove(AcceptedStream stream) => _streams.Remove(stream);
+    public void Remove(AcceptedStream stream, long now)
+    {
+        if (stream.Unfinished && now - stream.AcceptedAt < HandshakeSeconds * frequency)
+        {
+            if (_held.Count == MaxHeld)
+            {
+                _held.RemoveAt(0);
+            }
+
+            _held.Add((stream.Source, stream.AcceptedAt));
+        }
+
+        _streams.Remove(stream);
+    }
 
     public bool TakeStart(long now) => _starts.Take(now);
 

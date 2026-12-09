@@ -181,6 +181,42 @@ public sealed class StreamEndpointTests
         Assert.True(Wait(() => rig.Host.Endpoint.StreamConnections.Count == 0, Generous), "the connection was kept");
     }
 
+    // Closing an unfinished connection does not free its slot: a source that connects, sends a ClientHello and closes
+    // would otherwise take every handshake start.
+    [Fact]
+    public void ClosedUnfinishedConnectionsKeepTheirSlot()
+    {
+        var clock = new ManualClock();
+        using var rig = new Rig(clock: clock);
+        IPAddress address = IPAddress.Parse("10.0.9.9");
+        var opened = new IStreamConnection[4];
+        for (int i = 0; i < opened.Length; i++)
+        {
+            opened[i] = rig.Open(new IPEndPoint(address, 1000 + i));
+        }
+
+        Assert.True(Wait(() => rig.Host.Endpoint.StreamConnections.Count == 4, Generous), "four connections were not accepted");
+        foreach (IStreamConnection connection in opened)
+        {
+            connection.Dispose();
+        }
+
+        Assert.True(Wait(() => rig.Host.Endpoint.StreamConnections.Count == 0, Generous), "a closed connection was kept");
+
+        IStreamConnection fifth = rig.Open(new IPEndPoint(address, 2000));
+        Assert.True(Wait(() => IsClosed(fifth), Generous), "a fifth connection inside 5 s of the accepts stayed open");
+
+        // Another address is not held back, and the first one's slots come free 5 s after the accepts.
+        IStreamConnection other = rig.Open(new IPEndPoint(IPAddress.Parse("10.0.9.10"), 2000));
+        Assert.True(Wait(() => rig.Host.Endpoint.StreamConnections.Count == 1, Generous), "another address was held back");
+        Assert.False(IsClosed(other));
+        clock.WaitUntil(clock.Now + 5 * clock.Frequency, CancellationToken.None);
+        IStreamConnection later = rig.Open(new IPEndPoint(address, 3000));
+        Assert.True(Wait(() => IsClosed(other), Generous), "an unfinished connection stayed open 5 s after accept");
+        Assert.True(Wait(() => rig.Host.Endpoint.StreamConnections.Count == 1, Generous), "the slot was not freed");
+        Assert.False(IsClosed(later));
+    }
+
     [Fact]
     public void PendingLimits()
     {
