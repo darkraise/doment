@@ -99,9 +99,10 @@ public sealed class HostConnection : IDisposable
         {
             _socket!.Send(_sealed.AsSpan(0, length), Peer!);
         }
-        else
+        else if (_stream.Send(_sealed.AsSpan(0, length), reserved: true) != StreamSend.Queued)
         {
-            _stream.Send(_sealed.AsSpan(0, length), reserved: true);
+            // Not sent: in the send history its packet number would read as a loss no Feedback can clear.
+            return;
         }
 
         Media?.Sent(PacketNumber(_sealed), length);
