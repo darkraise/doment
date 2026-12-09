@@ -231,6 +231,23 @@ a2_converted_trace_is_accepted() {
   grep -q '^listening ' "$d/run/err" || { fail "listen did not listen: $(head -n 3 "$d/run/err" | cut -c1-300)"; return 1; }
 }
 
+# A Windows ffprobe under Git Bash ends its lines with CR LF (the owner's NVENC conversion path): a stand-in ffprobe
+# that appends CR to every line must give the same trace as the real one.
+trace_strips_carriage_returns() {
+  local d=$SCRATCH/crlf real
+  mkdir -p "$d/bin"
+  clip "$d/plain.mkv" -bf 0 || { fail "ffmpeg could not encode the clip"; return 1; }
+  real=$(command -v ffprobe)
+  printf '#!/usr/bin/env bash\n"%s" "$@" | sed '"'"'s/$/\\r/'"'"'\nexit "${PIPESTATUS[0]}"\n' "$real" > "$d/bin/ffprobe"
+  chmod +x "$d/bin/ffprobe"
+  bash "$TRACE_SH" "$d/plain.mkv" --content t --encoder x264 --fps 120 --bitrate 2000 --out "$d/lf.trace" \
+    2> "$d/lf.err" || { fail "trace.sh failed on LF output: $(cat "$d/lf.err")"; return 1; }
+  PATH="$d/bin:$PATH" bash "$TRACE_SH" "$d/plain.mkv" --content t --encoder x264 --fps 120 --bitrate 2000 \
+    --out "$d/crlf.trace" 2> "$d/crlf.err" || { fail "trace.sh failed on CR LF output: $(cat "$d/crlf.err")"; return 1; }
+  cmp -s "$d/lf.trace" "$d/crlf.trace" || { fail "the CR LF trace differs from the LF trace"; return 1; }
+  ! grep -q $'\r' "$d/crlf.trace" || { fail "the CR LF trace holds a CR"; return 1; }
+}
+
 # stream_source <directory> <listen options...>: release listen with the options, a pairing answered on standard input
 # and a 600-frame 2560 × 1440 connect at 120 fps over loopback; fails unless every sink counter but verified is 0 and
 # the sink verified every complete frame. Fewer than 600 may complete: the host's congestion control skips frames of
@@ -347,6 +364,7 @@ run_test missing_ffmpeg_named
 run_test a14_content_options
 run_test a1_bad_trace_exits_2
 run_test a2_converted_trace_is_accepted
+run_test trace_strips_carriage_returns
 run_test a14_release_listen_streams_each_source
 run_test a13_exit_scenarios
 
