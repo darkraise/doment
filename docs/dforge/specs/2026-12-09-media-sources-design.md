@@ -84,6 +84,13 @@ frame rate only; width and height stay capture metadata.
 `MediaLimits.MaxSide` becomes 7,680; `TestCapture`, `TestDecoder` and `ReferenceEncoder` declare 7,680 × 7,680
 capabilities. Frame rate stays 10 to 120.
 
+The limit and format changes rewrite closed epics' tests: the statements that expect width or height 257 refused
+(`tests/Doment.Host.Tests/walking-skeleton.acceptance.cs:328-347`,
+`tests/Doment.Protocol.Tests/walking-skeleton.acceptance.cs:271-275`, `StreamParametersTests.cs:26-28`,
+`HostEndpointTests.cs:234`, `ReferenceEncoderTests.cs:22`) and the fixtures section 7 moves to the 24-byte header. As
+in media transport section 2, the plan lists every acceptance file of a closed epic it rewrites, and a rewritten
+statement keeps its identifier (257 becomes 7,681).
+
 ## 4. Traces and recording
 
 A trace is a UTF-8 text file with LF line ends. Line 1 is the header:
@@ -99,8 +106,8 @@ present on every frame line or on none. The limits and rejections are in section
 lines, about 50 KB.
 
 **Recording on this host** (`tools/media-traces/record.sh <desktop|game> --out <trace>`): ffmpeg renders 30 s of
-2560 × 1440 at 120 fps from `lavfi` sources and encodes it with libx264 (`-preset veryfast -tune zerolatency -bf 0`,
-one key frame at the start, CBR with `-b:v` and `-maxrate` at the content's bitrate and `-bufsize` of four frame
+2560 × 1440 at 120 fps from `lavfi` sources and encodes it with libx264 into Matroska (`-preset veryfast -tune zerolatency -bf 0`,
+one key frame at the start, x264's scene-cut key frames off so that `cut` frames are `d` lines, CBR with `-b:v` and `-maxrate` at the content's bitrate and `-bufsize` of four frame
 intervals), then calls `trace.sh`. A one-frame buffer was measured to cap every frame, the key frame included, at
 exactly one budget (2026-12-09, 2 s of `mandelbrot` with noise at 50,000 kbit/s: key 1.0 ×, deltas 1.0 ×); a
 four-frame buffer gave a key frame of 2.73 × and deltas up to 1.32 ×. Four frames matches the 4 × key-frame bound the
@@ -117,11 +124,15 @@ label of each frame from its own timeline.
 The exact filter graphs are the plan's; A3 bounds what they must produce. Synthetic content is not a real desktop or
 game, which is why media-sources register row 4 keeps the owner's recordings open.
 
-**Converting any recording** (`tools/media-traces/trace.sh <encoded file> --content <label> --fps <n> --bitrate
-<kbps> --out <trace> [--segments <file>]`): reads `ffprobe -select_streams v:0 -show_packets` (size, key flag, pts,
-dts) and writes the trace; the frame rate comes from `--fps` (10 to 120), never from the container, whose timebase may
-not hold 8.33 ms exactly. It exits 1 naming the first packet whose pts order differs from its dts order (a reordered
-stream, such as one with B-frames, has no single send order).
+**Converting any recording** (`tools/media-traces/trace.sh <encoded file> --content <label> --encoder <label> --fps
+<n> --bitrate <kbps> --out <trace> [--segments <file>]`): reads `ffprobe -select_streams v:0 -show_packets` (size,
+key flag, pts, dts) and writes the trace; width and height come from ffprobe's stream entry, and the frame rate from
+`--fps` (10 to 120), never from the container, whose timebase may not hold 8.33 ms exactly. `record.sh` passes
+`--encoder x264`; the README tells the owner `--encoder nvenc`. The `--segments` file holds one label per line, one
+line per packet; a different line count exits 1. `trace.sh` exits 1 naming the first packet with no pts or dts, and
+the first packet whose pts order differs from its dts order (a reordered stream, such as one with B-frames, has no
+single send order). Whether ffprobe reports pts and dts for a raw H.264 stream is unverified; the plan's `trace.sh`
+task checks it, and A2 keeps its raw-stream clip only if it does.
 
 **The owner's recordings** (`tools/media-traces/record-nvenc.sh <desktop|game> --bitrate <kbps> --out <file.mkv>`,
 run in Git Bash on the owner's Windows machine): records 30 s with ffmpeg `ddagrab` at 120 fps into `h264_nvenc`
@@ -139,8 +150,13 @@ A `ContentModel` is a set of activity states, each with:
 
 - a relative-size distribution: eleven quantiles of size ÷ budget (p0, p10, …, p90, p99, p100 — eleven values, sampled
   by inverse transform with linear interpolation between them);
-- a mean dwell in frames (the state lasts a geometric number of frames with that mean);
+- a mean dwell in frames (each visit lasts a number of frames drawn uniformly from 50% to 150% of that mean, rounded,
+  at least 1);
 - the probability of moving to each other state when the dwell ends.
+
+A model starts in the state of its trace's first frame. With the bounded dwell, one pass through the desktop states ends
+within 5,400 frames and `video` is entered by frame 4,500 whatever the seed, and the game model produces a `cut`
+within 900 frames.
 
 Draws come from one SplitMix64 stream seeded by `--seed`, so a seed and a sequence of `Next` calls give the same sizes.
 `Next(Key, budget)` returns the model's key size (the mean size ÷ budget of the trace's key frames, fitted, times the
@@ -150,15 +166,16 @@ in replay (section 6).
 
 `ContentModels.Desktop` has the states `still`, `typing`, `scroll`, `drag` and `video`; `ContentModels.Game` has
 `motion` and `cut` (`cut` has a dwell of one frame). Their numbers are fitted from the committed traces: each state's
-quantiles from the frames carrying its segment label, its dwell from the mean run length of the label, its
+quantiles from the `d` frames carrying its segment label (`k` frames count toward the dwell and the key size only), its dwell from the mean run length of the label, its
 transitions from the label changes, counted cyclically (the frame after the last is the first, as replay wraps), so
 every state has an exit. The fitter is test code (`ContentModelFitTests` in `Doment.Core.Tests`), which
 fails when the committed `ContentModels` data differs from what it computes and prints the data that would match.
 
 ## 6. Replay source
 
-`TraceReplay` plays a trace from its first frame, wrapping to the first frame after the last. Scale = target kbps ÷
-the trace's bitrate, so a desktop trace played at its recorded bitrate reproduces its small still frames.
+`TraceReplay` plays a trace from its first frame, wrapping to the first frame after the last. Scale = budget ÷ the
+trace's own budget (its bitrate × 125 ÷ its frame rate), so the stream's frame rate need not equal the trace's, and a
+desktop trace played with the encoder's target at its recorded bitrate reproduces its small still frames.
 
 - **Delta** (no request): the next trace frame's size × scale, whatever its recorded kind; a recorded key frame
   played without a request is a delta of its recorded size.
@@ -174,7 +191,8 @@ more residual; and scaling is linear, so still frames shrink with the bitrate wh
 overhead.
 
 **Commands.** `listen --content reference|desktop|game` (default `reference`, today's behaviour), `--trace <path>`
-(exclusive with `--content`), `--seed <n>` (an unsigned 64-bit number, default 1; only `desktop` and `game` use it).
+(exclusive with `--content`), `--seed <n>` (an unsigned 64-bit number, default 1; only `desktop` and `game` use it, and it is accepted and ignored
+with `--trace` or `--content reference`).
 `listen` prints `content reference`, `content <desktop|game> seed <n>` or `content trace <content label> frames <n>`
 once at start. A conflicting or unknown option is a usage error (exit 2); an unreadable or malformed trace prints `trace <path>
 line <n>: <reason>` (or `trace <path>: <reason>` for a file error) and exits 2. Simulation builds take the same
@@ -193,7 +211,9 @@ the client calls `IFrameSink.Start(int framesPerSecond)` at StreamAccept. `Verif
 than order and timing (about 20 test hosts and call sites build self-referencing key frames or arbitrary references
 with no capture grid, for example `tests/Doment.Host.Tests/FakeMediaLink.cs:69`); the plan lists each fixture it
 gives `Integrity`, and a fixture that streams from `ReferenceEncoder` keeps `All`. `VerifyingSink` checks each frame, in the
-order the client decodes it, in three steps; the first that fails names the verdict:
+order the client decodes it, in three steps; the first that fails names the verdict. R26's "every received frame" is
+every frame the client hands to decode; a complete frame whose reference was lost is counted `referenceLost` and is not
+checked.
 
 1. **Integrity** — magic, frame number equal to the transport's, version 1, kind 0 to 2, total size equal to the
    length, and every content byte.
@@ -211,29 +231,36 @@ expected and actual values) and `connect` prints it once on standard error as `s
 content error. The client's timeline also compares each verified frame's
 capture instant with the capture instant its Timing message carried, converted to nanoseconds the same way, and
 counts a difference as `captureMismatch` when both are known at the end of the run. `connect` exits 1 when `corrupt`,
-`orderBroken`, `timingBroken` or `captureMismatch` is above zero.
+`orderBroken`, `timingBroken` or `captureMismatch` is above zero. The JSON summary's existing top-level `corrupt` stays
+and equals `sink.corrupt`.
 
 The JSON summary and the harness report (`doment-harness-report/1`, fields added) gain an object `sink` with
 `verified` (frames the sink passed) and those four counters, and the report's `stages` gain `encodedToReceived` (named so to stay apart from the report's existing top-level `transport`
-field): from the encoded instant to the received instant of each shown frame whose Timing message arrived (Timing is not protected by
+field): from the encoded instant to the received instant of each frame the sink verified whose Timing message arrived, shown
+or `replaced` (review U1) (Timing is not protected by
 error correction, so at 5% loss some frames have none), with `count`, `p50Ns` and `p99Ns` like the other stages. The
 sink allocates nothing per frame.
 
 ## 8. Errors and limits
 
-`TraceReader.Read` returns a trace or a rejection naming the line, never throws. A trace is rejected when:
+`TraceReader.Read` returns a trace or a rejection, never throws. Lines are checked in file order and the first failing
+line is the rejection, `encoding` before the line's own rule; the file-level rules come after the last line. A trace
+is rejected when:
 
-| Rule | Reason |
-|---|---|
-| the file is missing, unreadable or above 16 MiB | `unreadable` |
-| line 1 is not the header of section 4, or its version is not 1 | `header` |
-| width or height outside 1 to 7,680, fps outside 10 to 120, or bitrate outside 500 to 100,000 | `header-bounds` |
-| a frame line with a kind other than `k` or `d`, a size that is not a decimal number, or a bad segment label | `frame` |
-| a size of 0 or above `MediaLimits.MaxFrameBytes` | `frame-bytes` |
-| segment labels on some frame lines and not others | `segments` |
-| no frame lines, or more than 432,000 | `frame-count` |
-| no `k` frame line | `no-key` |
-| a byte that is not UTF-8, a CR, or a line without its LF | `encoding` |
+| Rule | Reason | Line named |
+|---|---|---|
+| the file is missing, unreadable or above 32 MiB | `unreadable` | none |
+| line 1 is not the header of section 4, or its version is not 1 | `header` | 1 |
+| width or height outside 1 to 7,680, fps outside 10 to 120, or bitrate outside 500 to 100,000 | `header-bounds` | 1 |
+| a frame line with a kind other than `k` or `d`, a size that is not a decimal number, or a bad segment label | `frame` | its line |
+| a decimal size of 0 or above `MediaLimits.MaxFrameBytes`, whatever its digit count | `frame-bytes` | its line |
+| segment labels on some frame lines and not others | `segments` | the first frame line whose label presence differs from line 2's |
+| more than 432,000 frame lines | `frame-count` | 432,002 |
+| no frame lines | `frame-count` | none |
+| no `k` frame line | `no-key` | none |
+| a byte that is not UTF-8, a CR, or a line without its LF | `encoding` | its line |
+
+A rejection with a line prints `trace <path> line <n>: <reason>`; one without prints `trace <path>: <reason>`.
 
 ## 9. Tests and the exit-criterion run
 
@@ -244,21 +271,32 @@ checks go in `tests/build/media-sources.acceptance.sh`, added to `REPO_SUITES` i
 on clips ffmpeg makes during the test, never `record.sh`'s 30 s renders.
 
 `media-sources.acceptance.sh` first fails with `ffmpeg missing on the runner` when `ffmpeg` or `ffprobe` is absent,
-and `build/ci.sh verify` gains `ffmpeg:ffmpeg` and `ffprobe:ffmpeg` in its tool list (`build/ci.sh:73-74`); the owner
-adds ffmpeg to ghr's managed packages on the runner host before CI runs this epic's script.
+or names `libx264` when ffmpeg lacks that encoder, and `build/ci.sh verify` gains `ffmpeg:ffmpeg` and
+`ffprobe:ffmpeg` in its tool list (`build/ci.sh:73-74`). From the first push that carries the `verify` change, every
+CI job fails on a runner without ffmpeg, so the owner's step of adding ffmpeg to ghr's managed packages on the runner
+host is a named owner action in the plan, placed before that push.
 
 **Exit-criterion scenarios.** `tools/harness/desktop-1440p120-loss<0|1|5>.json` and
 `tools/harness/game-1440p120-loss<0|1|5>.json`: both nodes' up queues at 1 ms delay and the named random loss,
-`listen --content desktop|game --seed 1`, `connect --frames 1200 --fps 120 --size 2560x1440 --refresh 120` with
-`--bitrate` and `--max-bitrate` at 30,000 (desktop) or 50,000 (game). The bound is on the `encodedToReceived` stage less
-the scenario's 1 ms one-way delay.
+`listen --content desktop|game --seed 1`, `connect --frames <5400 desktop, 1200 game> --fps 120 --size 2560x1440
+--refresh 120` with `--bitrate` and `--max-bitrate` at 30,000 (desktop) or 50,000 (game). The bound is on the
+`encodedToReceived` stage less the scenario's 1 ms one-way delay. Desktop runs 5,400 frames (45 s) so that one pass
+through its states fits (section 5).
+
+The named bitrate is the send target (media transport section 11's convention, review U2): `--bitrate` and
+`--max-bitrate` equal cap what the controller sends, and the encoder's target is what fits under it after parity and
+envelopes (`HostTransport.cs:364-381`, `Packetiser.cs:84-102`), about 43,000 kbit/s for the 50,000 runs at 0% and 1%
+loss and about 40,000 at 5% (inference from r = 0.10 and 0.20). Trace sizes scale to that encoder target.
 
 The repository keeps wall-clock bounds out of gating CI: the ghr runners miss them under their 3-CPU quota, and CI runs
 them in the reported `timing` step (`build/ci.sh:112-116`, `:190`; bench register row 36). So the gating proof of the
 8 ms and 16 ms bound is A12, on the virtual clock; A13 is the M2 exit-criterion record. The acceptance script runs the
 six scenarios and always checks their functional parts (each run completes, sink counters 0, the report carries
-`sink` and `encodedToReceived`); it checks A13's delivery shares and percentiles only when `DOMENT_CHECK_TIMING_TESTS`
-is unset, as on a local run, and under `skip` (every gating CI step) prints them as a `::notice::` instead. A13 is
+`sink` and `encodedToReceived`); it reads `DOMENT_CHECK_TIMING_TESTS` into a variable of its own before the `unset` line every acceptance script
+carries (`tests/build/ci-pushed-branches.acceptance.sh:595-607`), and checks A13's delivery shares and percentiles
+when it was unset or `run`, as on a local run; under `skip` (every gating CI step) it prints them as a `::notice::`
+instead. Whether a 3-CPU runner completes the 30,000 and 50,000 kbit/s runs is unverified; a run that does not complete
+there becomes a register row with a floor, as media transport rows 10 and 11 did, not a removed check. A13 is
 recorded by a local run on this host: the plan's last task writes its numbers into the M2 register's row 3, and the
 milestone close runs it again. The delivery share counts frames the
 sink verified, not frames shown: on the bench a verified frame can still be `replaced` when its arrival slips past
@@ -270,28 +308,32 @@ half a refresh on a loaded host (media transport register row 13), which is pres
 the verifying sink) and `Doment.Simulation` row ("recorded sources when their epic builds them" is replaced: recorded
 sources are release code in `Doment.Core.TestStream`); the Media transport "Test stream" paragraph (24-byte header,
 `IFrameSizes`, `VerifyingSink`, `MaxSide` 7,680); the commands paragraph (`listen --content`, `--trace`, `--seed`);
-the harness report fields (`sink`, stage `transport`); Rules handed to later epics: Encoder control logic keeps
+the harness report fields (`sink`, stage `encodedToReceived`); the Runners paragraph's package list (`:950`) and the
+`build/ci.sh` section (`:984-989`: "nine scripts", the list, "its last five under `quick`"); Rules handed to later epics: Encoder control logic keeps
 `IFrameSizes` behind its encoder interface and re-bases `VerifyingSink`'s grid when a frame-rate request changes the
 rate mid-stream; M6 and M7 own real bitstream replay; M7 owns variable capture timing and the trace format version
 that records it.
-Outside it: `docs/third-party-exceptions.md` row B4; `build/ci.sh verify`'s tool list (ffmpeg, ffprobe); `build/ci.sh`'s suite list gains `media-sources.acceptance.sh`;
-the script count in `docs/dforge/gates.md` and `tests/build/gates-declared.acceptance.sh`; the M2 register's row 3.
+Outside it: `docs/third-party-exceptions.md` row B4; `build/ci.sh verify`'s tool list (ffmpeg, ffprobe) and what
+mirrors it: `CI_TOOLS` and the package map of `tests/build/ci-pushed-branches.acceptance.sh` (`:83`, `:311-318`),
+`CI_TOOLS` of `tests/build/network-test-bench.acceptance.sh:90` and the tool loop of
+`tests/build/ci-pushed-branches.qa.acceptance.sh:678`; `build/ci.sh`'s suite list gains `media-sources.acceptance.sh`;
+the script count in `docs/dforge/gates.md`; the M2 register's row 3.
 
 ## Acceptance
 
-A1. [test, neg, high] Each rule of section 8's table rejects its malformed trace with its reason and line number and never throws; `listen --trace` with such a file prints `trace <path> line <n>: <reason>` and exits 2, and a well-formed trace is read in full.
+A1. [test, neg, high] Each rule of section 8's table rejects its malformed trace with its reason, and its line number where section 8 gives one, and never throws; `listen --trace` with such a file prints `trace <path> line <n>: <reason>` and exits 2, and a well-formed trace is read in full.
 A2. [test, high] `trace.sh` on a 2-second clip that ffmpeg encodes during the test, once as a raw H.264 stream and once as 120 fps Matroska muxed as `record-nvenc.sh` muxes, writes a trace whose frame count, key flags and sizes equal that clip's `ffprobe -show_packets`; on a clip with B-frames it exits 1 naming the first reordered packet.
-A3. [test, medium] The committed desktop trace (2560 × 1440, 120 fps, 30,000 kbit/s) has its median frame at most 5% of the frame budget and its 99th percentile at least 50%; the committed game trace (50,000 kbit/s) has its median from 50% to 110% of the budget; in both traces the key frame is at least 2 × the budget and no frame exceeds 4 ×. Q: are these the shape bounds desktop and game content must meet?
+A3. [test, medium] The committed desktop trace (2560 × 1440, 120 fps, 30,000 kbit/s) has its median frame at most 5% of the frame budget and its 99th percentile at least 50%; the committed game trace (50,000 kbit/s) has its median from 50% to 110% of the budget; in both traces the key frame is at least 2 × the budget and no frame exceeds 4 ×, and every `cut` frame of the game trace is at least 1.5 × the budget. Q: are these the shape bounds desktop and game content must meet?
 A4. [test, high] Replaying a trace at its own bitrate gives the recorded size for every frame after the first, which is a key frame; at half that bitrate each size is half, rounded, and at least 24 bytes; no frame exceeds 4 × the budget at the granted maximum bitrate.
 A5. [test, high] Under replay, a key-frame request makes the next frame a key frame sized from the trace's key frames, a recovery request makes it a recovery frame sized as the next trace frame, and a recorded key frame played without a request is a delta frame of its recorded size.
 A6. [test, high] `ContentModels.Desktop` and `ContentModels.Game` equal what the fitter computes from the committed traces and their segment labels.
-A7. [test, medium] Over 36,000 frames with seed 1 at each trace's bitrate, each synthetic model's sizes at p10, p50, p90 and p99 are within 15% of its trace's (relative, or within 200 bytes for sizes under 1,333 bytes). Q: is 15% close enough for a model of the trace?
-A8. [test, high] Two synthetic runs with the same seed produce the same sizes and kinds frame for frame; seeds 1 and 2 produce different sequences.
-A9. [test, high] Over the link model with no loss, a 1,200-frame run of each source (reference, desktop, game, each committed trace) at 2560 × 1440 and 120 fps ends with `corrupt`, `orderBroken`, `timingBroken` and `captureMismatch` all 0 and every frame presented.
+A7. [test, medium] Over 432,000 frames with seed 1 at each trace's bitrate, the sizes each state draws are within 15% of the trace frames carrying that state's label at p10, p50, p90 and p99 (relative, or within 200 bytes for sizes under 1,333 bytes), key frames left out on both sides, and each state's share of frames is within 5 percentage points of its share of the trace. Q: is 15% close enough for a model of the trace?
+A8. [test, high] Two synthetic runs with the same seed produce the same sizes and kinds frame for frame; seeds 1 and 2 produce different sequences; with seed 1, `ContentModels.Desktop` enters all five states within 5,400 frames and `ContentModels.Game` yields a `cut` within 1,200.
+A9. [test, high] Over the link model with no loss, at 2560 × 1440 and 120 fps with `--bitrate` and `--max-bitrate` at each content's bitrate (reference at 50,000), a run of each source (5,400 frames of synthetic desktop, 3,600 of each committed trace, 1,200 of reference and of synthetic game) ends with `corrupt`, `orderBroken`, `timingBroken` and `captureMismatch` all 0 and `lostInNetwork`, `referenceLost` and `decodeFailed` 0; frames skipped for congestion are allowed and counted.
 A10. [test, neg, high] The sink refuses and counts a frame with one changed byte (`corrupt`); a frame number not above the last verified, a delta whose reference is not the last verified frame, a recovery frame whose reference was never verified, and a first frame that is not a key frame (`orderBroken`); a capture instant more than 1 µs off its grid slot or not after the previous one (`timingBroken`). None of them reaches the decoder, and `connect` exits 1.
 A11. [test, neg, high] A frame whose header capture instant differs from its Timing message's is counted `captureMismatch`, and `connect` exits 1.
-A12. [test, high] Over the link model at 120 fps and 2560 × 1440 for 2,400 frames, game content at 50,000 kbit/s and desktop at 30,000 kbit/s: at 0% and 1% random loss at least 99% of frames are presented, at 5% at least 95%; in every run the `encodedToReceived` stage less the 1 ms one-way delay is at most 8 ms at p50 and 16 ms at p99, and the sink counters are 0. This is the gating proof of the transport bound (section 9).
-A13. [test, high] On the bench, each of the six exit-criterion scenarios of section 9 has the sink verify at least 99% of its 1,200 frames at 0% and 1% loss and at least 95% at 5%, its report's `encodedToReceived` stage less 1 ms is at most 8 ms at p50 and 16 ms at p99, and its sink counters are 0, in a local run on this host recorded in the M2 register's row 3 (section 9: gating CI checks only the functional parts).
+A12. [test, high] Over the link model at 120 fps and 2560 × 1440, with `ContentModels.Game` (seed 1, 2,400 frames) and the game trace's replay at 50,000 kbit/s and `ContentModels.Desktop` (seed 1, 5,400 frames) and the desktop trace's replay at 30,000 kbit/s, each at 0%, 1% and 5% random loss (twelve runs): at 0% and 1% at least 99% of frames are presented, at 5% at least 95%; in every run, over every presented frame, the instant the client could decode it less its encoded instant (a list `TransportScenario` records, equal to its `CaptureToReceive` because its encoder takes no virtual time), less the 1 ms one-way delay, is at most 8 ms at p50 and 16 ms at p99, and the sink counters are 0. This is the gating proof of the transport bound (section 9).
+A13. [test, high] On the bench, each of the six exit-criterion scenarios of section 9 has the sink verify at least 99% of its frames at 0% and 1% loss and at least 95% at 5%, its report's `encodedToReceived` stage less 1 ms is at most 8 ms at p50 and 16 ms at p99, and its sink counters are 0, in a local run on this host recorded in the M2 register's row 3 (section 9: gating CI checks only the functional parts).
 A14. [test, high] `listen --content desktop`, `--content game` with `--seed 7`, and `--trace <committed game trace>` each print their `content` line and stream; `--content` with `--trace`, an unknown content name and a seed that is not an unsigned 64-bit number are usage errors (exit 2); with no option `listen` streams `reference`, and the media transport's A27 (`clean` harness scenario) still passes.
 A15. [test, high] A 2560 × 1440 StreamRequest is granted; width or height 7,681 is StreamBusy 2 from the host and a usage error (exit 2) in `connect`.
 A16. [test, high] The encoder with each `IFrameSizes`, the replay source and the sink allocate no bytes per frame after the first 120 frames of a 1,200-frame run (`GC.GetAllocatedBytesForCurrentThread`).
@@ -306,7 +348,11 @@ The client decodes frames in an order the sink's reference rule accepts: under l
 recovery frame references a frame it verified. If the client can decode a delta after a frame that is not its
 reference, A9, A12 and A13 fail on `orderBroken` until the client's decode order is fixed, which is transport work.
 Evidence: unverified — the plan's first task verifies it, by running the sink over the existing link-model loss runs
-(media transport A7, A8, A9 and A31) before any source is built.
+(media transport A7, A8, A9 and A31) before any source is built. If it finds the client handing the sink a frame out
+of reference order, work stops and the finding goes to the owner as a media-transport register row; the Order rule is
+not loosened and the client's decode order is not changed here without that ruling. If A12 misses the bound or a
+delivery share, the same applies: media transport's constants move only through a recorded ruling (its section 6),
+and the traces, models and seed are not changed to pass.
 
 Bench capacity, the other risk, was measured before the plan (2026-12-09, `tools/harness.sh run` on a copy of
 `clean.json` with `connect --fps 120 --refresh 120 --bitrate 50000 --max-bitrate 50000`, reference content, 1,200
@@ -353,3 +399,34 @@ From `.dforge/critic-2026-12-09-media-sources-design-report.md` (0 Blocker, 3 Hi
   (section 6).
 - Nit, whether a session restarts the seed and trace — fixed: each session starts from trace frame 1 and the seed
   (section 6).
+
+## Review rulings
+
+From `.dforge/spec-review-2026-12-09-media-sources-design-1-report.md` (24 rulings; U1 and U2 go to the owner):
+
+- R25 — met once F1, F3 and F13 are applied. R26 — met; F16 defines "every received frame".
+- M2 exit criterion — the game half met; the desktop half needed F1; F4 and F6 make the gating statements checkable.
+- Decisions 1, 2, 5, 6 — met as written; decision 3 met word for word, which U1 questions; decision 4 met under media
+  transport section 11's convention, which U2 questions.
+- Critic High answers (gating, ffmpeg, buffer) — sound; completed by F7, F8 and F9. Critic Medium "trace timing" —
+  the answer holds.
+- F1 [High] desktop runs shorter than the first state — model starts in the trace's first state, bounded uniform
+  dwell, desktop runs 5,400 frames, A8 checks every state is entered (sections 5, 9; A8, A9, A12, A13).
+- F2 A7 compares per-state quantiles and state shares over 432,000 frames (A7).
+- F3 the fit leaves key frames out of state quantiles (section 5).
+- F4 A12 names its sources and measures decodable-instant less encoded instant in `TransportScenario` (A12).
+- F5 the named bitrate is the send target; the encoder target and trace scaling follow (section 9).
+- F6 A9 names its bitrates and allows congestion skips (A9).
+- F7 the script reads `DOMENT_CHECK_TIMING_TESTS` before its `unset` line; a runner miss becomes a floor row (section 9).
+- F8 the mirrors of `verify`'s tool list and the architecture record's CI paragraphs join the change list; the owner's
+  package step comes before the `verify` push (sections 9, 10).
+- F9 scene-cut key frames off, A3 bounds `cut` frames at 1.5 × or more (section 4; A3).
+- F10 section 10 names the stage `encodedToReceived`.
+- F11 section 8 states which rejections name a line and the check order (section 8; A1).
+- F12 `trace.sh` takes `--encoder`, reads width and height from ffprobe, defines `--segments`, rejects packets without
+  pts or dts; `record.sh` writes Matroska (section 4).
+- F13 replay scales by budget ratio, so the frame rate need not match (section 6).
+- F14 closed epics' tests rewritten under media transport section 2's rule (section 3).
+- F15 a miss in the first task or in A12 goes to the owner; nothing is loosened to pass (Riskiest assumption).
+- F16 small definitions: R26's "received", `--seed` ignored where unused, top-level `corrupt` kept, 32 MiB file limit
+  (sections 6, 7, 8).
