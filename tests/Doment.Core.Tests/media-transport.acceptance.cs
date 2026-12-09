@@ -256,12 +256,14 @@ public sealed class MediaTransportAcceptance
                 Outages =
                 [
                     (TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(5200)),
-                    (TimeSpan.FromMilliseconds(5500), TimeSpan.FromMilliseconds(5700)),
+                    (TimeSpan.FromMilliseconds(5350), TimeSpan.FromMilliseconds(5550)),
                 ],
             }
         ).Run();
+
+        // The second outage ends 350 ms after the first key frame, so its key frame is asked for inside the 500 ms.
         long[] keys = [.. Answers(two).Where(packet => packet.Key).Select(packet => packet.SentAt)];
-        Assert.NotEmpty(keys);
+        Assert.True(keys.Length >= 2, $"{keys.Length} key frames");
         Assert.All(keys.Zip(keys.Skip(1)), pair => Assert.True(pair.Second - pair.First >= 500 * Ms, $"{pair}"));
         Assert.Equal(1200u - 1, two.Presented[^1]);
     }
