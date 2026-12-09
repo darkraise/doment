@@ -14,7 +14,8 @@ public enum RouteOutcome
     Ignored,
 }
 
-// The endpoint's only dispatch of opened client messages: each entry point's channel is authorised before its handler runs.
+// Authorises opened client messages: each entry point's channel is checked against the policy, and the endpoint acts
+// only on Handled.
 public sealed class MessageRouter(PolicyDecisionPoint policy)
 {
     public static IReadOnlyList<SecureType> HostSentInner { get; } = [SecureType.Closed, SecureType.Denied];

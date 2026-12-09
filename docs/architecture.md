@@ -716,7 +716,12 @@ skeleton, it runs in release builds since Media transport.
   `recoveryFrames`, `fecRecoveredFrames`, `referenceLost`, `congestionSkips`), and with `--report-frames` one record
   per frame with its instants, applied offset and class; a reference-lost frame's record still reads
   `lostInNetwork`. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is absent or
-  complete.
+  complete. Two readings changed with Media transport. `delivery.skipped` no longer holds congestion skips: a
+  consumer that read it as requested less sent-or-dropped adds `congestionSkips`. The JSON summary's `incomplete`
+  and the report's `lostInNetwork` are different counts: `incomplete` is the frames the client's transport declared
+  lost, and `lostInNetwork` is frames sent less frames decoded less `referenceLost`, so they differ for a frame that
+  got no packet, for frames drained unsent when the host stops, and for a complete frame that left the 64-frame
+  window untaken.
 - **Options.** `doment-agent listen` gains `--encode-ms <0-100>`. `doment connect` gains `--duration <1-3600>` (with
   `--frames` a usage error), `--refresh <10-360>` (default the frames per second), `--deadline-ms <1-1000>`,
   `--decode-ms <0-8>`, `--report <path>` and `--report-frames`; on exit 6 it prints the failure (`decoder <status>` or
@@ -850,7 +855,13 @@ section records the shape.
   opens TCP when no HostHello arrived within 500 ms, and keeps the handshake that completes first, UDP when both
   did. Over TCP there is no parity, the host skips frames on the occupancy of its user-space send buffer
   (`IStreamConnection.QueuedBytes`, bounded by `StreamTransport.StreamBufferBytes` of the grant), and Control,
-  ProbeReply and Closed use room reserved for them, so they are never skipped.
+  ProbeReply and Closed use room reserved for them, so they are never skipped. Three rules of the TCP path are in
+  the code and in neither spec section 6 nor section 8. The occupancy the skip rule compares includes the frame just
+  leased. The drain rate is measured over report periods in which the buffer was non-empty at both ends; a period in
+  which it emptied is left out. A requested skip is also an overuse signal: `HostTransport.OnLease` calls
+  `CongestionController.OnSendBufferSkip`, which lowers the send target to 0.85 × that measured drain rate when the
+  target is above it. After a capacity rise the measured rate is stale for up to a second of non-empty time, so a
+  skip and a cut the path does not need can follow.
 - **Seams** (R24; Platform seams). `listen` runs on `PreciseClock` and passes `LinuxThreadScheduling` to the
   endpoint: the sender thread asks for `SCHED_FIFO` priority 10, and `listen` prints `media priority
   raised|not-permitted` once per process, at its first session. Both commands mark their sockets DSCP 34 (AF41) and

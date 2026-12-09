@@ -14,7 +14,7 @@ using Doment.Worker;
 namespace Doment.Host;
 
 // Every session runs over a sealed connection: the receive thread answers handshakes, opens each
-// sealed datagram and hands its plaintext to the router, the endpoint's only dispatch.
+// sealed datagram, has the router authorise its plaintext and dispatches what the router handled.
 public sealed class HostEndpoint
 {
     // How often the receive loop wakes with no datagram, to apply the session's timed rules.
