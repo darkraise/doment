@@ -166,13 +166,17 @@ public sealed class MeasurementHarnessAcceptance
     {
         private readonly ReferenceSink _inner = new();
 
-        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes) =>
-            frameNumber != refuse && _inner.Frame(frameNumber, bytes);
+        public void Start(int framesPerSecond) { }
+
+        public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes) =>
+            frameNumber == refuse ? FrameVerdict.Corrupt : _inner.Frame(frameNumber, bytes);
     }
 
     private sealed class AcceptingSink : IFrameSink
     {
-        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes) => true;
+        public void Start(int framesPerSecond) { }
+
+        public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes) => FrameVerdict.Ok;
     }
 
     private sealed class Pair : IDisposable

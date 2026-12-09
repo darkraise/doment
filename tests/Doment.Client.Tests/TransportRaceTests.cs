@@ -577,16 +577,18 @@ public sealed partial class TransportRaceTests
         // The data shards the frames seen so far take on the wire.
         public long DataShards => Interlocked.Read(ref _dataShards);
 
-        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
+        public void Start(int framesPerSecond) { }
+
+        public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
         {
-            bool verified = _inner.Frame(frameNumber, bytes);
-            if (verified)
+            FrameVerdict verdict = _inner.Frame(frameNumber, bytes);
+            if (verdict == FrameVerdict.Ok)
             {
                 Interlocked.Increment(ref _frames);
                 Interlocked.Add(ref _dataShards, Packetiser.Plan(bytes.Length, 0, false).Shards);
             }
 
-            return verified;
+            return verdict;
         }
     }
 

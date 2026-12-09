@@ -246,5 +246,8 @@ public readonly record struct FrameHeader(
 
 public sealed class ReferenceSink : IFrameSink
 {
-    public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes) => ReferenceFrames.Verify(frameNumber, bytes);
+    public void Start(int framesPerSecond) { }
+
+    public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes) =>
+        ReferenceFrames.Verify(frameNumber, bytes) ? FrameVerdict.Ok : FrameVerdict.Corrupt;
 }

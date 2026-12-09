@@ -576,7 +576,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
                         BinaryPrimitives.ReadUInt32BigEndian(header[6..])
                     )
                 );
-                bool verified = _sink.Frame(number, frame.Bytes);
+                bool verified = _sink.Frame(number, frame.Bytes) == FrameVerdict.Ok;
                 Begin();
                 _client.Release(number);
                 if (verified)

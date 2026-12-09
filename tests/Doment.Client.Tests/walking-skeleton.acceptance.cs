@@ -752,7 +752,9 @@ public sealed class WalkingSkeletonAcceptance
     {
         private readonly ReferenceSink _inner = new();
 
-        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
+        public void Start(int framesPerSecond) { }
+
+        public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
         {
             if (frameNumber != flipFrame)
             {

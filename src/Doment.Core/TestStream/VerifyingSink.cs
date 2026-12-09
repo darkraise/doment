@@ -13,7 +13,7 @@ public readonly record struct SinkRefusal(uint Frame, string Rule, long Expected
 
 // Checks each frame in the order the client decodes it: integrity, then (with SinkChecks.All) order and timing. The
 // first step that fails names the verdict and the rule. A refused frame changes no ordering or timing state.
-public sealed class VerifyingSink(SinkChecks checks)
+public sealed class VerifyingSink(SinkChecks checks) : IFrameSink
 {
     private const int Window = 64;
     private const long Tolerance = 1_000;

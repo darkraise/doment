@@ -522,7 +522,7 @@ public sealed partial class MediaEndpointTests
                     _assembler.Add(message, client.PacketNumber, now);
                     while (_assembler.TryTakeComplete(out AssembledFrame frame))
                     {
-                        Unverified += _sink.Frame(frame.Frame, frame.Bytes) ? 0 : 1;
+                        Unverified += _sink.Frame(frame.Frame, frame.Bytes) == FrameVerdict.Ok ? 0 : 1;
                         LargestFrameBytes = Math.Max(LargestFrameBytes, frame.Bytes.Length);
                         Frames.Add(frame.Frame);
                         _newest = frame.Frame;

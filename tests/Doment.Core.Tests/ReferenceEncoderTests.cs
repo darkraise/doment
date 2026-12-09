@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Doment.Core.Seams;
 using Doment.Core.TestStream;
+using Doment.Core.Transport;
 using Doment.Simulation;
 
 namespace Doment.Core.Tests;
@@ -91,42 +92,42 @@ public sealed class ReferenceEncoderTests
             foreach (byte flip in new byte[] { 0x01, 0x80 })
             {
                 small[i] ^= flip;
-                Assert.False(sink.Frame(3, small), $"byte {i} changed by {flip}");
+                Assert.True(sink.Frame(3, small) == FrameVerdict.Corrupt, $"byte {i} changed by {flip}");
                 small[i] ^= flip;
             }
         }
-        Assert.True(sink.Frame(3, small));
+        Assert.Equal(FrameVerdict.Ok, sink.Frame(3, small));
 
         var large = new byte[Encode(encoder, 4, Plain, destination, sink).Written];
         destination.AsSpan(0, large.Length).CopyTo(large);
         for (int i = 0; i < large.Length; i += i < 32 ? 1 : 97)
         {
             large[i] ^= 0x10;
-            Assert.False(sink.Frame(4, large), $"byte {i} changed");
+            Assert.True(sink.Frame(4, large) == FrameVerdict.Corrupt, $"byte {i} changed");
             large[i] ^= 0x10;
         }
         large[^1] ^= 0x01;
-        Assert.False(sink.Frame(4, large));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(4, large));
         large[^1] ^= 0x01;
-        Assert.True(sink.Frame(4, large));
+        Assert.Equal(FrameVerdict.Ok, sink.Frame(4, large));
 
         // A header naming another frame.
-        Assert.False(sink.Frame(5, large));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(5, large));
         var other = new byte[large.Length];
         ReferenceFrames.Write(5, 3, FrameKind.Delta, other);
-        Assert.True(sink.Frame(5, other));
-        Assert.False(sink.Frame(4, other));
+        Assert.Equal(FrameVerdict.Ok, sink.Frame(5, other));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(4, other));
         other.AsSpan(ReferenceFrames.HeaderBytes).CopyTo(large.AsSpan(ReferenceFrames.HeaderBytes));
-        Assert.False(sink.Frame(4, large));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(4, large));
 
         // A truncated frame, and one with a byte added.
-        Assert.False(sink.Frame(5, other.AsSpan(0, other.Length - 1)));
-        Assert.False(sink.Frame(5, other.AsSpan(0, ReferenceFrames.HeaderBytes)));
-        Assert.False(sink.Frame(5, other.AsSpan(0, ReferenceFrames.HeaderBytes - 1)));
-        Assert.False(sink.Frame(5, []));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(5, other.AsSpan(0, other.Length - 1)));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(5, other.AsSpan(0, ReferenceFrames.HeaderBytes)));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(5, other.AsSpan(0, ReferenceFrames.HeaderBytes - 1)));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(5, []));
         var longer = new byte[other.Length + 1];
         other.CopyTo(longer, 0);
-        Assert.False(sink.Frame(5, longer));
+        Assert.Equal(FrameVerdict.Corrupt, sink.Frame(5, longer));
     }
 
     // Operations: t, s, r merge a request with that target, skip count or recover-from frame; k merges a key-frame
@@ -260,7 +261,7 @@ public sealed class ReferenceEncoderTests
     )
     {
         Assert.Equal(CodecStatus.Ok, encoder.Encode(Captured(frame), directive, destination, out EncodedFrame encoded));
-        Assert.True((sink ?? new ReferenceSink()).Frame(frame, destination.AsSpan(0, encoded.Written)));
+        Assert.Equal(FrameVerdict.Ok, (sink ?? new ReferenceSink()).Frame(frame, destination.AsSpan(0, encoded.Written)));
         return encoded;
     }
 

@@ -114,7 +114,7 @@ internal sealed class MediaPath
 
     public FrameOutcome Decode(uint frameNumber, ReadOnlySpan<byte> bytes)
     {
-        if (!_sink.Frame(frameNumber, bytes))
+        if (_sink.Frame(frameNumber, bytes) != FrameVerdict.Ok)
         {
             Timeline.DecodeFailed(frameNumber);
             return FrameOutcome.Refused;

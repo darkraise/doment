@@ -31,6 +31,30 @@ public sealed class MediaClientTests
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(20);
 
     [Fact]
+    public void refused_verdict_never_reaches_decoder()
+    {
+        var parameters = new StreamParameters(30, 60, 64, 64, 8000, 8000);
+        var network = new SimulatedDatagramNetwork();
+        var media = new SimulatedMedia(parameters);
+        var decoded = new DecodedFrames();
+        using var pair = new Pair(
+            parameters,
+            network.Open(HostAddress),
+            network.Open(ClientAddress),
+            HostAddress,
+            sink: new VerdictSink(3, FrameVerdict.OrderBroken),
+            decoders: () => new RecordingDecoder(media.Decoder(), decoded)
+        );
+
+        ClientResult result = pair.Session.Run(CancellationToken.None);
+
+        Assert.Equal(1, result.Report.Timeline.DecodeFailed);
+        Assert.DoesNotContain(3u, decoded.Frames);
+        Assert.Contains(2u, decoded.Frames);
+        Assert.Contains(4u, decoded.Frames);
+    }
+
+    [Fact]
     public void PlaysAStream()
     {
         var parameters = new StreamParameters(600, 120, 64, 64, 8000, 8000);
@@ -385,6 +409,64 @@ public sealed class MediaClientTests
         return true;
     }
 
+    // Refuses one frame with a verdict; checks every other one as the reference sink does.
+    private sealed class VerdictSink(uint refuse, FrameVerdict verdict) : IFrameSink
+    {
+        private readonly ReferenceSink _inner = new();
+
+        public void Start(int framesPerSecond) { }
+
+        public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes) =>
+            frameNumber == refuse ? verdict : _inner.Frame(frameNumber, bytes);
+    }
+
+    private sealed class DecodedFrames
+    {
+        private readonly List<uint> _frames = [];
+
+        public void Add(uint frame)
+        {
+            lock (_frames)
+            {
+                _frames.Add(frame);
+            }
+        }
+
+        public uint[] Frames
+        {
+            get
+            {
+                lock (_frames)
+                {
+                    return [.. _frames];
+                }
+            }
+        }
+    }
+
+    private sealed class RecordingDecoder(IVideoDecoder inner, DecodedFrames decoded) : IVideoDecoder
+    {
+        public DecoderCapabilities Capabilities => inner.Capabilities;
+
+        public CodecStatus Start(VideoFormat format) => inner.Start(format);
+
+        public CodecStatus Decode(uint frameNumber, ReadOnlySpan<byte> bitstream, out DecodedFrame frame)
+        {
+            CodecStatus status = inner.Decode(frameNumber, bitstream, out frame);
+            if (status == CodecStatus.Ok)
+            {
+                decoded.Add(frameNumber);
+            }
+            return status;
+        }
+
+        public void Release(in DecodedFrame frame) => inner.Release(frame);
+
+        public void Stop() => inner.Stop();
+
+        public void Dispose() => inner.Dispose();
+    }
+
     private sealed class CountingSink : IFrameSink
     {
         private readonly ReferenceSink _inner = new();
@@ -395,16 +477,18 @@ public sealed class MediaClientTests
 
         public int Refused => Volatile.Read(ref _refused);
 
-        public bool Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
+        public void Start(int framesPerSecond) { }
+
+        public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes)
         {
-            bool verified = _inner.Frame(frameNumber, bytes);
+            FrameVerdict verdict = _inner.Frame(frameNumber, bytes);
             Interlocked.Increment(ref _frames);
-            if (!verified)
+            if (verdict != FrameVerdict.Ok)
             {
                 Interlocked.Increment(ref _refused);
             }
 
-            return verified;
+            return verdict;
         }
     }
 
@@ -526,7 +610,9 @@ public sealed class MediaClientTests
             IDatagramSocket hostSocket,
             IDatagramSocket clientSocket,
             IPEndPoint clientTalksTo,
-            PairedKeys? keys = null
+            PairedKeys? keys = null,
+            IFrameSink? sink = null,
+            Func<IVideoDecoder>? decoders = null
         )
         {
             keys ??= new PairedKeys();
@@ -553,8 +639,8 @@ public sealed class MediaClientTests
                 clientSocket,
                 clientTalksTo,
                 parameters,
-                Sink,
-                media.Decoder,
+                sink ?? Sink,
+                decoders ?? media.Decoder,
                 media.Presenter,
                 media.Options,
                 SystemClock.Instance,
