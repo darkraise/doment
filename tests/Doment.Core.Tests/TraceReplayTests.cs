@@ -47,6 +47,12 @@ public sealed class TraceReplayTests
         Assert.Equal(OwnBudget, small.Next(FrameKind.Key, OwnBudget));
     }
 
+    [Fact]
+    public void a_trace_without_a_key_frame_is_refused() =>
+        Assert.Throws<ArgumentException>(() =>
+            new TraceReplay(new Trace("game", 2560, 1440, 120, OwnKbps, "x264", [100, 200], [false, false], null))
+        );
+
     // A16: a 5,400-frame run of a 3,600-frame trace, so the wrap is measured.
     [Fact]
     public void allocates_nothing_per_frame()

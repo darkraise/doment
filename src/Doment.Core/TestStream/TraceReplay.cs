@@ -19,6 +19,10 @@ public sealed class TraceReplay : IFrameSizes
         ArgumentNullException.ThrowIfNull(trace);
         _sizes = trace.Sizes;
         _keySizes = [.. trace.Sizes.Where((_, i) => trace.Key[i])];
+        if (_keySizes.Length == 0)
+        {
+            throw new ArgumentException("the trace has no key frame", nameof(trace));
+        }
         _traceBudget = trace.BudgetBytes;
     }
 
