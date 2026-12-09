@@ -136,6 +136,8 @@ public sealed class MediaSourcesAcceptance
                 result.Unverified
             )
         );
+        Assert.True(result.Presented.Count > 0, $"{source}: no frame presented");
+        Assert.Equal(frames, result.Presented.Count + result.Host.CongestionSkips);
     }
 
     // Presented at least 99% of requested at 0% and 1% random loss and 95% at 5%; over every presented frame,
