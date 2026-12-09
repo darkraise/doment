@@ -19,7 +19,7 @@ public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing)
     private bool _anyEncoded;
     private uint _previous;
 
-    public EncoderCapabilities Capabilities { get; } = new(256, 256, 120);
+    public EncoderCapabilities Capabilities { get; } = new(7680, 7680, 120);
 
     public CodecStatus Start(VideoFormat format)
     {

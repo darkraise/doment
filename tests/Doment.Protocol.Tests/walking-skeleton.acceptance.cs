@@ -268,11 +268,11 @@ public sealed class WalkingSkeletonAcceptance
         // The parser reads a request's values and judges none of them: the host answers out-of-range ones.
         Assert.Equal(
             MediaRejection.None,
-            MediaParser.Parse(Control(2, 0, Request(0, 9, 257, 0, 0, 0)), out MediaMessage outside)
+            MediaParser.Parse(Control(2, 0, Request(0, 9, 7681, 0, 0, 0)), out MediaMessage outside)
         );
         reader = new RecordReader(outside.Records);
         Assert.Equal(MediaRejection.None, reader.Next(out ControlRecord outOfBounds, out _));
-        Assert.Equal(new StreamParameters(0, 9, 257, 0, 0, 0), outOfBounds.Parameters);
+        Assert.Equal(new StreamParameters(0, 9, 7681, 0, 0, 0), outOfBounds.Parameters);
 
         Assert.Equal(MediaRejection.None, MediaParser.Parse(Control(0, 7), out MediaMessage ack));
         Assert.Equal(7u, ack.Ack);

@@ -9,7 +9,7 @@ public sealed class TestCapture(TestScreen screen) : IFrameCapture, IPixelReadba
     private bool _started;
     private bool _stopped;
 
-    public CaptureCapabilities Capabilities { get; } = new(256, 256, 120);
+    public CaptureCapabilities Capabilities { get; } = new(7680, 7680, 120);
 
     public CaptureStatus Start(CaptureFormat format)
     {

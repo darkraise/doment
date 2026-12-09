@@ -231,7 +231,7 @@ public sealed class HostEndpointTests
             }
 
             case HelloRule.OutOfBoundsGetsBusy2:
-                a.Hello(new StreamParameters(30, 60, 257, 64, 8000, 8000));
+                a.Hello(new StreamParameters(30, 60, 7681, 64, 8000, 8000));
                 Assert.Equal(BusyReason.OutOfRange, a.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
                 host.Log.WaitLine(l => l == "busy 2 peer 10.0.0.2:40000", Generous);
                 Assert.Equal(0, host.LinksCreated);

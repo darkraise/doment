@@ -101,7 +101,7 @@ public sealed partial class ClientProcessTests : IClassFixture<PairedState>, IDi
     [InlineData(SinkAddress, "--frames", "0")]
     [InlineData(SinkAddress, "--frames", "30", "--fps", "9")]
     [InlineData(SinkAddress, "--frames", "30", "--fps", "121")]
-    [InlineData(SinkAddress, "--frames", "30", "--size", "257x1")]
+    [InlineData(SinkAddress, "--frames", "30", "--size", "7681x1")]
     [InlineData("127.0.0.1", "--frames", "30")]
     public void UsageErrors(string target, params string[] options)
     {

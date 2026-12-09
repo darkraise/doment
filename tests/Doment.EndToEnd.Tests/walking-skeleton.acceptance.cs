@@ -393,7 +393,7 @@ public sealed partial class WalkingSkeletonAcceptance : IClassFixture<PairedStat
     [InlineData("--frames", "0")]
     [InlineData("--fps", "9")]
     [InlineData("--fps", "121")]
-    [InlineData("--size", "257x1")]
+    [InlineData("--size", "7681x1")]
     public void a7_an_out_of_bounds_option_exits_2_with_a_usage_message_and_sends_no_datagram(string option, string value)
     {
         using var silent = new SilentSocket();

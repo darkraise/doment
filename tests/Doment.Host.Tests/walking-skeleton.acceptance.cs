@@ -325,7 +325,7 @@ public sealed class WalkingSkeletonAcceptance
     }
 
     public static TheoryData<string> OutOfBoundsHellos =>
-        ["frames 0", "frames 432001", "fps 9", "fps 121", "width 0", "width 257", "height 0", "height 257"];
+        ["frames 0", "frames 432001", "fps 9", "fps 121", "width 0", "width 7681", "height 0", "height 7681"];
 
     [Theory]
     [MemberData(nameof(OutOfBoundsHellos))]
@@ -342,9 +342,9 @@ public sealed class WalkingSkeletonAcceptance
             "fps 9" => RequestOf(100, 9, 64, 64),
             "fps 121" => RequestOf(100, 121, 64, 64),
             "width 0" => RequestOf(100, 60, 0, 64),
-            "width 257" => RequestOf(100, 60, 257, 64),
+            "width 7681" => RequestOf(100, 60, 7681, 64),
             "height 0" => RequestOf(100, 60, 64, 0),
-            "height 257" => RequestOf(100, 60, 64, 257),
+            "height 7681" => RequestOf(100, 60, 64, 7681),
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, null),
         };
 

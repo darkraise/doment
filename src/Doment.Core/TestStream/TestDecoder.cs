@@ -9,7 +9,7 @@ public sealed class TestDecoder(IMonotonicClock clock, TimeSpan processing, Test
     private VideoFormat _format;
     private bool _started;
 
-    public DecoderCapabilities Capabilities { get; } = new(256, 256);
+    public DecoderCapabilities Capabilities { get; } = new(7680, 7680);
 
     public CodecStatus Start(VideoFormat format)
     {

@@ -180,6 +180,23 @@ public sealed class MediaSourcesClientAcceptance
         Assert.Equal(expected.MaxNs, stage.GetProperty("maxNs").GetInt64());
     }
 
+    [Theory]
+    [InlineData("2560x1440", true)]
+    [InlineData("7680x7680", true)]
+    [InlineData("7681x1440", false)]
+    [InlineData("1440x7681", false)]
+    public void a15_connect_side_bounds(string size, bool parses)
+    {
+        Assert.Equal(
+            parses,
+            ConnectOptions.TryParse(["127.0.0.1:9000", "--frames", "600", "--size", size], out ConnectOptions? options)
+        );
+        if (parses)
+        {
+            Assert.Equal(size, $"{options!.Parameters.Width}x{options.Parameters.Height}");
+        }
+    }
+
     private static long Grid(uint frame) => frame * 1_000_000_000L / Two.FramesPerSecond;
 
     private sealed class Rig : IDisposable

@@ -21,7 +21,7 @@ public sealed class ReferenceEncoderTests
         Assert.Equal(CodecStatus.Unavailable, encoder.Encode(Captured(0), Plain, destination, out EncodedFrame none));
         Assert.Equal(default, none);
         Assert.Equal(CodecStatus.Unsupported, encoder.Start(Format with { FramesPerSecond = 9 }));
-        Assert.Equal(CodecStatus.Unsupported, encoder.Start(Format with { Width = 257 }));
+        Assert.Equal(CodecStatus.Unsupported, encoder.Start(Format with { Width = 7681 }));
         Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
 
         long began = clock.Now;

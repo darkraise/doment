@@ -23,9 +23,9 @@ public sealed class StreamParametersTests
     [InlineData(100u, (ushort)9, (ushort)64, (ushort)64, 20000u, 100000u, false, false)]
     [InlineData(100u, (ushort)121, (ushort)64, (ushort)64, 20000u, 100000u, false, false)]
     [InlineData(100u, (ushort)60, (ushort)0, (ushort)64, 20000u, 100000u, false, false)]
-    [InlineData(100u, (ushort)60, (ushort)257, (ushort)64, 20000u, 100000u, false, false)]
+    [InlineData(100u, (ushort)60, (ushort)7681, (ushort)64, 20000u, 100000u, false, false)]
     [InlineData(100u, (ushort)60, (ushort)64, (ushort)0, 20000u, 100000u, false, false)]
-    [InlineData(100u, (ushort)60, (ushort)64, (ushort)257, 20000u, 100000u, false, false)]
+    [InlineData(100u, (ushort)60, (ushort)64, (ushort)7681, 20000u, 100000u, false, false)]
     public void Bounds(
         uint frames,
         ushort fps,
