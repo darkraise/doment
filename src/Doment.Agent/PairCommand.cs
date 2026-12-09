@@ -25,11 +25,14 @@ internal static class PairCommand
             return NoAgent;
         }
 
-        string socketPath = Path.Combine(directory, "control.sock");
-        using ControlClient? control = ControlClient.Connect(socketPath);
+        using ControlClient? control = ControlClient.Open(directory, stderr, out int? refused);
+        if (refused is { } code)
+        {
+            return code;
+        }
         if (control is null || !control.Send(f => ControlWriter.WriteOpenPairing(f, (ushort)seconds)))
         {
-            stderr.Write($"no agent answers on {socketPath}\n");
+            stderr.Write($"no agent answers on {Path.Combine(directory, "control.sock")}\n");
             return NoAgent;
         }
 

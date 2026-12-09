@@ -1,5 +1,7 @@
 using System.Net.Sockets;
 using System.Text;
+using Doment.Core.Seams;
+using Doment.Core.Security;
 using Doment.Protocol.Control;
 
 namespace Doment.Agent;
@@ -25,8 +27,37 @@ internal sealed class ControlClient : IDisposable
 
     private ControlClient(Socket socket) => _socket = socket;
 
+    // The commands act on what the listener says, so they hold the directory and the listener to the agent's own
+    // rules: a directory others can write to may hold a planted socket, and the listener is root or this user. Null
+    // with an exit code after printing the cause; null with none when no agent answers.
+    public static ControlClient? Open(string directory, TextWriter stderr, out int? refused)
+    {
+        refused = null;
+        if (Directory.Exists(directory))
+        {
+            KeyStoreResult prepared = StateDirectory.Prepare(directory);
+            if (prepared.Status != KeyStoreStatus.Ok)
+            {
+                stderr.Write($"{prepared.Path ?? directory}: {prepared.Detail ?? prepared.Status.ToString()}\n");
+                refused = AgentState.StateError;
+                return null;
+            }
+        }
+
+        string socketPath = Path.Combine(directory, "control.sock");
+        ControlClient? control = Connect(socketPath);
+        if (control is not null && !AgentState.Admit(control._socket))
+        {
+            control.Dispose();
+            stderr.Write($"{socketPath}: the listener is neither root nor this user\n");
+            refused = AgentState.StateError;
+            return null;
+        }
+        return control;
+    }
+
     // Null when no agent answers: no socket file, nobody listening on it, or a path sun_path cannot hold.
-    public static ControlClient? Connect(string socketPath)
+    private static ControlClient? Connect(string socketPath)
     {
         var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try

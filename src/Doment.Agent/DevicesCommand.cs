@@ -30,8 +30,12 @@ internal static class DevicesCommand
             return StateError;
         }
 
-        using (ControlClient? control = ControlClient.Connect(Path.Combine(directory, "control.sock")))
+        using (ControlClient? control = ControlClient.Open(directory, stderr, out int? refused))
         {
+            if (refused is { } code)
+            {
+                return code;
+            }
             if (control is not null)
             {
                 return revoke is null ? ListOnline(control, stdout, stderr) : RevokeOnline(control, revoke, stdout, stderr);

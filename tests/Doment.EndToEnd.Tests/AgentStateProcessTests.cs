@@ -87,6 +87,22 @@ public sealed partial class AgentStateProcessTests(SimulationBuild build) : IDis
         Assert.Equal(before, Snapshot(state));
     }
 
+    // pair and devices trust what listens on control.sock, so they refuse a directory where others could plant it.
+    [Theory]
+    [InlineData("pair")]
+    [InlineData("devices")]
+    public void ControlCommandsRefuseAnExposedDirectory(string command)
+    {
+        string state = Path.Combine(_root, "agent");
+        using RunningProcess agent = StartListening(state, []);
+        File.SetUnixFileMode(state, Mode0750);
+
+        ProcessResult result = SimulationBuild.Run("doment-agent", [command, "--state-dir", state], Generous);
+
+        Assert.True(result.ExitCode == 3, $"exit {result.ExitCode}: {result.Output} {result.Error}");
+        Assert.Contains("group or other permissions", result.Error, StringComparison.Ordinal);
+    }
+
     [GeneratedRegex(@"^device ([A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}) .+$")]
     private static partial Regex DeviceLine();
 
