@@ -35,10 +35,48 @@ internal static class ListenCommand
     // arguments: everything after "listen".
     public static int Run(ReadOnlySpan<string> arguments, TextWriter stderr)
     {
-        if (!TryParse(arguments, out IPEndPoint? bind, out int encodeMs, out string? stateOption, out byte[] name))
+        if (
+            !TryParse(
+                arguments,
+                out IPEndPoint? bind,
+                out int encodeMs,
+                out string? stateOption,
+                out byte[] name,
+                out ContentModelData? model,
+                out string? tracePath,
+                out ulong seed
+            )
+        )
         {
             stderr.Write(Usage);
             return 2;
+        }
+
+        Func<IFrameSizes> sizes;
+        if (tracePath is not null)
+        {
+            TraceResult read = TraceReader.Read(tracePath);
+            if (read.Rejection is { } rejection)
+            {
+                stderr.Write(rejection.Message(tracePath) + "\n");
+                return 2;
+            }
+
+            Trace trace = read.Trace!;
+            sizes = () => new TraceReplay(trace);
+            stderr.Write(
+                string.Create(CultureInfo.InvariantCulture, $"content trace {trace.Content} frames {trace.Sizes.Length}\n")
+            );
+        }
+        else if (model is not null)
+        {
+            sizes = () => new ContentModel(model, seed);
+            stderr.Write(string.Create(CultureInfo.InvariantCulture, $"content {model.Name} seed {seed}\n"));
+        }
+        else
+        {
+            sizes = () => new ConstantSizes();
+            stderr.Write("content reference\n");
         }
 
         int opened = AgentState.Open(stateOption, stderr, out AgentState? state);
@@ -63,7 +101,7 @@ internal static class ListenCommand
             var readiness = new SocketReadiness(socket, listener, () => endpoint!.StreamConnections);
             endpoint = new HostEndpoint(
                 socket,
-                () => NewLink(clock, encode),
+                () => NewLink(clock, encode, sizes()),
                 clock,
                 stderr,
                 security,
@@ -110,10 +148,11 @@ internal static class ListenCommand
         }
     }
 
-    private static InProcessWorkerLink NewLink(PreciseClock clock, TimeSpan encode)
+    // One sizes source per session, so that each session starts from the seed and from trace frame 1.
+    private static InProcessWorkerLink NewLink(PreciseClock clock, TimeSpan encode, IFrameSizes sizes)
     {
         var screen = new TestScreen(clock);
-        return new InProcessWorkerLink(() => new TestCapture(screen), () => new ReferenceEncoder(clock, encode), clock);
+        return new InProcessWorkerLink(() => new TestCapture(screen), () => new ReferenceEncoder(clock, encode, sizes), clock);
     }
 
     // The TCP listener takes the UDP socket's port number (spec section 8).
@@ -167,13 +206,21 @@ internal static class ListenCommand
         [NotNullWhen(true)] out IPEndPoint? bind,
         out int encodeMs,
         out string? stateOption,
-        out byte[] name
+        out byte[] name,
+        out ContentModelData? model,
+        out string? tracePath,
+        out ulong seed
     )
     {
         bind = null;
         encodeMs = 0;
         stateOption = null;
         name = [];
+        model = null;
+        tracePath = null;
+        seed = 0;
+        string? content = null;
+        ulong? seeded = null;
         int? port = null;
         int? encode = null;
         IPAddress? address = null;
@@ -210,6 +257,21 @@ internal static class ListenCommand
                     named = text;
                     break;
 
+                case "--content"
+                    when content is null && tracePath is null && arguments[i + 1] is "reference" or "desktop" or "game":
+                    content = arguments[i + 1];
+                    break;
+
+                case "--trace" when tracePath is null && content is null:
+                    tracePath = arguments[i + 1];
+                    break;
+
+                case "--seed"
+                    when seeded is null
+                        && ulong.TryParse(arguments[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong value):
+                    seeded = value;
+                    break;
+
                 default:
                     return false;
             }
@@ -219,6 +281,14 @@ internal static class ListenCommand
         {
             return false;
         }
+
+        model = content switch
+        {
+            "desktop" => ContentModels.Desktop,
+            "game" => ContentModels.Game,
+            _ => null,
+        };
+        seed = seeded ?? 1;
 
         bind = new IPEndPoint(address ?? IPAddress.Any, port.Value);
         encodeMs = encode ?? 0;
