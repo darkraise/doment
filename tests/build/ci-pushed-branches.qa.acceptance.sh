@@ -754,7 +754,7 @@ t_A16() {
   : > "$QA_LOG"
   OUT=$(env DOMENT_CI_PIN_ON_MASTER=1 timeout -k 10 60 bash "$t/build/ci.sh" acceptance 2>&1) && RC=0 || RC=$?
   rc_is 0
-  [[ $(grep -c 'gatevar=unset' "$QA_LOG") -eq 9 ]] || note "an acceptance suite saw DOMENT_GATE_PIN_ON_MASTER: $(cat "$QA_LOG")"
+  [[ $(grep -c 'gatevar=unset' "$QA_LOG") -eq 10 ]] || note "an acceptance suite saw DOMENT_GATE_PIN_ON_MASTER: $(cat "$QA_LOG")"
   case_ "every tests/build runner unsets it"
   for f in run.sh architecture-decisions.acceptance.sh repository-build.acceptance.sh repository-build-nativeaot.acceptance.sh; do
     # Whole unset statements, continuation lines included.

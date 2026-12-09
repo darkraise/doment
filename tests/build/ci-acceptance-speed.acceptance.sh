@@ -301,8 +301,8 @@ t_A3() {
           ;;
         check) count_is '^stub ' 2 ;;
         timing) count_is '^stub ' 1 ;;
-        acceptance) count_is '^stub ' 9 ;;
-        acceptance-repo) count_is '^stub ' 7 ;;
+        acceptance) count_is '^stub ' 10 ;;
+        acceptance-repo) count_is '^stub ' 8 ;;
         acceptance-fixtures) count_is '^stub ' 2 ;;
       esac
       if [[ $mode != verify ]]; then
@@ -397,7 +397,7 @@ t_A5() {
   ci acceptance
   all_seq=$(suite_seq)
   eq "$(tr ' ' '\n' <<<"$repo_seq $fix_seq" | sort | paste -sd' ' -)" "$(tr ' ' '\n' <<<"$all_seq" | sort | paste -sd' ' -)" "union of the full lists vs acceptance"
-  eq "$(wc -w <<<"$all_seq" | tr -d ' ')" 9 "scripts run by acceptance"
+  eq "$(wc -w <<<"$all_seq" | tr -d ' ')" 10 "scripts run by acceptance"
 
   scope_env full
   for mode in acceptance acceptance-repo acceptance-fixtures; do
