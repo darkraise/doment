@@ -113,6 +113,73 @@ public sealed class MediaSourcesAcceptance
         }
     }
 
+    // No loss, 2560 x 1440 at 120 fps, the bitrate and maximum at the content's (reference at 50,000 kbit/s).
+    [Theory]
+    [InlineData("desktop", 5400)]
+    [InlineData("desktop-trace", 3600)]
+    [InlineData("game-trace", 3600)]
+    [InlineData("reference", 1200)]
+    [InlineData("game", 1200)]
+    public void a9_every_source_verifies(string source, int frames)
+    {
+        ScenarioResult result = new TransportScenario(SourceSettings(source, frames, 0)).Run();
+
+        Assert.Equal(
+            (0L, 0L, 0L, 0L, 0L, 0L, 0),
+            (
+                result.Corrupt,
+                result.OrderBroken,
+                result.TimingBroken,
+                result.CaptureMismatch,
+                result.Client.LostInNetwork,
+                result.Client.ReferenceLost,
+                result.Unverified
+            )
+        );
+    }
+
+    // Presented at least 99% of requested at 0% and 1% random loss and 95% at 5%; over every presented frame,
+    // EncodedToDecodable less the link's 1 ms is at most 8 ms at p50 and 16 ms at p99. A floor above 0 replaces the
+    // share: presented at least the floor and presented plus host congestion skips at least the share (media-sources
+    // register row 6, Fable ruling t15-a12: the synthetic game model presents 2,363 and 2,361 at 0% and 1%).
+    [Theory]
+    [InlineData("game", 2400, 0.0, 2361)]
+    [InlineData("game", 2400, 0.01, 2361)]
+    [InlineData("game", 2400, 0.05, 0)]
+    [InlineData("game-trace", 2400, 0.0, 0)]
+    [InlineData("game-trace", 2400, 0.01, 0)]
+    [InlineData("game-trace", 2400, 0.05, 0)]
+    [InlineData("desktop", 5400, 0.0, 0)]
+    [InlineData("desktop", 5400, 0.01, 0)]
+    [InlineData("desktop", 5400, 0.05, 0)]
+    [InlineData("desktop-trace", 5400, 0.0, 0)]
+    [InlineData("desktop-trace", 5400, 0.01, 0)]
+    [InlineData("desktop-trace", 5400, 0.05, 0)]
+    public void a12_transport_bound(string source, int frames, double loss, int floor)
+    {
+        ScenarioResult result = new TransportScenario(SourceSettings(source, frames, loss)).Run();
+
+        Assert.Equal((0L, 0L, 0L, 0L), (result.Corrupt, result.OrderBroken, result.TimingBroken, result.CaptureMismatch));
+        int share = loss < 0.05 ? 99 : 95;
+        const long Ms = TransportScenario.Frequency / 1000;
+        long[] sorted = [.. result.EncodedToDecodable.Select(ns => ns - Ms).Order()];
+        long p50 = Percentiles.NearestRank(sorted, 0.5);
+        long p99 = Percentiles.NearestRank(sorted, 0.99);
+        Assert.True(
+            (
+                floor > 0
+                    ? result.Presented.Count >= floor
+                        && 100L * (result.Presented.Count + result.Host.CongestionSkips) >= (long)share * frames
+                    : 100L * result.Presented.Count >= (long)share * frames
+            )
+                && p50 <= 8 * Ms
+                && p99 <= 16 * Ms,
+            $"{source} at {loss:P0} loss: presented {result.Presented.Count} of {frames} (at least {share}%, floor {floor}), "
+                + $"congestion skips {result.Host.CongestionSkips}, lost in network {result.Client.LostInNetwork}; "
+                + $"encoded to decodable less 1 ms p50 {p50} ns, p99 {p99} ns"
+        );
+    }
+
     internal static string RepositoryRoot()
     {
         for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
@@ -134,6 +201,37 @@ public sealed class MediaSourcesAcceptance
             "a9" => Minute(LinkProfile.Default with { Burst = new GilbertElliott(0.002, 0.25, 1.0) }, 9),
             _ => new ScenarioSettings { Frames = 1200, Drop = DroppedRecovery() },
         };
+
+    private static ScenarioSettings SourceSettings(string source, int frames, double loss)
+    {
+        (int bitrateKbps, Func<IFrameSizes>? sizes) = source switch
+        {
+            "desktop" => (30000, () => new ContentModel(ContentModels.Desktop, 1)),
+            "game" => (50000, () => new ContentModel(ContentModels.Game, 1)),
+            "desktop-trace" => (30000, Replay("desktop")),
+            "game-trace" => (50000, Replay("game")),
+            _ => (50000, (Func<IFrameSizes>?)null),
+        };
+        LinkProfile link = LinkProfile.Default with { Loss = loss };
+        return new ScenarioSettings
+        {
+            Frames = frames,
+            BitrateKbps = bitrateKbps,
+            MaxBitrateKbps = bitrateKbps,
+            Width = 2560,
+            Height = 1440,
+            Down = link,
+            Up = link,
+            Sizes = sizes,
+        };
+    }
+
+    private static Func<IFrameSizes> Replay(string content)
+    {
+        string path = Path.Combine(RepositoryRoot(), "tools", "media-traces", $"{content}-1440p120.trace");
+        Trace trace = TraceReader.Read(path).Trace ?? throw new InvalidOperationException($"{path} is rejected");
+        return () => new TraceReplay(trace);
+    }
 
     private static ScenarioSettings Minute(LinkProfile link, ulong seed) =>
         new()

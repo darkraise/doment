@@ -38,6 +38,14 @@ public sealed record ScenarioSettings
 
     // The down link's rate from each time on; the rest of its profile stays as Down gives it.
     public IReadOnlyList<(TimeSpan At, int RateKbps)> Capacity { get; init; } = [];
+
+    // Null is ConstantSizes. Called once per run.
+    public Func<IFrameSizes>? Sizes { get; init; }
+
+    // Capture metadata the encoder is started with and every captured frame carries.
+    public int Width { get; init; } = 64;
+
+    public int Height { get; init; } = 64;
 }
 
 public readonly record struct ScenarioPacket(
@@ -94,7 +102,10 @@ public readonly record struct DecodedRecord(uint Frame, FrameKind Kind, uint Ref
 // per frame interval, the bytes allocated inside calls to that side's transport core. Unverified counts frames the
 // reference sink refused. HostRecords and ClientRecords are the numbers of the control records each side's control
 // stream delivered, in the order it delivered them. EncoderTargetsKbps holds every target the host requested of the
-// encoder, in order. DecodeOrder holds every frame the client handed to the sink, in that order.
+// encoder, in order. DecodeOrder holds every frame the client handed to the sink, in that order. EncodedToDecodable
+// has one entry per presented frame and equals CaptureToReceive, as the encoder takes no virtual time. Corrupt,
+// OrderBroken and TimingBroken are the sink's counters; CaptureMismatch counts verified frames whose capture instant
+// in the sink differs from the one the host stamped.
 public sealed record ScenarioResult(
     IReadOnlyList<TracePacket> PacketTrace,
     IReadOnlyList<uint> Presented,
@@ -109,7 +120,12 @@ public sealed record ScenarioResult(
     IReadOnlyList<uint> ClientRecords,
     bool ByeDelivered,
     IReadOnlyList<int> EncoderTargetsKbps,
-    IReadOnlyList<DecodedRecord> DecodeOrder
+    IReadOnlyList<DecodedRecord> DecodeOrder,
+    IReadOnlyList<long> EncodedToDecodable,
+    long Corrupt,
+    long OrderBroken,
+    long TimingBroken,
+    long CaptureMismatch
 );
 
 // Steps a host transport fed by a reference encoder's capture loop and a client transport that presents every
@@ -136,7 +152,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
         private readonly int _frames;
         private readonly HostTransport _host;
         private readonly ClientTransport _client;
-        private readonly ReferenceEncoder _encoder = new(new NanosecondClock(), TimeSpan.Zero);
+        private readonly ReferenceEncoder _encoder;
         private readonly EncoderRequests _requests = new();
         private readonly VerifyingSink _sink = new(SinkChecks.All);
         private readonly LinkModel _down;
@@ -162,6 +178,8 @@ public sealed class TransportScenario(ScenarioSettings settings)
         private readonly List<long> _captureToReceive = [];
         private readonly List<int> _encoderTargets = [];
         private readonly List<DecodedRecord> _decodeOrder = [];
+        private readonly List<long> _encodedToDecodable = [];
+        private long _captureMismatch;
         private readonly long[] _hostAllocated;
         private readonly long[] _clientAllocated;
         private long _now;
@@ -175,6 +193,11 @@ public sealed class TransportScenario(ScenarioSettings settings)
         public Runner(ScenarioSettings settings)
         {
             _settings = settings;
+            _encoder = new ReferenceEncoder(
+                new NanosecondClock(),
+                TimeSpan.Zero,
+                settings.Sizes?.Invoke() ?? new ConstantSizes()
+            );
             _fps = settings.FramesPerSecond;
             _frames = settings.Frames;
             var granted = new StreamParameters(
@@ -198,7 +221,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
             _up = new LinkModel(settings.Up, settings.Seed ^ 0x9E37_79B9_7F4A_7C15, Frequency);
             _hostAllocated = new long[_frames];
             _clientAllocated = new long[_frames];
-            if (_encoder.Start(new VideoFormat(64, 64, _fps)) != CodecStatus.Ok)
+            if (_encoder.Start(new VideoFormat(settings.Width, settings.Height, _fps)) != CodecStatus.Ok)
             {
                 throw new InvalidOperationException("the reference encoder did not start");
             }
@@ -279,7 +302,12 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 _clientRecords,
                 _byeDelivered,
                 _encoderTargets,
-                _decodeOrder
+                _decodeOrder,
+                _encodedToDecodable,
+                _sink.Corrupt,
+                _sink.OrderBroken,
+                _sink.TimingBroken,
+                _captureMismatch
             );
         }
 
@@ -309,7 +337,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
             {
                 FrameDirective directive = _requests.Directive(out uint number);
                 CodecStatus status = _encoder.Encode(
-                    new CapturedFrame(frame, captured, 64, 64, _surface),
+                    new CapturedFrame(frame, captured, _settings.Width, _settings.Height, _surface),
                     directive,
                     _frame,
                     out EncodedFrame encoded
@@ -593,6 +621,11 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 {
                     _presented.Add(number);
                     _captureToReceive.Add(_now - CaptureAt((int)number));
+                    _encodedToDecodable.Add(_now - CaptureAt((int)number));
+                    if (!_sink.TryCaptureNs(number, out long captureNs) || captureNs != CaptureAt((int)number))
+                    {
+                        _captureMismatch++;
+                    }
                 }
                 else
                 {
