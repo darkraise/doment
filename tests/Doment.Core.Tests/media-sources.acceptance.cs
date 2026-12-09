@@ -1,4 +1,6 @@
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
+using Doment.Core.Timing;
 using Doment.Protocol.Media;
 using Doment.Simulation;
 
@@ -60,6 +62,68 @@ public sealed class MediaSourcesAcceptance
                     break;
             }
         }
+    }
+
+    [Theory]
+    [InlineData("desktop", 30000, new[] { "still", "typing", "scroll", "drag", "video" })]
+    [InlineData("game", 50000, new[] { "motion", "cut" })]
+    public void a3_trace_shapes(string content, int bitrateKbps, string[] labels)
+    {
+        string path = Path.Combine(RepositoryRoot(), "tools", "media-traces", $"{content}-1440p120.trace");
+        TraceResult read = TraceReader.Read(path);
+        Assert.True(read.Trace is not null, read.Rejection?.Message(path));
+        Trace trace = read.Trace;
+
+        Assert.Equal(
+            (content, 2560, 1440, 120, bitrateKbps, "x264"),
+            (trace.Content, trace.Width, trace.Height, trace.FramesPerSecond, trace.BitrateKbps, trace.Encoder)
+        );
+        Assert.Equal(3600, trace.Sizes.Length);
+        Assert.NotNull(trace.Segments);
+        Assert.All(trace.Segments, label => Assert.Contains(label, labels));
+        Assert.Equal(labels.Order(), trace.Segments.Distinct().Order());
+
+        long budget = trace.BudgetBytes;
+        Assert.True(trace.Key[0], "the first frame is not a key frame");
+        for (int i = 0; i < trace.Sizes.Length; i++)
+        {
+            long size = trace.Sizes[i];
+            Assert.True(size <= 4 * budget, $"frame {i} is {size} bytes, above 4 x the budget {budget}");
+            Assert.True(!trace.Key[i] || size >= 2 * budget, $"key frame {i} is {size} bytes, below 2 x the budget {budget}");
+            Assert.True(
+                trace.Segments[i] != "cut" || 2 * size >= 3 * budget,
+                $"cut frame {i} is {size} bytes, below 1.5 x the budget {budget}"
+            );
+        }
+
+        long[] sorted = [.. trace.Sizes.Select(size => (long)size).Order()];
+        long median = Percentiles.NearestRank(sorted, 0.5);
+        if (content == "desktop")
+        {
+            long p99 = Percentiles.NearestRank(sorted, 0.99);
+            Assert.True(100 * median <= 5 * budget, $"median {median} is above 5% of the budget {budget}");
+            Assert.True(2 * p99 >= budget, $"p99 {p99} is below 50% of the budget {budget}");
+        }
+        else
+        {
+            Assert.True(
+                2 * median >= budget && 100 * median <= 110 * budget,
+                $"median {median} is outside 50% to 110% of the budget {budget}"
+            );
+        }
+    }
+
+    private static string RepositoryRoot()
+    {
+        for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "doment.slnx")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("no doment.slnx above " + AppContext.BaseDirectory);
     }
 
     private static ScenarioSettings Settings(string run) =>
