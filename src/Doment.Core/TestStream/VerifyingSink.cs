@@ -161,10 +161,17 @@ public sealed class VerifyingSink(SinkChecks checks) : IFrameSink
         {
             return Refuse(FrameVerdict.TimingBroken, header.Frame, "capture-order", previous + 1, header.CaptureNs);
         }
-        long grid = _firstCapture + (long)(header.Frame - _firstFrame) * Second / _framesPerSecond;
-        return Math.Abs(header.CaptureNs - grid) <= Tolerance
+        // The host chooses capture instants, so the slot and the offset can leave the long range.
+        Int128 grid = (Int128)_firstCapture + (Int128)(header.Frame - _firstFrame) * Second / _framesPerSecond;
+        return Int128.Abs(header.CaptureNs - grid) <= Tolerance
             ? FrameVerdict.Ok
-            : Refuse(FrameVerdict.TimingBroken, header.Frame, "capture-grid", grid, header.CaptureNs);
+            : Refuse(
+                FrameVerdict.TimingBroken,
+                header.Frame,
+                "capture-grid",
+                (long)Int128.Clamp(grid, long.MinValue, long.MaxValue),
+                header.CaptureNs
+            );
     }
 
     private int Last => (_next + Window - 1) % Window;

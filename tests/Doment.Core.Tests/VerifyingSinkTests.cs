@@ -116,6 +116,19 @@ public sealed class VerifyingSinkTests
         Assert.Equal(new SinkRefusal(2, "capture-order", 8_333_336, 8_333_334), on.FirstRefusal);
     }
 
+    // The host chooses capture instants, so a grid slot or an offset outside the long range is refused, never thrown.
+    [Theory]
+    [InlineData(long.MinValue, 8_333_333L, long.MinValue + 8_333_333L)]
+    [InlineData(long.MaxValue - 10, long.MaxValue, long.MaxValue)]
+    public void capture_instants_at_the_long_range_ends_are_refused(long first, long second, long grid)
+    {
+        VerifyingSink sink = Started();
+        Assert.Equal(FrameVerdict.Ok, sink.Frame(0, Frame(0, 0, FrameKind.Key, first)));
+
+        Assert.Equal(FrameVerdict.TimingBroken, sink.Frame(1, Frame(1, 0, FrameKind.Delta, second)));
+        Assert.Equal(new SinkRefusal(1, "capture-grid", grid, second), sink.FirstRefusal);
+    }
+
     [Fact]
     public void the_first_refusal_is_kept()
     {
