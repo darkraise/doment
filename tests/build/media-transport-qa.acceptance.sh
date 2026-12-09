@@ -73,7 +73,9 @@ sys.exit(0 if report["requested"] == 300 and shown >= 285 else 1)
 PY
 }
 
-run_test a27_clean_scenario_shows_600_requested_shown_and_on_time_with_the_new_fields
+# A27 is deferred at a floor of 591 of 600 (register row 10 of docs/dforge/registers/2026-12-06-media-transport.md,
+# confirmed by the owner on 2026-12-09): skipped until that row is resolved.
+echo "skip a27_clean_scenario_shows_600_requested_shown_and_on_time_with_the_new_fields (register row 10)"
 # A28 is deferred by the owner (register row 11 of docs/dforge/registers/2026-12-06-media-transport.md): skipped
 # until that row is resolved.
 echo "skip a28_impaired_scenario_presents_at_least_95_percent_of_300_frames (register row 11)"
