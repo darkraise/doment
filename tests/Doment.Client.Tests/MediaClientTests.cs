@@ -188,7 +188,7 @@ public sealed class MediaClientTests
             clientSocket,
             HostAddress,
             parameters,
-            new ReferenceSink(),
+            new VerifyingSink(SinkChecks.Integrity),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -412,7 +412,7 @@ public sealed class MediaClientTests
     // Refuses one frame with a verdict; checks every other one as the reference sink does.
     private sealed class VerdictSink(uint refuse, FrameVerdict verdict) : IFrameSink
     {
-        private readonly ReferenceSink _inner = new();
+        private readonly VerifyingSink _inner = new(SinkChecks.Integrity);
 
         public void Start(int framesPerSecond) { }
 
@@ -469,7 +469,7 @@ public sealed class MediaClientTests
 
     private sealed class CountingSink : IFrameSink
     {
-        private readonly ReferenceSink _inner = new();
+        private readonly VerifyingSink _inner = new(SinkChecks.Integrity);
         private int _frames;
         private int _refused;
 
@@ -518,7 +518,7 @@ public sealed class MediaClientTests
                 _clientSocket,
                 HostAddress,
                 parameters,
-                new ReferenceSink(),
+                new VerifyingSink(SinkChecks.Integrity),
                 media.Decoder,
                 media.Presenter,
                 media.Options,

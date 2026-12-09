@@ -164,7 +164,7 @@ public sealed class MeasurementHarnessAcceptance
 
     private sealed class RefusingSink(uint refuse) : IFrameSink
     {
-        private readonly ReferenceSink _inner = new();
+        private readonly VerifyingSink _inner = new(SinkChecks.Integrity);
 
         public void Start(int framesPerSecond) { }
 
@@ -217,7 +217,7 @@ public sealed class MeasurementHarnessAcceptance
                 socket,
                 _relay is null ? HostAddress : SecureRelay.Address,
                 parameters,
-                sink ?? new ReferenceSink(),
+                sink ?? new VerifyingSink(SinkChecks.Integrity),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -1138,7 +1138,7 @@ public sealed class MeasurementHarnessAcceptance
             clientSocket,
             hostAddress,
             parameters,
-            new ReferenceSink(),
+            new VerifyingSink(SinkChecks.Integrity),
             media.Decoder,
             media.Presenter,
             media.Options,

@@ -75,7 +75,7 @@ public sealed class ReferenceEncoderTests
     [Fact]
     public void SinkVerifiesEveryByte()
     {
-        var sink = new ReferenceSink();
+        var sink = new VerifyingSink(SinkChecks.Integrity);
         using var encoder = new ReferenceEncoder(new ManualClock(), TimeSpan.Zero);
         Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
         var destination = new byte[4 * Delta];
@@ -257,11 +257,14 @@ public sealed class ReferenceEncoderTests
         uint frame,
         FrameDirective directive,
         byte[] destination,
-        ReferenceSink? sink = null
+        VerifyingSink? sink = null
     )
     {
         Assert.Equal(CodecStatus.Ok, encoder.Encode(Captured(frame), directive, destination, out EncodedFrame encoded));
-        Assert.Equal(FrameVerdict.Ok, (sink ?? new ReferenceSink()).Frame(frame, destination.AsSpan(0, encoded.Written)));
+        Assert.Equal(
+            FrameVerdict.Ok,
+            (sink ?? new VerifyingSink(SinkChecks.Integrity)).Frame(frame, destination.AsSpan(0, encoded.Written))
+        );
         return encoded;
     }
 

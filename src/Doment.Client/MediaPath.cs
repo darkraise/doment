@@ -112,6 +112,8 @@ internal sealed class MediaPath
         Close();
     }
 
+    public void StartSink(int framesPerSecond) => _sink.Start(framesPerSecond);
+
     public FrameOutcome Decode(uint frameNumber, ReadOnlySpan<byte> bytes)
     {
         if (_sink.Frame(frameNumber, bytes) != FrameVerdict.Ok)

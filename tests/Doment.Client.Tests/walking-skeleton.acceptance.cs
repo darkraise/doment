@@ -145,7 +145,7 @@ public sealed class WalkingSkeletonAcceptance
                 socket,
                 _relay is null ? HostAddress : SecureRelay.Address,
                 parameters,
-                sink ?? new ReferenceSink(),
+                sink ?? new VerifyingSink(SinkChecks.Integrity),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -478,7 +478,7 @@ public sealed class WalkingSkeletonAcceptance
                 socket,
                 HostAddress,
                 parameters,
-                new ReferenceSink(),
+                new VerifyingSink(SinkChecks.Integrity),
                 media.Decoder,
                 media.Presenter,
                 media.Options,
@@ -676,7 +676,7 @@ public sealed class WalkingSkeletonAcceptance
             clientSocket,
             hostAddress,
             parameters,
-            new ReferenceSink(),
+            new VerifyingSink(SinkChecks.Integrity),
             media.Decoder,
             media.Presenter,
             media.Options,
@@ -750,7 +750,7 @@ public sealed class WalkingSkeletonAcceptance
 
     private sealed class FlippingSink(uint flipFrame) : IFrameSink
     {
-        private readonly ReferenceSink _inner = new();
+        private readonly VerifyingSink _inner = new(SinkChecks.Integrity);
 
         public void Start(int framesPerSecond) { }
 

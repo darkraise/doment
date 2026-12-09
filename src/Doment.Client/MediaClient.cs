@@ -1144,6 +1144,7 @@ internal sealed class MediaClient(
 
                 _accepted = true;
                 _started = true;
+                media.StartSink(record.Parameters.FramesPerSecond);
                 break;
 
             // RecordReader hands the reason bytes on unchecked, and EndReason.Identifier throws outside its range, so a

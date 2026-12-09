@@ -243,11 +243,3 @@ public readonly record struct FrameHeader(
     byte Version,
     long CaptureNs
 );
-
-public sealed class ReferenceSink : IFrameSink
-{
-    public void Start(int framesPerSecond) { }
-
-    public FrameVerdict Frame(uint frameNumber, ReadOnlySpan<byte> bytes) =>
-        ReferenceFrames.Verify(frameNumber, bytes) ? FrameVerdict.Ok : FrameVerdict.Corrupt;
-}

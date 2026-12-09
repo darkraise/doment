@@ -135,7 +135,7 @@ internal static class ConnectCommand
                 socket,
                 options.Host,
                 parameters,
-                new ReferenceSink(),
+                ClientSession.ConnectSink(),
                 () => new TestDecoder(SystemClock.Instance, decode, family),
                 () => new TestPresenter(SystemClock.Instance, family, anchor),
                 new PresentOptions(options.RefreshHz, options.DeadlineMs),

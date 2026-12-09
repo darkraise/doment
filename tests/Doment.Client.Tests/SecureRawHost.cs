@@ -275,29 +275,44 @@ internal sealed class SecureRawHost : IDisposable
         SendRecord(RecordKind.StreamAccept, record.AsSpan(RecordHeaderBytes, length - RecordHeaderBytes));
     }
 
-    public void Frame(uint number)
+    public void Frame(
+        uint number,
+        int? corruptByte = null,
+        FrameKind? kind = null,
+        uint? reference = null,
+        uint? headerReference = null,
+        long captureNs = 0
+    )
     {
-        foreach (byte[] packet in FramePackets(number))
+        foreach (byte[] packet in FramePackets(number, corruptByte, kind, reference, headerReference, captureNs))
         {
             Sealed(packet);
         }
     }
 
-    // The Media packets of one reference frame as the host's packetiser writes them: frame 0 a key frame, every other
-    // a delta over the frame before it.
-    public static List<byte[]> FramePackets(uint number, int? corruptByte = null)
+    // The Media packets of one reference frame as the host's packetiser writes them: by default frame 0 a key frame,
+    // every other a delta over the frame before it. The reference goes to the packetiser, which is the one the client's
+    // recovery tracker reads; the header reference, by default the same, goes into the frame's own header.
+    public static List<byte[]> FramePackets(
+        uint number,
+        int? corruptByte = null,
+        FrameKind? kind = null,
+        uint? reference = null,
+        uint? headerReference = null,
+        long captureNs = 0
+    )
     {
-        FrameKind kind = number == 0 ? FrameKind.Key : FrameKind.Delta;
-        var frame = new byte[kind == FrameKind.Key ? KeyBytes : DeltaBytes];
-        uint reference = number == 0 ? 0 : number - 1;
-        ReferenceFrames.Write(number, reference, kind, frame);
+        FrameKind frameKind = kind ?? (number == 0 ? FrameKind.Key : FrameKind.Delta);
+        var frame = new byte[frameKind == FrameKind.Key ? KeyBytes : DeltaBytes];
+        uint transportReference = reference ?? (number == 0 ? 0 : number - 1);
+        ReferenceFrames.Write(number, headerReference ?? transportReference, frameKind, captureNs, frame);
         if (corruptByte is int at)
         {
             frame[at] ^= 0xFF;
         }
 
         var packetiser = new Packetiser(new ReedSolomon(), frame.Length);
-        packetiser.Load(number, frame, kind, reference, 0.10, true);
+        packetiser.Load(number, frame, frameKind, transportReference, 0.10, true);
         var plaintext = new byte[MediaLimits.MaxPlaintext];
         var packets = new List<byte[]>();
         while (packetiser.TryNext(plaintext, out int length))

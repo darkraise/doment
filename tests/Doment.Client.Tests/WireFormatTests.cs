@@ -30,7 +30,7 @@ public sealed class WireFormatTests
             clientSocket,
             HostAddress,
             parameters,
-            new ReferenceSink(),
+            new VerifyingSink(SinkChecks.Integrity),
             media.Decoder,
             media.Presenter,
             media.Options,

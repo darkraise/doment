@@ -1,5 +1,6 @@
 using System.Net;
 using Doment.Core.Seams;
+using Doment.Core.TestStream;
 using Doment.Core.Timing;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
@@ -31,6 +32,9 @@ public sealed class ClientSession(
 {
     private readonly MediaPath _media = new(requested, sink, decoders, presenters, present, clock);
     private MediaClient? _mediaClient;
+
+    // The sink `connect` verifies frames with.
+    public static VerifyingSink ConnectSink() => new(SinkChecks.All);
 
     // The transport of a session in the media format. Tcp and Auto need OpenTcp.
     public ClientTransportChoice Transport { get; init; }

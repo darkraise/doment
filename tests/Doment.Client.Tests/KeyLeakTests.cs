@@ -62,7 +62,7 @@ public sealed class KeyLeakTests
                 scene.ClientSocket,
                 PairingClientTests.HostAddress,
                 parameters,
-                new ReferenceSink(),
+                new VerifyingSink(SinkChecks.Integrity),
                 media.Decoder,
                 media.Presenter,
                 media.Options,

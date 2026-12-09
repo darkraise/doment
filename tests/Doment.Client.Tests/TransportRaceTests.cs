@@ -568,7 +568,7 @@ public sealed partial class TransportRaceTests
 
     private sealed class CountingSink : IFrameSink
     {
-        private readonly ReferenceSink _inner = new();
+        private readonly VerifyingSink _inner = new(SinkChecks.Integrity);
         private int _frames;
         private long _dataShards;
 

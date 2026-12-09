@@ -433,7 +433,7 @@ public sealed partial class MediaEndpointTests
             Stopwatch.Frequency
         );
         private readonly FeedbackBuilder _feedback = new(Stopwatch.Frequency);
-        private readonly ReferenceSink _sink = new();
+        private readonly VerifyingSink _sink = new(SinkChecks.Integrity);
         private readonly byte[] _buffer = new byte[MediaLimits.MaxPlaintext];
         private readonly long _start = Stopwatch.GetTimestamp();
         private uint? _newest;

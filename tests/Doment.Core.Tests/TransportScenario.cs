@@ -136,9 +136,9 @@ public sealed class TransportScenario(ScenarioSettings settings)
         private readonly int _frames;
         private readonly HostTransport _host;
         private readonly ClientTransport _client;
-        private readonly ReferenceEncoder _encoder = new(new ManualClock(), TimeSpan.Zero);
+        private readonly ReferenceEncoder _encoder = new(new NanosecondClock(), TimeSpan.Zero);
         private readonly EncoderRequests _requests = new();
-        private readonly ReferenceSink _sink = new();
+        private readonly VerifyingSink _sink = new(SinkChecks.All);
         private readonly LinkModel _down;
         private readonly LinkModel _up;
         private readonly ScenarioSettings _settings;
@@ -202,6 +202,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
             {
                 throw new InvalidOperationException("the reference encoder did not start");
             }
+            _sink.Start(_fps);
         }
 
         public ScenarioResult Execute()
@@ -664,5 +665,16 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 GC.GetAllocatedBytesForCurrentThread() - _mark;
 
         private sealed class Surface : IFrameSurface;
+
+        // The encoder takes no processing time; its clock gives capture timestamps, which are in scenario ticks, their
+        // frequency, so a frame's header carries the scenario's capture instant in nanoseconds.
+        private sealed class NanosecondClock : IMonotonicClock
+        {
+            public long Frequency => TransportScenario.Frequency;
+
+            public long Now => 0;
+
+            public bool WaitUntil(long ticks, CancellationToken stop) => true;
+        }
     }
 }

@@ -619,7 +619,7 @@ internal sealed class ScriptedPair : IDisposable
             _clientSocket,
             HostAddress,
             parameters,
-            new ReferenceSink(),
+            new VerifyingSink(SinkChecks.Integrity),
             media.Decoder,
             media.Presenter,
             media.Options,
