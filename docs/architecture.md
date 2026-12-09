@@ -125,8 +125,8 @@ server lives in `Doment.Core`. Executables are composition roots (arguments, con
 | Project | Holds | References | Kind | First built |
 |---|---|---|---|---|
 | `Doment.Protocol` | Wire formats and parsers for everything that can arrive unauthenticated; control message definitions: `Doment.Protocol.Secure` (handshake, pairing, sealed records), `Doment.Protocol.Media` (the media format's inner types 42 to 49, its control records, the stream types and the TCP length-prefix framer) and `Doment.Protocol.Control` (the agent's control socket). No unsafe code, no native calls | - | portable | M1 |
-| `Doment.Core` | Session security (`Doment.Core.Security`: device identity, the key schedule, pairing, the handshake, the record layer and the Unix key file store), transport (`Doment.Core.Transport`: `IDatagramSocket`, `IStreamListener`, `IStreamConnection`, `IFrameSink`, the UDP and TCP sockets and the transport cores; `Doment.Core.Transport.ErrorCorrection`: Reed-Solomon; `Doment.Core.Transport.Congestion`: the congestion controller; `Doment.Core.Transport.Pacing`: the pacer and the skip test), the test stream (`Doment.Core.TestStream`, release code: the synthetic pattern, the test screen and capture, the reference encoder, its decoder, the refresh-grid presenter and the verifying sink), bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
-| `Doment.Simulation` | A simulated implementation of every seam (capture, encode, decode and presentation as fault-injecting wrappers over `Doment.Core.TestStream`; `ManualClock`; `SimulatedThreadScheduling`; a simulated key store and paired list), the seeded link model (`LinkModel`) and the simulated datagram and stream networks built on it; recorded sources when their epic builds them | Core | portable | M1 |
+| `Doment.Core` | Session security (`Doment.Core.Security`: device identity, the key schedule, pairing, the handshake, the record layer and the Unix key file store), transport (`Doment.Core.Transport`: `IDatagramSocket`, `IStreamListener`, `IStreamConnection`, `IFrameSink`, the UDP and TCP sockets and the transport cores; `Doment.Core.Transport.ErrorCorrection`: Reed-Solomon; `Doment.Core.Transport.Congestion`: the congestion controller; `Doment.Core.Transport.Pacing`: the pacer and the skip test), the test stream (`Doment.Core.TestStream`, release code: the synthetic pattern, the test screen and capture, the reference encoder, its decoder, the refresh-grid presenter, the verifying sink, frame sizes behind `IFrameSizes` (constant, the seeded content models and trace replay) and the trace reader), bitstream parsers, terminal state model, input, clipboard and file protocols, statistics and frame timeline, clock, relay forwarding, wake packets, the platform seam interfaces | Protocol, Darkraise | portable | M1 |
+| `Doment.Simulation` | A simulated implementation of every seam (capture, encode, decode and presentation as fault-injecting wrappers over `Doment.Core.TestStream`; `ManualClock`; `SimulatedThreadScheduling`; a simulated key store and paired list), the seeded link model (`LinkModel`) and the simulated datagram and stream networks built on it. Synthetic and recorded sources are release code in `Doment.Core.TestStream`, not here | Core | portable | M1 |
 | `Doment.Worker` | The worker link contract and its two implementations; the worker side: terminal host logic and the media worker runtime. The shared-memory ring is the only part of this project allowed pointer code | Core | portable | M1 |
 | `Doment.Host` | Network endpoint, policy decision point, session inventory, supervision of workers | Worker | portable | M1 |
 | `Doment.Client` | Device list, connection ladder, session, terminal attach, attention events | Core | portable | M1 |
@@ -713,7 +713,9 @@ skeleton, it runs in release builds since Media transport.
 - **Report** (`HarnessReport.Write`, one `Utf8JsonWriter` object, schema `doment-harness-report/1`): the session
   fields, `clock` (`offsetNs`, `boundNs`, `maxBoundNs`, probe counts, minimum round trip), `stages` (count, p50, p99,
   min, max each), `delivery`, the six top-level fields Media transport added (`transport`, `keyFrames`,
-  `recoveryFrames`, `fecRecoveredFrames`, `referenceLost`, `congestionSkips`), and with `--report-frames` one record
+  `recoveryFrames`, `fecRecoveredFrames`, `referenceLost`, `congestionSkips`), Media sources' `sink` (`verified`,
+  `corrupt`, `orderBroken`, `timingBroken`, `captureMismatch`) and `firstRefusal`, and the stage `encodedToReceived`
+  (count, p50, p99 over every verified frame whose Timing arrived), and with `--report-frames` one record
   per frame with its instants, applied offset and class; a reference-lost frame's record still reads
   `lostInNetwork`. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is absent or
   complete. Two readings changed with Media transport. `delivery.skipped` no longer holds congestion skips: a
@@ -872,9 +874,16 @@ section records the shape.
   StreamBusy and StreamEnd. A Control datagram is authorised before any record is read, then each record on its own
   channel; a denied record is still acknowledged and is answered with Denied. A test walks every inner type and
   record kind and requires each in exactly one list, naming type 42 as the one type both sides send.
-- **Test stream** (`Doment.Core.TestStream`, release code). `ReferenceEncoder` produces frames whose size follows
-  the target bitrate, a key frame four times a delta frame, each a 16-byte header and bytes derived from the frame
-  number, so `ReferenceSink` checks every byte; width and height are capture metadata only. `TestScreen`,
+- **Test stream** (`Doment.Core.TestStream`, release code; extended by Media sources,
+  `docs/dforge/specs/2026-12-09-media-sources-design.md`). `ReferenceEncoder` writes each frame as a 24-byte
+  big-endian header (magic `DR`, frame, reference, kind, total size, format version 1, capture instant in ns) and
+  SplitMix64 content seeded by those fields, so `VerifyingSink` checks every byte. Frame sizes come from an
+  `IFrameSizes` given the kind and the budget (target kbit/s × 125 ÷ fps): `ConstantSizes` (delta at the budget, key
+  at four times it), `ContentModel` (a seeded state machine over fitted size quantiles, `ContentModels.Desktop` and
+  `ContentModels.Game`) or `TraceReplay` (a trace read once by `TraceReader`, scaled to the budget); the encoder
+  clamps every size to [24, 4 × max(24, budget)]. `VerifyingSink` (`SinkChecks.All` or `Integrity`) returns a
+  `FrameVerdict` from `IFrameSink.Frame` and counts integrity, order (reference rule) and timing (capture grid)
+  refusals. `MediaLimits.MaxSide` is 7,680. Width and height are capture metadata only. `TestScreen`,
   `TestCapture`, `TestDecoder`, `TestPresenter` and `TestVideoFamily` are the fault-free capture, decode and
   presentation the commands build, and the `Simulated*` classes of `Doment.Simulation` wrap them to inject faults.
   The encoder's request shape (`IRequestEncoder`, `EncoderRequest`, `EncoderRequests` in `Doment.Core.Seams`) is
@@ -886,7 +895,11 @@ section records the shape.
   <kbps>` (exclusive with the two before), each from 500 to 100,000, and prints `session <connection id, 8 hex
   digits> transport udp|tcp` and its `dscp` line on standard error. `listen` opens a TCP listener on its UDP port
   number and exits 1 with `bind tcp <address>:<port> failed: …` when it cannot; with `--port 0` it tries up to 16
-  ports.
+  ports. Media sources adds `listen --content reference|desktop|game` (default `reference`), `--trace <path>`
+  (exclusive with `--content`) and `--seed <n>` (u64, default 1); `listen` prints `content reference`, `content
+  <desktop|game> seed <n>` or `content trace <label> frames <n>` once, builds one sizes source per session, and
+  exits 2 with `trace <path>[ line <n>]: <reason>` on a rejected trace. The traces and the ffmpeg tools that make them
+  are under `tools/media-traces/`; the exit-criterion scenarios are `tools/harness/{desktop,game}-1440p120-loss{0,1,5}.json`.
 - **Tests.** New behaviour is tested in-process: the cores and `TransportScenario` in `tests/Doment.Core.Tests`, the
   endpoint and the client session over `SimulatedDatagramNetwork` and `SimulatedStreamNetwork` in
   `tests/Doment.Host.Tests` and `tests/Doment.Client.Tests`. The epic adds no test class to
@@ -948,7 +961,8 @@ section records the shape.
 Jobs run only on `[self-hosted, doment-linux]`, a ghr pool on the owner's host; no workflow names a GitHub-hosted
 label. ghr registers a runner only while a job is queued. Every runner is the user `ghrunner` with one `HOME`, so jobs
 share `~/.nuget/packages`. The jobs need `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `iproute2` (`ip`),
-`util-linux` (`flock`, `unshare`, `nsenter`, `setpriv`) and `openssh-client`, which come from ghr's managed packages
+`util-linux` (`flock`, `unshare`, `nsenter`, `setpriv`), `openssh-client` and `ffmpeg` with libx264 (`ffmpeg`,
+`ffprobe`; build-and-test-only B4), which come from ghr's managed packages
 (a host-wide list, `ghr package install <name>`); `build/ci.sh verify` names any that is missing. The bench's tests
 also need `/dev/net/tun`, opened read-write.
 
@@ -981,12 +995,13 @@ every test.
   deltas and `ci: timing tests exit=<n>`, and on a failure prints a `::warning::` naming the host. The bounds stay as
   written until this data shows how to rethink them (decision 13 of
   `docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md`).
-- `acceptance` runs nine scripts under `tests/build/`, each whatever the previous result:
+- `acceptance` runs ten scripts under `tests/build/`, each whatever the previous result:
   `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`,
   `architecture-decisions.acceptance.sh`, `ci-pushed-branches.acceptance.sh`, `gates-declared.acceptance.sh`,
-  `walking-skeleton.acceptance.sh`, `measurement-harness.acceptance.sh` and `media-transport.acceptance.sh`.
+  `walking-skeleton.acceptance.sh`, `measurement-harness.acceptance.sh`, `media-transport.acceptance.sh` and
+  `media-sources.acceptance.sh`.
 - `acceptance-repo` runs that list without `run.sh` and `architecture-decisions.acceptance.sh` under `full`, and only
-  its last five under `quick`; `acceptance-fixtures` runs `run.sh` then `architecture-decisions.acceptance.sh` under
+  its last six under `quick`; `acceptance-fixtures` runs `run.sh` then `architecture-decisions.acceptance.sh` under
   `full`, each under `timeout -k 30 2400`, and nothing under `quick`. Every acceptance mode prints
   `ci: scope=<full|quick>` first.
 - The two repository-build suites read one recorded full `build/check.sh` run (`tests/build/lib/records.sh`) instead
@@ -1007,7 +1022,7 @@ variable.
 `tests/build/gates-declared.acceptance.sh` checks the file.
 
 - Gates 1 to 4 always run: `build/check.sh build portable`, `test` and `aot`, each its own call, then `build/gate.sh`.
-- Gate 5, `build/ci.sh acceptance`, runs the nine acceptance scripts of `build/ci.sh` when a change touches build
+- Gate 5, `build/ci.sh acceptance`, runs the ten acceptance scripts of `build/ci.sh` when a change touches build
   files: any file other than C# source under `src/` or `tests/` (outside
   `tests/build/`) and Markdown under `docs/` other than the three files its `Applies` line names. It replaces the
   earlier rule that they are part of the tests gate, because they take about 58 minutes here (2026-11-28, with the
@@ -1078,6 +1093,15 @@ variable.
   request are each kept until a frame uses them.
 - A reshape of `Encode` or `Decode` keeps the "output available" definitions of the `encoded` and `decoded` instants
   (Measurement harness, "Timeline") and rewrites the seam contract classes to match.
+- Encoder control logic keeps `IFrameSizes` behind its encoder interface, so the content models and trace replay
+  still drive the reference encoder, and re-bases `VerifyingSink`'s capture grid when a frame-rate request changes
+  the rate mid-stream.
+
+### Real bitstream replay and capture timing (M6, M7)
+
+- M6 and M7 own replay of real bitstreams; Media sources replays frame sizes only.
+- M7 owns variable capture timing and the trace format version that records it; trace format 1 assumes a fixed
+  frame rate.
 
 ### Statistics and diagnostics (M2, R29)
 
