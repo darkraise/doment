@@ -81,8 +81,9 @@ types, all big-endian, parsed in `Doment.Protocol.Media` under the `Doment.Proto
 The Media message's header and fields take 24 bytes, leaving 1,144; a shard carries at most 1,144 bytes
 (`MediaLimits.MaxShardBytes`). A key frame's reference field holds its own frame number. The host sends Timing
 outcomes 1 to 3 from the outcomes `IMediaLink` reports for frames that produced no lease (section 4). A sent frame's
-Timing carries as its sent instant the moment its last data shard was handed out, before its parity shards. The sealed
-packet number is the transport sequence number: Feedback refers to it, so no second counter is sent.
+Timing carries as its sent instant the host's first look at the frame after its last data shard was handed out, before
+any parity shard leaves. The sealed packet number is the transport sequence number: Feedback refers to it, so no
+second counter is sent.
 
 The client sends Feedback every 20 ms while packets arrive and at least every 100 ms while unreported packets exist;
 with none it sends no Feedback, because count 0 is a rejection (section 12). When more than 512 packets are
@@ -185,8 +186,9 @@ either host thread, with its send time and size; Feedback is matched against it.
 pacing rate: backlog = bytes admitted minus send target × elapsed time, never below zero. When a lease finds the
 backlog above one frame interval at the send target, the host requests in the next `EncoderRequest` a skip of that
 many whole frame intervals less one, and drops nothing it already encoded; frames the encoder skips are sent as
-Timing outcome 1 and counted `congestionSkips`. The pacer only smooths. The most the host queues is eight leased
-frames waiting for the pacer (`HostTransport.FrameSlots`), plus the frame in the encoder and the ring.
+Timing outcome 1 and counted `congestionSkips`. The pacer only smooths. The most the host queues is the frame the
+pacer is sending, eight leased frames waiting for it (`HostTransport.FrameSlots`), the frame in the encoder and the
+ring.
 
 The session's first frame is sent across its own frame interval (the pacer's rate for that one frame is what empties
 it in one interval) and is left out of the skip test. Every later frame, key frames included, is paced at 1.5 × the
@@ -272,12 +274,13 @@ host thread sealed it, so two threads cannot interleave bytes of two records. Th
 granted maximum plus one frame interval at the maximum bitrate, with room reserved for Control, ProbeReply and Closed,
 which are never skipped. The host skips frames (section 5) while the buffer holds more than one frame interval at the
 rate measured over intervals when it was non-empty. The occupancy it compares includes the sealed bytes, with their
-length prefixes, of the frame just leased. The drain rate is measured over report periods in which the buffer was
-non-empty at both ends; a period in which it emptied is left out. A requested skip is also an overuse signal: it
-lowers the send target to 0.85 × the measured drain rate when the target is above it. Transports are behind
-`IStreamListener` and `IStreamConnection` in `Doment.Core.Transport`. The host's receive thread blocks in one
-readiness wait over the UDP socket, the listener and every connection (declared beside `IStreamListener`; the
-simulated networks implement it with a shared signal); it does not poll each socket with a timeout.
+length prefixes, of the frame just leased; an empty buffer asks for no skip, however large that frame is. The drain
+rate is measured over report periods in which the buffer was non-empty at both ends; a period in which it emptied is
+left out. A skip the send buffer requests is also an overuse signal: it lowers the send target to 0.85 × the measured
+drain rate, never below the 500 kbit/s floor, when the target is above it. Transports are behind `IStreamListener` and
+`IStreamConnection` in `Doment.Core.Transport`. The host's receive thread blocks in one readiness wait over the UDP
+socket, the listener and every connection (declared beside `IStreamListener`; the simulated networks implement it with
+a shared signal); it does not poll each socket with a timeout.
 
 ## 9. Seams and DSCP (R24)
 
