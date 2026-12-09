@@ -855,13 +855,13 @@ section records the shape.
   opens TCP when no HostHello arrived within 500 ms, and keeps the handshake that completes first, UDP when both
   did. Over TCP there is no parity, the host skips frames on the occupancy of its user-space send buffer
   (`IStreamConnection.QueuedBytes`, bounded by `StreamTransport.StreamBufferBytes` of the grant), and Control,
-  ProbeReply and Closed use room reserved for them, so they are never skipped. Three rules of the TCP path are in
-  the code and in neither spec section 6 nor section 8. The occupancy the skip rule compares includes the frame just
-  leased. The drain rate is measured over report periods in which the buffer was non-empty at both ends; a period in
-  which it emptied is left out. A requested skip is also an overuse signal: `HostTransport.OnLease` calls
+  ProbeReply and Closed use room reserved for them, so they are never skipped. Three rules of the TCP path are in the
+  code and, confirmed by the owner on 2026-12-09, in spec section 8. The occupancy the skip rule compares includes the
+  frame just leased. The drain rate is measured over report periods in which the buffer was non-empty at both ends; a
+  period in which it emptied is left out. A requested skip is also an overuse signal: `HostTransport.OnLease` calls
   `CongestionController.OnSendBufferSkip`, which lowers the send target to 0.85 × that measured drain rate when the
-  target is above it. After a capacity rise the measured rate is stale for up to a second of non-empty time, so a
-  skip and a cut the path does not need can follow.
+  target is above it. After a capacity rise the measured rate is stale for up to a second of non-empty time, so a skip
+  and a cut the path does not need can follow.
 - **Seams** (R24; Platform seams). `listen` runs on `PreciseClock` and passes `LinuxThreadScheduling` to the
   endpoint: the sender thread asks for `SCHED_FIFO` priority 10, and `listen` prints `media priority
   raised|not-permitted` once per process, at its first session. Both commands mark their sockets DSCP 34 (AF41) and
