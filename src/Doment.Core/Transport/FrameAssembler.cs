@@ -138,7 +138,7 @@ public sealed class FrameAssembler
             || media.Recovery != slot.Recovery
             || media.Reference != slot.Reference
             || media.DataShards != slot.Plan.DataShards(media.Block)
-            || (slot.Parity[media.Block] != 0 && media.ParityShards != slot.Parity[media.Block])
+            || (slot.ParityKnown[media.Block] && media.ParityShards != slot.Parity[media.Block])
         )
         {
             return AssembleStatus.Inconsistent;
@@ -154,6 +154,7 @@ public sealed class FrameAssembler
         }
         slot.Present[bit] = true;
         slot.Parity[block] = media.ParityShards;
+        slot.ParityKnown[block] = true;
         if (slot.Received[block] >= k)
         {
             return AssembleStatus.Accepted;
@@ -463,6 +464,7 @@ public sealed class FrameAssembler
         public readonly bool[] Present = new bool[blocks * MediaLimits.MaxShards];
         public readonly int[] Received = new int[blocks];
         public readonly int[] Parity = new int[blocks];
+        public readonly bool[] ParityKnown = new bool[blocks];
         public bool InUse;
         public bool Complete;
         public bool Taken;
@@ -489,6 +491,7 @@ public sealed class FrameAssembler
             Array.Clear(Present, 0, Blocks * MediaLimits.MaxShards);
             Array.Clear(Received, 0, Blocks);
             Array.Clear(Parity, 0, Blocks);
+            Array.Clear(ParityKnown, 0, Blocks);
             InUse = true;
             Complete = false;
             Taken = false;

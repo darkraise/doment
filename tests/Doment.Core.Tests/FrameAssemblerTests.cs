@@ -141,6 +141,16 @@ public sealed class FrameAssemblerTests
     }
 
     [Fact]
+    public void DropsAParityCountAfterAFirstPacketWithNone()
+    {
+        var assembler = new FrameAssembler(new ReedSolomon(), SmallFrame, Frequency);
+        Assert.Equal(AssembleStatus.Accepted, Add(assembler, Media(1, 0, m: 0), 0, 0));
+
+        Assert.Equal(AssembleStatus.Inconsistent, Add(assembler, Media(1, 1, m: 3), 1, 0));
+        Assert.Equal(AssembleStatus.Accepted, Add(assembler, Media(1, 1, m: 0), 2, 0));
+    }
+
+    [Fact]
     public void DropsStaleAndDuplicate()
     {
         var assembler = new FrameAssembler(new ReedSolomon(), SmallFrame, Frequency);
