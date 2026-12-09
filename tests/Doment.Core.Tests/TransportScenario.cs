@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Doment.Core.Seams;
 using Doment.Core.TestStream;
 using Doment.Core.Transport;
@@ -84,13 +85,16 @@ public readonly record struct ClientCounters(
     long MediaStale
 );
 
+// One frame as the client handed it to the sink, read from the frame's header.
+public readonly record struct DecodedRecord(uint Frame, FrameKind Kind, uint Reference);
+
 // Times are nanoseconds. SendTargetKbps is sampled every 10 ms while frames are captured. CaptureToReceive has one
 // entry per presented frame: from its capture to the moment the client could decode it, which is the arrival of the
 // packet that completed it unless the frame waited for its reference. HostAllocatedBytes and ClientAllocatedBytes hold,
 // per frame interval, the bytes allocated inside calls to that side's transport core. Unverified counts frames the
 // reference sink refused. HostRecords and ClientRecords are the numbers of the control records each side's control
 // stream delivered, in the order it delivered them. EncoderTargetsKbps holds every target the host requested of the
-// encoder, in order.
+// encoder, in order. DecodeOrder holds every frame the client handed to the sink, in that order.
 public sealed record ScenarioResult(
     IReadOnlyList<TracePacket> PacketTrace,
     IReadOnlyList<uint> Presented,
@@ -104,7 +108,8 @@ public sealed record ScenarioResult(
     IReadOnlyList<uint> HostRecords,
     IReadOnlyList<uint> ClientRecords,
     bool ByeDelivered,
-    IReadOnlyList<int> EncoderTargetsKbps
+    IReadOnlyList<int> EncoderTargetsKbps,
+    IReadOnlyList<DecodedRecord> DecodeOrder
 );
 
 // Steps a host transport fed by a reference encoder's capture loop and a client transport that presents every
@@ -156,6 +161,7 @@ public sealed class TransportScenario(ScenarioSettings settings)
         private readonly List<int> _targets = [];
         private readonly List<long> _captureToReceive = [];
         private readonly List<int> _encoderTargets = [];
+        private readonly List<DecodedRecord> _decodeOrder = [];
         private readonly long[] _hostAllocated;
         private readonly long[] _clientAllocated;
         private long _now;
@@ -271,7 +277,8 @@ public sealed class TransportScenario(ScenarioSettings settings)
                 _hostRecords,
                 _clientRecords,
                 _byeDelivered,
-                _encoderTargets
+                _encoderTargets,
+                _decodeOrder
             );
         }
 
@@ -561,6 +568,14 @@ public sealed class TransportScenario(ScenarioSettings settings)
                     return;
                 }
                 uint number = frame.Frame;
+                ReadOnlySpan<byte> header = frame.Bytes;
+                _decodeOrder.Add(
+                    new DecodedRecord(
+                        BinaryPrimitives.ReadUInt32BigEndian(header[2..]),
+                        (FrameKind)header[10],
+                        BinaryPrimitives.ReadUInt32BigEndian(header[6..])
+                    )
+                );
                 bool verified = _sink.Frame(number, frame.Bytes);
                 Begin();
                 _client.Release(number);
