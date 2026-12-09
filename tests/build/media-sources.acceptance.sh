@@ -282,11 +282,72 @@ a14_release_listen_streams_each_source() {
     { fail "media transport's a27 failed: $(grep -E '^(FAIL|ok)' "$d/a27.out" | cut -c1-300)"; return 1; }
 }
 
+# harness <scenario> <directory>: runs the scenario on the bench; the client's report is <directory>/nodes/client/report.json.
+harness() {
+  local rc
+  timeout 1800 bash "$REPO_ROOT/tools/harness.sh" run "$1" --out "$2" > "$2.stdout" 2> "$2.stderr" && rc=0 || rc=$?
+  [[ $rc -eq 0 ]] || { fail "tools/harness.sh run $1 exited $rc: $(tail -n 5 "$2.stderr" | cut -c1-300)"; return 1; }
+  [[ -f $2/nodes/client/report.json ]] || { fail "tools/harness.sh run $1 left no client report"; return 1; }
+}
+
+# The six M2 exit-criterion scenarios (A13). The share and latency bounds are wall-clock bounds: under
+# DOMENT_CHECK_TIMING_TESTS=skip they are printed as notices, not asserted. A floor above 0 replaces the share: verified
+# at least the floor and verified plus congestion skips at least the share (media-sources register row 6, Fable ruling
+# t15-a12: game loss 0 and 1 verified 1,187 of 1,200 with 13 congestion skips in every local run, 2026-12-10).
+a13_exit_scenarios() {
+  local d=$SCRATCH/a13 content loss name floor bounds=assert
+  [[ $TIMING_TESTS == skip ]] && bounds=notice
+  mkdir -p "$d"
+  for content in desktop game; do
+    for loss in 0 1 5; do
+      name=$content-1440p120-loss$loss
+      floor=0
+      [[ $content == game && $loss != 5 ]] && floor=1187
+      harness "$name" "$d/$name" || return 1
+      python3 -I -c '
+import json, sys
+name, loss, bounds, floor = sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+why = []
+sink = report.get("sink")
+stage = (report.get("stages") or {}).get("encodedToReceived")
+if sink is None or stage is None:
+    print("%s: the report has no %s" % (name, "sink" if sink is None else "stages.encodedToReceived"))
+    sys.exit(1)
+for k in ("corrupt", "orderBroken", "timingBroken", "captureMismatch"):
+    if sink.get(k) != 0:
+        why.append("sink.%s %s" % (k, sink.get(k)))
+requested = report["requested"]
+share = 95 if loss == 5 else 99
+ms = 1000000
+p50, p99 = stage["p50Ns"] - ms, stage["p99Ns"] - ms
+skips = report["congestionSkips"]
+if floor > 0:
+    shared = sink["verified"] >= floor and 100 * (sink["verified"] + skips) >= share * requested
+else:
+    shared = 100 * sink["verified"] >= share * requested
+values = "verified %d of %d (at least %d%%, floor %d), congestionSkips %d, encodedToReceived less 1 ms p50 %d ns, p99 %d ns" % (
+    sink["verified"], requested, share, floor, skips, p50, p99)
+if bounds == "notice":
+    print("::notice::a13 %s: %s" % (name, values))
+elif not shared or p50 > 8 * ms or p99 > 16 * ms:
+    why.append(values)
+if why:
+    print("%s: %s" % (name, "; ".join(why)))
+    sys.exit(1)
+' "$d/$name/nodes/client/report.json" "$name" "$loss" "$bounds" "$floor" > "$d/$name.why" 2>&1 ||
+        { fail "$(cut -c1-400 "$d/$name.why")"; return 1; }
+      grep '^::notice::' "$d/$name.why" || true
+    done
+  done
+}
+
 run_test a2_trace_matches_ffprobe
 run_test missing_ffmpeg_named
 run_test a14_content_options
 run_test a1_bad_trace_exits_2
 run_test a2_converted_trace_is_accepted
 run_test a14_release_listen_streams_each_source
+run_test a13_exit_scenarios
 
 [[ $FAILED -eq 0 ]]

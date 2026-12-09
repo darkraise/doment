@@ -1,0 +1,40 @@
+{
+  "seed": 1,
+  "networks": [
+    {
+      "name": "lan",
+      "subnet": "10.0.0.0/24"
+    }
+  ],
+  "nodes": [
+    {
+      "name": "agent",
+      "network": "lan",
+      "address": "10.0.0.1",
+      "up": {
+        "delayMs": 1,
+        "lossPercent": 1
+      },
+      "command": [
+        "sh",
+        "-c",
+        "(i=0; until doment-agent pair --yes --state-dir st; [ \"$?\" -ne 1 ]; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; sleep 0.05; done) & exec doment-agent listen --port 9300 --content game --seed 1 --state-dir st"
+      ]
+    },
+    {
+      "name": "client",
+      "network": "lan",
+      "address": "10.0.0.2",
+      "up": {
+        "delayMs": 1,
+        "lossPercent": 1
+      },
+      "command": [
+        "sh",
+        "-c",
+        "i=0; until grep -q 'waiting for a device' ../agent.log 2>/dev/null; do i=$((i + 1)); [ \"$i\" -ge 200 ] && exit 9; sleep 0.05; done; doment pair 10.0.0.1:9300 --yes --state-dir st || exit $?; exec doment connect 10.0.0.1:9300 --frames 1200 --fps 120 --size 2560x1440 --refresh 120 --bitrate 50000 --max-bitrate 50000 --report report.json --report-frames --state-dir st"
+      ],
+      "wait": true
+    }
+  ]
+}
