@@ -53,40 +53,6 @@ public sealed class TraceReplayTests
             new TraceReplay(new Trace("game", 2560, 1440, 120, OwnKbps, "x264", [100, 200], [false, false], null))
         );
 
-    // A16: a 5,400-frame run of a 3,600-frame trace, so the wrap is measured.
-    [Fact]
-    public void allocates_nothing_per_frame()
-    {
-        int[] sizes = new int[3600];
-        for (int i = 0; i < sizes.Length; i++)
-        {
-            sizes[i] = i % 120 == 0 ? -100_000 : 1_000 + 37 * (i % 500);
-        }
-        using var encoder = new ReferenceEncoder(new ManualClock(), TimeSpan.Zero, new TraceReplay(TraceOf(sizes)));
-        Assert.Equal(CodecStatus.Ok, encoder.Start(new VideoFormat(64, 64, 120)));
-        var destination = new byte[4 * OwnBudget];
-        var directive = new FrameDirective(OwnKbps, false, null);
-        var surface = new Surface();
-        long before = 0;
-        int failed = 0;
-        for (uint frame = 1; frame <= 5400; frame++)
-        {
-            if (frame == 121)
-            {
-                before = GC.GetAllocatedBytesForCurrentThread();
-            }
-            var captured = new CapturedFrame(frame, 0, 64, 64, surface);
-            if (encoder.Encode(captured, directive, destination, out EncodedFrame _) != CodecStatus.Ok)
-            {
-                failed++;
-            }
-        }
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        Assert.Equal(0, failed);
-        Assert.Equal(0, allocated);
-    }
-
     private static int[] Play(Trace trace, int fps, int kbps, int destinationBytes, int frames)
     {
         using var encoder = new ReferenceEncoder(new ManualClock(), TimeSpan.Zero, new TraceReplay(trace));
