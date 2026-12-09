@@ -27,6 +27,7 @@ public sealed class TraceReaderTests : IDisposable
     [InlineData("size-huge-line-4", "frame-bytes", 4)]
     [InlineData("labels-2-not-4", "segments", 4)]
     [InlineData("frames-432001", "frame-count", 432_002)]
+    [InlineData("frames-432001-then-bad", "frame-count", 432_002)]
     [InlineData("header-only", "frame-count", null)]
     [InlineData("no-key", "no-key", null)]
     [InlineData("no-final-lf", "encoding", 3)]
@@ -99,6 +100,7 @@ public sealed class TraceReaderTests : IDisposable
             "size-huge-line-4" => Header + "k 100\nd 100\nd 99999999999999999999\n",
             "labels-2-not-4" => Header + "k 100 still\nd 100 still\nd 100\n",
             "frames-432001" => Header + "k 1\n" + string.Concat(Enumerable.Repeat("d 1\n", 432_000)),
+            "frames-432001-then-bad" => Header + "k 1\n" + string.Concat(Enumerable.Repeat("d 1\n", 432_000)) + "x 1\n",
             "header-only" => Header,
             "no-key" => Header + "d 100\nd 100\n",
             "no-final-lf" => Header + "k 100\nd 100",

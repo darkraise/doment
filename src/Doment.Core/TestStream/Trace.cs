@@ -120,6 +120,10 @@ public static class TraceReader
             }
 
             frameLines++;
+            if (frameLines > MediaLimits.MaxFrames)
+            {
+                return Rejected("frame-count", lineNumber);
+            }
             if (count is < 2 or > 3)
             {
                 return Rejected("frame", lineNumber);
@@ -153,21 +157,14 @@ public static class TraceReader
 
             bool key = kind[0] == (byte)'k';
             anyKey |= key;
-            if (frameLines <= MediaLimits.MaxFrames)
-            {
-                sizes.Add((int)size);
-                keys.Add(key);
-                segments?.Add(LabelString(label, segments));
-            }
+            sizes.Add((int)size);
+            keys.Add(key);
+            segments?.Add(LabelString(label, segments));
         }
 
         if (lineNumber == 0)
         {
             return Rejected("header", 1);
-        }
-        if (frameLines > MediaLimits.MaxFrames)
-        {
-            return Rejected("frame-count", MediaLimits.MaxFrames + 2);
         }
         if (frameLines == 0)
         {
