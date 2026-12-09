@@ -136,6 +136,29 @@ public sealed class MediaWriterTests
         }
     }
 
+    [Fact]
+    public void FramerMakesRoomForAPushAfterATake()
+    {
+        var framer = new LengthPrefixFramer(2 + 1200);
+        var record = new byte[1200];
+        byte[][] records = [Filled(600, 1), Filled(598, 2), Filled(600, 3)];
+
+        Assert.Equal(FramerStatus.Ok, framer.Push(Framed([records[0], records[1]]), out int consumed));
+        Assert.Equal(1202, consumed);
+        Assert.Equal(FramerStatus.Ok, framer.Push(Framed([records[2]]), out consumed));
+        Assert.Equal(0, consumed);
+
+        Assert.True(framer.TryTake(record, out int length));
+        Assert.Equal(records[0], record[..length]);
+        Assert.Equal(FramerStatus.Ok, framer.Push(Framed([records[2]]), out consumed));
+        Assert.Equal(602, consumed);
+        Assert.True(framer.TryTake(record, out length));
+        Assert.Equal(records[1], record[..length]);
+        Assert.True(framer.TryTake(record, out length));
+        Assert.Equal(records[2], record[..length]);
+        Assert.False(framer.TryTake(record, out _));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1201)]

@@ -15,6 +15,7 @@ public sealed class LengthPrefixFramer
     private const int PrefixBytes = 2;
 
     private readonly byte[] _buffer;
+    private int _start;
     private int _length;
     private int _checked;
     private bool _malformed;
@@ -39,13 +40,21 @@ public sealed class LengthPrefixFramer
         return PrefixBytes;
     }
 
-    // Copies what fits into the buffer; a full buffer consumes nothing until TryTake makes room.
+    // Copies what fits into the buffer; a full buffer consumes nothing until TryTake makes room. The bytes still held
+    // move to the front here, once a push, so taking many small records does not move the buffer once a record.
     public FramerStatus Push(ReadOnlySpan<byte> bytes, out int consumed)
     {
         consumed = 0;
         if (_malformed)
         {
             return FramerStatus.Malformed;
+        }
+        if (_start > 0)
+        {
+            _buffer.AsSpan(_start, _length - _start).CopyTo(_buffer);
+            _length -= _start;
+            _checked -= _start;
+            _start = 0;
         }
         consumed = Math.Min(bytes.Length, _buffer.Length - _length);
         bytes[..consumed].CopyTo(_buffer.AsSpan(_length));
@@ -70,12 +79,13 @@ public sealed class LengthPrefixFramer
     public bool TryTake(Span<byte> record, out int length)
     {
         length = 0;
-        if (_malformed || _length < PrefixBytes)
+        int held = _length - _start;
+        if (_malformed || held < PrefixBytes)
         {
             return false;
         }
-        int next = BinaryPrimitives.ReadUInt16BigEndian(_buffer);
-        if (_length < PrefixBytes + next)
+        int next = BinaryPrimitives.ReadUInt16BigEndian(_buffer.AsSpan(_start));
+        if (held < PrefixBytes + next)
         {
             return false;
         }
@@ -83,12 +93,9 @@ public sealed class LengthPrefixFramer
         {
             throw new ArgumentException($"the record is {next} bytes", nameof(record));
         }
-        _buffer.AsSpan(PrefixBytes, next).CopyTo(record);
+        _buffer.AsSpan(_start + PrefixBytes, next).CopyTo(record);
         length = next;
-        int taken = PrefixBytes + next;
-        _buffer.AsSpan(taken, _length - taken).CopyTo(_buffer);
-        _length -= taken;
-        _checked -= taken;
+        _start += PrefixBytes + next;
         return true;
     }
 }
