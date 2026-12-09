@@ -158,6 +158,7 @@ harness() {
 }
 
 a27_the_clean_harness_scenario_still_shows_600_of_600_on_time_and_reports_the_new_fields() {
+  echo "# a27: the floor in force is 591 of 600 shown and on time (register row 10); A27 asks for 600 of 600"
   harness clean "$SCRATCH/clean" || return 1
   grep -Fq -- '--bitrate 8000 --max-bitrate 8000' "$REPO_ROOT/tools/harness/clean.json" || { fail "tools/harness/clean.json does not pass the two bitrate options"; return 1; }
   # The ledger's a27-baseline ruling: the clean link showed 591 of 600 before this epic, so 591 is the floor.
@@ -180,6 +181,7 @@ PY
 }
 
 a28_the_bench_impaired_scenario_presents_at_least_95_percent() {
+  echo "# a28: the floor in force is 241 of 300 shown (register row 11); A28 asks for 285 of 300"
   harness impaired "$SCRATCH/impaired" || return 1
   # A28 asks for 285 of 300. The register defers it (row 11): six runs on this host showed 241 to 280, so 241 is the
   # floor until that row is resolved.
