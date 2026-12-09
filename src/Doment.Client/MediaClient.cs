@@ -248,6 +248,9 @@ internal sealed class MediaClient(
             IsBackground = true,
             Name = "doment-client-receive",
         };
+        // Started here, on the thread that decodes, before any frame can arrive: a frame may come before the accept
+        // record. The requested rate is the granted one, since Record refuses an accept whose parameters differ.
+        media.StartSink(requested.FramesPerSecond);
         receiver.Start();
         media.StartPresenting();
 
@@ -1144,7 +1147,6 @@ internal sealed class MediaClient(
 
                 _accepted = true;
                 _started = true;
-                media.StartSink(record.Parameters.FramesPerSecond);
                 break;
 
             // RecordReader hands the reason bytes on unchecked, and EndReason.Identifier throws outside its range, so a

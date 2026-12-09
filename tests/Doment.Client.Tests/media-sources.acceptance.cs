@@ -49,6 +49,25 @@ public sealed class MediaSourcesClientAcceptance
         Assert.Equal(1, result.ExitCode);
     }
 
+    // The key frame goes out before the accept record and has time to reach the decoding thread first.
+    [Fact]
+    public void frame_before_stream_accept_is_verified()
+    {
+        using var rig = new Rig(Two);
+        rig.AwaitRequest();
+        rig.Host.Frame(0, captureNs: 0);
+        Thread.Sleep(200);
+        rig.SendAccept();
+        rig.Host.Frame(1, captureNs: Grid(1));
+
+        ClientResult result = rig.End(() => rig.Sink.Verified >= 2);
+
+        Assert.Equal(2, rig.Sink.Verified);
+        Assert.Equal(0, rig.Sink.OrderBroken);
+        Assert.Equal(0, rig.Sink.TimingBroken);
+        Assert.Equal(0, result.ExitCode);
+    }
+
     private static long Grid(uint frame) => frame * 1_000_000_000L / Two.FramesPerSecond;
 
     private sealed class Rig : IDisposable
@@ -96,6 +115,12 @@ public sealed class MediaSourcesClientAcceptance
         // Takes the client's StreamRequest and accepts it as asked.
         public void Accept()
         {
+            AwaitRequest();
+            SendAccept();
+        }
+
+        public void AwaitRequest()
+        {
             var kinds = new List<RecordKind>();
             var watch = Stopwatch.StartNew();
             while (!kinds.Contains(RecordKind.StreamRequest))
@@ -109,7 +134,10 @@ public sealed class MediaSourcesClientAcceptance
                     }
                 }
             }
+        }
 
+        public void SendAccept()
+        {
             int n = MediaWriter.WriteRecord(_buffer, RecordKind.StreamAccept, _parameters);
             Host.SendRecord(RecordKind.StreamAccept, _buffer.AsSpan(RecordHeaderBytes, n - RecordHeaderBytes));
         }
