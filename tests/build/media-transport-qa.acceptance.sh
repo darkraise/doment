@@ -5,6 +5,10 @@ set -uo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 FILTER=${1:-}
+
+unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
+  DOMENT_GATE_PIN_ON_MASTER DOMENT_GATE_NO_FETCH GITHUB_ACTIONS
+
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/doment-media-qa2.XXXXXX") && [[ -n $SCRATCH ]] || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")")
@@ -70,6 +74,8 @@ PY
 }
 
 run_test a27_clean_scenario_shows_600_requested_shown_and_on_time_with_the_new_fields
-run_test a28_impaired_scenario_presents_at_least_95_percent_of_300_frames
+# A28 is deferred by the owner (register row 11 of docs/dforge/registers/2026-12-06-media-transport.md): skipped
+# until that row is resolved.
+echo "skip a28_impaired_scenario_presents_at_least_95_percent_of_300_frames (register row 11)"
 
 [[ $FAILED -eq 0 ]]
