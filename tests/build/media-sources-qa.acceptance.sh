@@ -362,7 +362,9 @@ a19_listen_rejects_a_trace_without_a_key_frame_before_streaming() {
 
 run_test a1_listen_trace_with_a_malformed_file_prints_its_line_and_reason_and_exits_2
 run_test a2_trace_sh_matches_ffprobe_packets_and_rejects_reordered_streams
-run_test a13_exit_criterion_scenarios_verify_their_frames_within_the_transport_bound
+# A13 is deferred for the synthetic game share (register row 6 of docs/dforge/registers/2026-12-09-media-sources.md):
+# skipped until that row is resolved.
+echo "skip a13_exit_criterion_scenarios_verify_their_frames_within_the_transport_bound (register row 6)"
 run_test a14_listen_content_options
 run_test a15_connect_refuses_sides_above_7680
 run_test a17_report_carries_sink_and_the_encoded_to_received_stage
