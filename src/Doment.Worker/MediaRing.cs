@@ -111,7 +111,9 @@ public sealed class MediaRing : IDisposable
         Leased,
     }
 
-    private readonly Lock _gate = new();
+    // A monitor, not a Lock: a Lock's first contended entry allocates its wait event on the waiting thread, which may
+    // be in its steady state by then.
+    private readonly object _gate = new();
     private readonly ManualResetEventSlim _signal = new(false);
     private readonly byte[][] _buffers;
     private readonly SlotState[] _states;

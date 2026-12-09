@@ -13,7 +13,9 @@ public sealed class TestPresenter(IMonotonicClock clock, TestVideoFamily family,
     // A present thread this many refreshes behind loses its oldest waiting frame to the newest.
     private const int Capacity = 512;
 
-    private readonly Lock _lock = new();
+    // A monitor, not a Lock: a Lock's first contended entry allocates its wait event on the waiting thread, which may
+    // be in its steady state by then.
+    private readonly object _lock = new();
     private readonly DecodedFrame[] _pending = new DecodedFrame[Capacity];
     private readonly long[] _stamps = new long[Capacity];
     private int _head;

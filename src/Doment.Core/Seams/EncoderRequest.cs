@@ -22,7 +22,9 @@ public interface IRequestEncoder : IVideoEncoder
 // encoder's thread reads, so every member takes the one lock.
 public sealed class EncoderRequests
 {
-    private readonly Lock _gate = new();
+    // A monitor, not a Lock: a Lock's first contended entry allocates its wait event on the waiting thread, which may
+    // be in its steady state by then.
+    private readonly object _gate = new();
 
     private uint _number;
     private int _targetKbps;
@@ -31,7 +33,8 @@ public sealed class EncoderRequests
     private uint? _recoverFrom;
 
     // A frame uses only what was pending when its directive was read: a request merged while the frame was being
-    // encoded stays for the next one.
+    // encoded stays for the next one. A second key-frame request while one is pending is the exception: the key frame
+    // in the encoder is newer than any frame the client can have lost, so it answers both.
     private long _merges;
     private long _keyFrameMerge;
     private long _recoverFromMerge;

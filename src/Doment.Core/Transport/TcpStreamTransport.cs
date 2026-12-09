@@ -95,7 +95,10 @@ public sealed class TcpStreamConnection : IStreamConnection
     private const int RecordBytes = StreamTransport.PrefixBytes + MediaLimits.MaxDatagram;
 
     private readonly Socket _socket;
-    private readonly Lock _sendGate = new();
+
+    // A monitor, not a Lock: a Lock's first contended entry allocates its wait event on the waiting thread, which may
+    // be in its steady state by then.
+    private readonly object _sendGate = new();
     private readonly byte[] _received = new byte[ReceiveBytes];
 
     // TryReceive takes every whole record before it reads again, so less than one record is held when a read is

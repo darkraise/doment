@@ -32,7 +32,9 @@ internal sealed class MediaPath
 
     // Taken by Submit on the decoding thread, by the present thread when it replaces the presenter or drains, and by
     // Close on the thread that finishes the session.
-    private readonly Lock _presentLock = new();
+    // A monitor, not a Lock: a Lock's first contended entry allocates its wait event on the waiting thread, which may
+    // be in its steady state by then.
+    private readonly object _presentLock = new();
     private IVideoDecoder? _decoder;
     private IFramePresenter? _presenter;
     private bool _decoding;
