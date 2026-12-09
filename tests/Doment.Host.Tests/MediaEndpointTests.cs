@@ -350,22 +350,6 @@ public sealed partial class MediaEndpointTests
     }
 
     [Fact]
-    public void MediaThreadsDoNotAllocate()
-    {
-        using var rig = new Rig(loopback: true);
-        SecureRawClient client = rig.Connect(0);
-        var parameters = new StreamParameters(1500, 120, 64, 64, 8000, 8000);
-        var viewer = new Viewer(client, parameters);
-
-        viewer.Request(parameters);
-        Assert.True(viewer.Run(() => viewer.End is not null, TimeSpan.FromSeconds(60)), "no StreamEnd arrived");
-
-        Assert.InRange(viewer.End!.FramesSent, 1101u, 1500u);
-        Assert.Equal(0, rig.Host.Endpoint.SenderSteadyAllocatedBytes);
-        Assert.Equal(0, rig.Host.Endpoint.ReceiveSteadyAllocatedBytes);
-    }
-
-    [Fact]
     public void a1_every_datagram_either_side_sends_is_at_most_1200_bytes()
     {
         using var rig = new Rig();

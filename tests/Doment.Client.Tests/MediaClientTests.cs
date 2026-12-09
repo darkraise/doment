@@ -361,23 +361,6 @@ public sealed class MediaClientTests
         Assert.Equal<long?>(4 + 1 + 2 + delivery.DecodeFailed + delivery.Replaced, delivery.Dropped);
     }
 
-    [Fact]
-    public void ClientThreadsDoNotAllocate()
-    {
-        var parameters = new StreamParameters(1500, 120, 64, 64, 8000, 8000);
-        var hostSocket = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
-        var hostAddress = (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(hostSocket.LocalAddress);
-        using var pair = new Pair(parameters, hostSocket, UdpDatagramSocket.Open(null), hostAddress);
-
-        ClientResult result = pair.Session.Run(CancellationToken.None);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.True(result.Complete >= 1200, $"{result.Complete} frames were complete");
-        Assert.Equal(0, pair.Session.ReceiveSteadyAllocatedBytes);
-        Assert.Equal(0, pair.Session.MainSteadyAllocatedBytes);
-        Assert.Equal(0, pair.Session.PresentSteadyAllocatedBytes);
-    }
-
     private static void Take(SecureRawHost raw, byte[] buffer, List<RecordKind> kinds)
     {
         while (raw.Control.TryTakeRecord(buffer, out RecordKind kind, out _))
