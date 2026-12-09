@@ -14,3 +14,6 @@ Doment.Client.Tests.WalkingSkeletonAcceptance.a26_a_mid_stream_failure_ends_with
 # A22's bounds are stated for an idle host, so its test joins by the media transport spec
 # (docs/dforge/specs/2026-12-06-media-transport-design.md, section 13).
 Doment.Platform.Linux.Tests.PreciseClockTests.a22_ten_thousand_1_ms_waits_overshoot_at_most_200_us_at_p99_and_use_under_5_percent_of_a_core
+# a18 runs a host and a client on the real clock and failed once under load from other sessions; it joins by the
+# owner's ruling of 2026-12-09 at the media transport final review, with no ghr job log.
+Doment.Client.Tests.TransportRaceTests.a18_auto_with_udp_refused_finishes_over_tcp_within_2_s_and_with_udp_working_opens_no_tcp

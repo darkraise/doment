@@ -40,14 +40,17 @@ public sealed partial class TransportRaceTests
         var watch = Stopwatch.StartNew();
         ClientResult result = rig.Session.Run(CancellationToken.None);
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.True(result.Ended);
-        Assert.Equal(240, result.Complete);
-        Assert.Equal(240, rig.Sink.Frames);
+        // The run is on the real clock, so a starved host can skip or lose a frame: the message tells which.
+        string counters =
+            $"exit {result.ExitCode}, transport {result.Transport}, accepted {rig.Listener.Accepted}, complete {result.Complete}, sink {rig.Sink.Frames}, incomplete {result.Incomplete}, congestionSkips {result.CongestionSkips}, referenceLost {result.ReferenceLost}, ringDrops {result.RingDrops}";
+        Assert.True(result.ExitCode == 0, counters);
+        Assert.True(result.Ended, counters);
+        Assert.True(result.Complete == 240, counters);
+        Assert.True(rig.Sink.Frames == 240, counters);
         if (udpRefused)
         {
-            Assert.Equal("tcp", result.Transport);
-            Assert.Equal(1, rig.Listener.Accepted);
+            Assert.True(result.Transport == "tcp", counters);
+            Assert.True(rig.Listener.Accepted == 1, counters);
 
             // The session line is written when the handshake has completed.
             Assert.InRange(rig.Log.FirstLineAt, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2));
@@ -55,8 +58,8 @@ public sealed partial class TransportRaceTests
         }
         else
         {
-            Assert.Equal("udp", result.Transport);
-            Assert.Equal(0, rig.Listener.Accepted);
+            Assert.True(result.Transport == "udp", counters);
+            Assert.True(rig.Listener.Accepted == 0, counters);
         }
     }
 
@@ -152,8 +155,7 @@ public sealed partial class TransportRaceTests
         Assert.InRange(opened.DisposedAt / 1000, 5100, 5102);
     }
 
-    // A request of 20,000 kbit/s at 120 fps for 40 s through a pipe of 10,000 kbit/s. The send target takes 15 to 20 s to
-    // climb back to the pipe's capacity after its first cut, and only then does a lease find anything in the buffer.
+    // A request of 20,000 kbit/s at 120 fps for 40 s through a pipe of 10,000 kbit/s.
     [Fact]
     public void a19_over_tcp_no_parity_and_the_send_buffer_stays_bounded()
     {
