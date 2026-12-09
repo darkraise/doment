@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Doment.Core.Seams;
 using Doment.Core.TestStream;
 using Doment.Simulation;
@@ -218,6 +219,36 @@ public sealed class ReferenceEncoderTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    [Fact]
+    public void header_carries_capture_instant()
+    {
+        using var encoder = new ReferenceEncoder(new NanosecondClock(), TimeSpan.Zero);
+        Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
+        var destination = new byte[4 * Delta];
+        var frame = new CapturedFrame(5, 1_000_000, Format.Width, Format.Height, new Surface());
+
+        Assert.Equal(CodecStatus.Ok, encoder.Encode(frame, Plain, destination, out EncodedFrame encoded));
+
+        Assert.Equal(1, destination[15]);
+        Assert.Equal(1_000_000, BinaryPrimitives.ReadInt64BigEndian(destination.AsSpan(16)));
+        Assert.True(ReferenceFrames.TryReadHeader(destination.AsSpan(0, encoded.Written), out FrameHeader header));
+        Assert.Equal(new FrameHeader(5, 5, FrameKind.Key, (uint)encoded.Written, 1, 1_000_000), header);
+    }
+
+    [Fact]
+    public void content_depends_on_capture_instant()
+    {
+        var early = new byte[256];
+        var late = new byte[256];
+        ReferenceFrames.Write(9, 8, FrameKind.Delta, 1_000, early);
+        ReferenceFrames.Write(9, 8, FrameKind.Delta, 1_001, late);
+
+        Assert.NotEqual(early[ReferenceFrames.HeaderBytes], late[ReferenceFrames.HeaderBytes]);
+        Assert.True(ReferenceFrames.TryReadHeader(early, out FrameHeader earlyHeader));
+        Assert.True(ReferenceFrames.ContentMatches(earlyHeader, early));
+        Assert.False(ReferenceFrames.ContentMatches(earlyHeader, late));
+    }
+
     private static CapturedFrame Captured(uint frame) => new(frame, 0, Format.Width, Format.Height, new Surface());
 
     private static EncodedFrame Encode(
@@ -234,4 +265,13 @@ public sealed class ReferenceEncoderTests
     }
 
     private sealed class Surface : IFrameSurface;
+
+    private sealed class NanosecondClock : IMonotonicClock
+    {
+        public long Frequency => 1_000_000_000;
+
+        public long Now => 0;
+
+        public bool WaitUntil(long ticks, CancellationToken stop) => true;
+    }
 }

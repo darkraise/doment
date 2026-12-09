@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Doment.Core.Seams;
+using Doment.Core.Timing;
 using Doment.Core.Transport;
 
 namespace Doment.Core.TestStream;
@@ -90,7 +91,13 @@ public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing)
         }
 
         clock.WaitUntil(began + _processingTicks, CancellationToken.None);
-        ReferenceFrames.Write(number, reference, kind, destination[..bytes]);
+        ReferenceFrames.Write(
+            number,
+            reference,
+            kind,
+            Nanoseconds.FromTicks(frame.Timestamp, clock.Frequency),
+            destination[..bytes]
+        );
         _anyEncoded = true;
         _previous = number;
         encoded = new EncodedFrame(bytes, kind, reference);
@@ -102,14 +109,19 @@ public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing)
     public void Dispose() => _started = false;
 }
 
-// A frame is a 16-byte header (magic D R, frame u32, reference u32, kind u8, total size u32, a zero byte) and then
-// SplitMix64 output. The generator is seeded by the frame number and then by the reference and kind, so a change to
-// any header byte changes the content a reader expects.
+// A frame is a 24-byte header (magic D R, frame u32, reference u32, kind u8, total size u32, format version u8 = 1,
+// capture instant i64 in nanoseconds) and then SplitMix64 output. The generator is seeded by the frame number and then
+// by the reference, kind and capture instant, so a change to any of those header fields changes the content a reader
+// expects.
 public static class ReferenceFrames
 {
-    public const int HeaderBytes = 16;
+    public const int HeaderBytes = 24;
+    public const byte Version = 1;
 
-    public static void Write(uint frame, uint reference, FrameKind kind, Span<byte> destination)
+    public static void Write(uint frame, uint reference, FrameKind kind, Span<byte> destination) =>
+        Write(frame, reference, kind, 0, destination);
+
+    public static void Write(uint frame, uint reference, FrameKind kind, long captureNs, Span<byte> destination)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(destination.Length, HeaderBytes);
         destination[0] = (byte)'D';
@@ -118,9 +130,10 @@ public static class ReferenceFrames
         BinaryPrimitives.WriteUInt32BigEndian(destination[6..], reference);
         destination[10] = (byte)kind;
         BinaryPrimitives.WriteUInt32BigEndian(destination[11..], (uint)destination.Length);
-        destination[15] = 0;
+        destination[15] = Version;
+        BinaryPrimitives.WriteInt64BigEndian(destination[16..], captureNs);
 
-        ulong state = Seed(frame, reference, kind);
+        ulong state = Seed(frame, reference, kind, captureNs);
         Span<byte> content = destination[HeaderBytes..];
         while (content.Length >= sizeof(ulong))
         {
@@ -134,22 +147,35 @@ public static class ReferenceFrames
         }
     }
 
-    public static bool Verify(uint frame, ReadOnlySpan<byte> bytes)
+    // False only when the bytes are shorter than a header or do not start with the magic; every other field is
+    // returned as written, for the caller to check.
+    public static bool TryReadHeader(ReadOnlySpan<byte> bytes, out FrameHeader header)
     {
-        if (
-            bytes.Length < HeaderBytes
-            || bytes[0] != (byte)'D'
-            || bytes[1] != (byte)'R'
-            || BinaryPrimitives.ReadUInt32BigEndian(bytes[2..]) != frame
-            || bytes[10] > (byte)FrameKind.Recovery
-            || BinaryPrimitives.ReadUInt32BigEndian(bytes[11..]) != (uint)bytes.Length
-            || bytes[15] != 0
-        )
+        header = default;
+        if (bytes.Length < HeaderBytes || bytes[0] != (byte)'D' || bytes[1] != (byte)'R')
         {
             return false;
         }
 
-        ulong state = Seed(frame, BinaryPrimitives.ReadUInt32BigEndian(bytes[6..]), (FrameKind)bytes[10]);
+        header = new FrameHeader(
+            BinaryPrimitives.ReadUInt32BigEndian(bytes[2..]),
+            BinaryPrimitives.ReadUInt32BigEndian(bytes[6..]),
+            (FrameKind)bytes[10],
+            BinaryPrimitives.ReadUInt32BigEndian(bytes[11..]),
+            bytes[15],
+            BinaryPrimitives.ReadInt64BigEndian(bytes[16..])
+        );
+        return true;
+    }
+
+    public static bool ContentMatches(in FrameHeader header, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < HeaderBytes)
+        {
+            return false;
+        }
+
+        ulong state = Seed(header.Frame, header.Reference, header.Kind, header.CaptureNs);
         ReadOnlySpan<byte> content = bytes[HeaderBytes..];
         while (content.Length >= sizeof(ulong))
         {
@@ -170,10 +196,19 @@ public static class ReferenceFrames
         return true;
     }
 
-    private static ulong Seed(uint frame, uint reference, FrameKind kind)
+    public static bool Verify(uint frame, ReadOnlySpan<byte> bytes) =>
+        TryReadHeader(bytes, out FrameHeader header)
+        && header.Frame == frame
+        && header.Kind <= FrameKind.Recovery
+        && header.TotalSize == (uint)bytes.Length
+        && header.Version == Version
+        && ContentMatches(header, bytes);
+
+    private static ulong Seed(uint frame, uint reference, FrameKind kind, long captureNs)
     {
         ulong state = frame;
-        return Next(ref state) ^ ((ulong)reference << 8 | (byte)kind);
+        ulong capture = (ulong)captureNs;
+        return Next(ref state) ^ ((ulong)reference << 8 | (byte)kind) ^ Next(ref capture);
     }
 
     private static ulong Next(ref ulong state)
@@ -184,6 +219,15 @@ public static class ReferenceFrames
         return z ^ (z >> 31);
     }
 }
+
+public readonly record struct FrameHeader(
+    uint Frame,
+    uint Reference,
+    FrameKind Kind,
+    uint TotalSize,
+    byte Version,
+    long CaptureNs
+);
 
 public sealed class ReferenceSink : IFrameSink
 {
