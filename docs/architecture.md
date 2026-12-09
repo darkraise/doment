@@ -715,12 +715,12 @@ skeleton, it runs in release builds since Media transport.
   min, max each), `delivery`, the six top-level fields Media transport added (`transport`, `keyFrames`,
   `recoveryFrames`, `fecRecoveredFrames`, `referenceLost`, `congestionSkips`), Media sources' `sink` (`verified`,
   `corrupt`, `orderBroken`, `timingBroken`, `captureMismatch`) and `firstRefusal`, and the stage `encodedToReceived`
-  (count, p50, p99 over every verified frame whose Timing arrived), and with `--report-frames` one record
-  per frame with its instants, applied offset and class; a reference-lost frame's record still reads
-  `lostInNetwork`. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is absent or
-  complete. Two readings changed with Media transport. `delivery.skipped` no longer holds congestion skips: a
-  consumer that read it as requested less sent-or-dropped adds `congestionSkips`. The JSON summary's `incomplete`
-  and the report's `lostInNetwork` are different counts: `incomplete` is the frames the client's transport declared
+  (count, p50, p99 over every verified frame whose Timing arrived, with a clock estimate, shown or replaced), and with
+  `--report-frames` one record per frame with its instants, applied offset and class; a reference-lost frame's record
+  still reads `lostInNetwork`. It is written on every exit but 2, to `<path>.tmp` and then renamed, so `<path>` is
+  absent or complete. Two readings changed with Media transport. `delivery.skipped` no longer holds congestion skips: a
+  consumer that read it as requested less sent-or-dropped adds `congestionSkips`. The JSON summary's `incomplete` and
+  the report's `lostInNetwork` are different counts: `incomplete` is the frames the client's transport declared
   lost, and `lostInNetwork` is frames sent less frames decoded less `referenceLost`, so they differ for a frame that
   got no packet, for frames drained unsent when the host stops, and for a complete frame that left the 64-frame
   window untaken.

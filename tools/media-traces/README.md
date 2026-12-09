@@ -29,9 +29,9 @@ carries its segment label.
 
 The encode is libx264 CBR at the content's bitrate (`-b:v` = `-maxrate`) with a buffer of four frame intervals, no
 B-frames, one key frame and scene-cut key frames off, plus a quantizer floor (`-qmin 10`). Without the floor, x264's
-rate control lowers the quantizer to about 4 on the still desktop and spends about 6.6 KB on every unchanged frame;
-with it an unchanged frame is a few hundred bytes. The floor was added by an owner ruling on 2026-12-09 and extends
-the encoder settings in the spec's section 4.
+rate control lowers the quantizer to about 4 on the still desktop and spends about 6.6 KB on every unchanged frame; with
+it an unchanged frame is a few hundred bytes. The floor was added by session ruling t12-a3 on 2026-12-09, pending the
+owner's NVENC recording (media-sources register row 4), and extends the encoder settings in the spec's section 4.
 
 ## The owner's recordings (Windows)
 
