@@ -6,11 +6,11 @@ using Doment.Core.Transport;
 
 namespace Doment.Core.TestStream;
 
-public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing) : IRequestEncoder
+public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing, IFrameSizes sizes) : IRequestEncoder
 {
+    internal const int KeyFrameFactor = 4;
     private const int DefaultTargetKbps = 20_000;
     private const int MinFramesPerSecond = 10;
-    private const int KeyFrameFactor = 4;
 
     private readonly long _processingTicks = Timeouts.Ticks(processing, clock.Frequency);
     private bool _started;
@@ -18,6 +18,9 @@ public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing)
     private int _targetKbps = DefaultTargetKbps;
     private bool _anyEncoded;
     private uint _previous;
+
+    public ReferenceEncoder(IMonotonicClock clock, TimeSpan processing)
+        : this(clock, processing, new ConstantSizes()) { }
 
     public EncoderCapabilities Capabilities { get; } = new(7680, 7680, 120);
 
@@ -81,11 +84,14 @@ public sealed class ReferenceEncoder(IMonotonicClock clock, TimeSpan processing)
             reference = recoverFrom;
         }
 
-        int bytes = Math.Max(ReferenceFrames.HeaderBytes, (int)(_targetKbps * 125L / _framesPerSecond));
-        if (kind == FrameKind.Key)
-        {
-            bytes *= KeyFrameFactor;
-        }
+        // The upper bound is the key frame at the current target, which never exceeds the host's ring slot (sized at
+        // the granted maximum), so a destination the host leased always fits.
+        int budget = (int)(_targetKbps * 125L / _framesPerSecond);
+        int bytes = Math.Clamp(
+            sizes.Next(kind, budget),
+            ReferenceFrames.HeaderBytes,
+            KeyFrameFactor * Math.Max(ReferenceFrames.HeaderBytes, budget)
+        );
         if (destination.Length < bytes)
         {
             return CodecStatus.Unsupported;

@@ -250,7 +250,68 @@ public sealed class ReferenceEncoderTests
         Assert.False(ReferenceFrames.ContentMatches(earlyHeader, late));
     }
 
+    [Fact]
+    public void sizes_come_from_frame_sizes_and_are_clamped()
+    {
+        var sizes = new StubSizes(10, 10_000_000, 10_000_000, 10_000_000);
+        using var encoder = new ReferenceEncoder(new ManualClock(), TimeSpan.Zero, sizes);
+        Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
+        var destination = new byte[4 * Delta];
+
+        Assert.Equal(new EncodedFrame(ReferenceFrames.HeaderBytes, FrameKind.Key, 0), Encode(encoder, 0, Plain, destination));
+        Assert.Equal(new EncodedFrame(4 * Delta, FrameKind.Delta, 0), Encode(encoder, 1, Plain, destination));
+        Assert.Equal([(FrameKind.Key, Delta), (FrameKind.Delta, Delta)], sizes.Seen);
+
+        Assert.Equal(
+            CodecStatus.Unsupported,
+            encoder.Encode(Captured(2), Plain, destination.AsSpan(0, 4 * Delta - 1), out EncodedFrame short_)
+        );
+        Assert.Equal(default, short_);
+        Assert.Equal(new EncodedFrame(4 * Delta, FrameKind.Delta, 1), Encode(encoder, 3, Plain, destination));
+    }
+
+    // A16: the encoder with ConstantSizes; Tasks 10 and 13 measure it with the other two sources.
+    [Fact]
+    public void allocates_nothing_per_frame()
+    {
+        using var encoder = new ReferenceEncoder(new ManualClock(), TimeSpan.Zero, new ConstantSizes());
+        Assert.Equal(CodecStatus.Ok, encoder.Start(Format));
+        var destination = new byte[4 * Delta];
+        var surface = new Surface();
+        long before = 0;
+        int failed = 0;
+        for (uint frame = 1; frame <= 1200; frame++)
+        {
+            if (frame == 121)
+            {
+                before = GC.GetAllocatedBytesForCurrentThread();
+            }
+            var captured = new CapturedFrame(frame, 0, Format.Width, Format.Height, surface);
+            if (encoder.Encode(captured, Plain, destination, out EncodedFrame _) != CodecStatus.Ok)
+            {
+                failed++;
+            }
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, failed);
+        Assert.Equal(0, allocated);
+    }
+
     private static CapturedFrame Captured(uint frame) => new(frame, 0, Format.Width, Format.Height, new Surface());
+
+    private sealed class StubSizes(params int[] sizes) : IFrameSizes
+    {
+        private int _next;
+
+        public List<(FrameKind Kind, int Budget)> Seen { get; } = [];
+
+        public int Next(FrameKind kind, int budgetBytes)
+        {
+            Seen.Add((kind, budgetBytes));
+            return sizes[Math.Min(_next++, sizes.Length - 1)];
+        }
+    }
 
     private static EncodedFrame Encode(
         ReferenceEncoder encoder,
