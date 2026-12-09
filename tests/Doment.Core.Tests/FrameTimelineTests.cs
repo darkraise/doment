@@ -294,6 +294,37 @@ public sealed class FrameTimelineTests
         Assert.Equal(1, summary.DecodeFailed);
     }
 
+    // Timing is not protected by error correction, so a verified, shown frame can lack the host's instants, and a run
+    // can end before any clock estimate.
+    [Fact]
+    public void encoded_to_received_leaves_out_untimed_frames()
+    {
+        var timeline = new FrameTimeline(2, 33);
+        timeline.HostInstants(0, Offset + Ms / 2, Offset + Ms, Offset + 2 * Ms);
+        for (uint f = 0; f < 2; f++)
+        {
+            timeline.Completed(f, (5 + f) * Ms, Estimate);
+            timeline.Verified(f, Offset + Ms / 2);
+            timeline.Decoded(f, (7 + f) * Ms);
+            timeline.Refreshed((8 + f) * Ms, f, true);
+        }
+
+        TimelineSummary summary = timeline.Summarize(new EndCounts(2, 0, 0, EndReason.Done), 2);
+
+        Assert.Equal("untimed", ClassOf(summary, 1));
+        Assert.Equal(1, summary.EncodedToReceived.Count);
+        Assert.Equal(4 * Ms, summary.EncodedToReceived.P50Ns);
+
+        var noEstimate = new FrameTimeline(1, 33);
+        noEstimate.HostInstants(0, Offset + Ms / 2, Offset + Ms, Offset + 2 * Ms);
+        noEstimate.Completed(0, 5 * Ms, null);
+        noEstimate.Verified(0, Offset + Ms / 2);
+        noEstimate.Decoded(0, 7 * Ms);
+        noEstimate.Refreshed(8 * Ms, 0, true);
+
+        Assert.Equal(0, noEstimate.Summarize(new EndCounts(1, 0, 0, EndReason.Done), 1).EncodedToReceived.Count);
+    }
+
     [Fact]
     public void capture_mismatch_counts_differences()
     {
