@@ -28,6 +28,14 @@
    recovery loop; synthetic only leaves R25's replay half unmet.
 6. **Early CI** (decided in writing): `Early CI: none` — CI runs on the self-hosted `doment-linux` runner
    (`.github/workflows/ci.yml:26`), the platform this host is; no platform is uncovered.
+7. **Spec review** (2026-12-09). U1, which frames the latency percentiles count: **"Every verified frame
+   (Recommended)"** — every frame the sink verified whose Timing arrived, shown or `replaced` (section 7). U2, what the
+   named bitrates fix: **"The send target (Recommended)"** (section 9). A3 and A7 answered **"Right"**. Approval:
+   **"Approve and run unattended"**.
+
+Finish: merge
+
+Worktree: in-place
 
 ## 1. Scope
 
@@ -237,7 +245,7 @@ and equals `sink.corrupt`.
 The JSON summary and the harness report (`doment-harness-report/1`, fields added) gain an object `sink` with
 `verified` (frames the sink passed) and those four counters, and the report's `stages` gain `encodedToReceived` (named so to stay apart from the report's existing top-level `transport`
 field): from the encoded instant to the received instant of each frame the sink verified whose Timing message arrived, shown
-or `replaced` (review U1) (Timing is not protected by
+or `replaced` (review U1, decision 7) (Timing is not protected by
 error correction, so at 5% loss some frames have none), with `count`, `p50Ns` and `p99Ns` like the other stages. The
 sink allocates nothing per frame.
 
@@ -284,7 +292,7 @@ host is a named owner action in the plan, placed before that push.
 through its states fits (section 5). The three desktop scenario files set `timeoutSeconds` to 120; the game files keep
 the bench's default 60 (`tools/Doment.Bench/Scenario.cs:73`).
 
-The named bitrate is the send target (media transport section 11's convention, review U2): `--bitrate` and
+The named bitrate is the send target (media transport section 11's convention, review U2, decision 7): `--bitrate` and
 `--max-bitrate` equal cap what the controller sends, and the encoder's target is what fits under it after parity and
 envelopes (`HostTransport.cs:364-381`, `Packetiser.cs:84-102`), about 43,000 kbit/s for the 50,000 runs at 0% and 1%
 loss and about 40,000 at 5% (inference from r = 0.10 and 0.20). Trace sizes scale to that encoder target.
@@ -324,11 +332,11 @@ the script count in `docs/dforge/gates.md`; the M2 register's row 3.
 
 A1. [test, neg, high] Each rule of section 8's table rejects its malformed trace with its reason, and its line number where section 8 gives one, and never throws; `listen --trace` with such a file prints `trace <path> line <n>: <reason>` and exits 2, and a well-formed trace is read in full.
 A2. [test, high] `trace.sh` on a 2-second clip that ffmpeg encodes during the test, once as a raw H.264 stream and once as 120 fps Matroska muxed as `record-nvenc.sh` muxes, writes a trace whose frame count, key flags and sizes equal that clip's `ffprobe -show_packets`; on a clip with B-frames it exits 1 naming the first reordered packet.
-A3. [test, medium] The committed desktop trace (2560 × 1440, 120 fps, 30,000 kbit/s) has its median frame at most 5% of the frame budget and its 99th percentile at least 50%; the committed game trace (50,000 kbit/s) has its median from 50% to 110% of the budget; in both traces the key frame is at least 2 × the budget and no frame exceeds 4 ×, and every `cut` frame of the game trace is at least 1.5 × the budget. Q: are these the shape bounds desktop and game content must meet?
+A3. [test, confirmed] The committed desktop trace (2560 × 1440, 120 fps, 30,000 kbit/s) has its median frame at most 5% of the frame budget and its 99th percentile at least 50%; the committed game trace (50,000 kbit/s) has its median from 50% to 110% of the budget; in both traces the key frame is at least 2 × the budget and no frame exceeds 4 ×, and every `cut` frame of the game trace is at least 1.5 × the budget.
 A4. [test, high] Replaying a trace at its own bitrate gives the recorded size for every frame after the first, which is a key frame; at half that bitrate each size is half, rounded, and at least 24 bytes; no frame exceeds 4 × the budget at the granted maximum bitrate.
 A5. [test, high] Under replay, a key-frame request makes the next frame a key frame sized from the trace's key frames, a recovery request makes it a recovery frame sized as the next trace frame, and a recorded key frame played without a request is a delta frame of its recorded size.
 A6. [test, high] `ContentModels.Desktop` and `ContentModels.Game` equal what the fitter computes from the committed traces and their segment labels.
-A7. [test, medium] Over 432,000 frames with seed 1 at each trace's bitrate, the sizes each state draws are within 15% of the trace frames carrying that state's label at p10, p50, p90 and p99 (relative, or within 200 bytes for sizes under 1,333 bytes), key frames left out on both sides, and each state's share of frames is within 5 percentage points of its share of the trace. Q: is 15% close enough for a model of the trace?
+A7. [test, confirmed] Over 432,000 frames with seed 1 at each trace's bitrate, the sizes each state draws are within 15% of the trace frames carrying that state's label at p10, p50, p90 and p99 (relative, or within 200 bytes for sizes under 1,333 bytes), key frames left out on both sides, and each state's share of frames is within 5 percentage points of its share of the trace.
 A8. [test, high] Two synthetic runs with the same seed produce the same sizes and kinds frame for frame; seeds 1 and 2 produce different sequences; with seed 1, `ContentModels.Desktop` enters all five states within 5,400 frames and `ContentModels.Game` yields a `cut` within 1,200.
 A9. [test, high] Over the link model with no loss, at 2560 × 1440 and 120 fps with `--bitrate` and `--max-bitrate` at each content's bitrate (reference at 50,000), a run of each source (5,400 frames of synthetic desktop, 3,600 of each committed trace, 1,200 of reference and of synthetic game) ends with `corrupt`, `orderBroken`, `timingBroken` and `captureMismatch` all 0 and `lostInNetwork`, `referenceLost` and `decodeFailed` 0; frames skipped for congestion are allowed and counted.
 A10. [test, neg, high] The sink refuses and counts a frame with one changed byte (`corrupt`); a frame number not above the last verified, a delta whose reference is not the last verified frame, a recovery frame whose reference was never verified, and a first frame that is not a key frame (`orderBroken`); a capture instant more than 1 µs off its grid slot or not after the previous one (`timingBroken`). None of them reaches the decoder, and `connect` exits 1.
