@@ -268,6 +268,8 @@ that turns them into errors. `DomentPlatform`, `DomentSimulation` and `DomentFor
 
 `build/darkraise-framework.pin` holds one line: the full framework commit this doment commit is built and tested
 against. Its first value was the framework remote's master on 2026-11-24, `e3cb121d83147eef363559d6f6bd4becda4b9e89`.
+On 2026-12-15 the framework's master was force-pushed with rewritten history, which left that commit off it; the same
+merge is `448b6c751ec7111ba631253ecb62c4648b04ab9b` there, with an identical tree. The pin moved to it on 2026-12-22.
 
 The framework's standing rule is that commits stay local and the owner pushes. A doment feature branch may therefore
 pin a framework commit that exists only on this machine. On doment's master and on pull requests into it, CI

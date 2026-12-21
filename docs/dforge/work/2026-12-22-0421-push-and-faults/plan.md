@@ -39,7 +39,7 @@
 
 ## Phases
 
-### Phase 1: The pin, and a first CI run
+### Phase 1: The pin, and a first CI run (done)
 Delivers: asked 1 · Changes: `build/darkraise-framework.pin`, "The pin" in `docs/architecture.md` · about 12 KB to read
 - Write 448b6c751ec7111ba631253ecb62c4648b04ab9b into the pin file, run `bash tools/framework.sh sync`, and record the rewrite of 2026-12-15 beside the pin's first value.
 - Check: `DOMENT_GATE_PIN_ON_MASTER=1 bash build/gate.sh` ends with `0 violations`
