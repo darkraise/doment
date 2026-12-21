@@ -1,7 +1,8 @@
 # Gates
 
-The gates every change to doment passes, in run order. dforge:running-gates reads this file at a plan's final review,
-at finishing and at a milestone close.
+The gates every change to doment passes, in run order. A plan (dforge:planning) copies into its `## Gates` those whose
+`Applies` its files meet, each with a time budget, and dforge:verifying runs them once when every phase is built. A
+gate the push runs on CI is listed there as `on CI` and is not run here as well.
 
 Before the gates, a checkout (a new clone or a plan's worktree) is synced with `bash tools/framework.sh sync` and has
 `dotnet tool restore` run; gate 1 fails with DOMENT001, DOMENT003 or DOMENT032 when either is missing, each naming its

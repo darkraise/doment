@@ -1,5 +1,8 @@
 # doment — roadmap
 
+> **Superseded on 2026-12-22** by `docs/dforge/work/2026-12-22-0328-doment-roadmap/design.md`.
+> Kept as the record of dforge 5; its states are not updated.
+
 **Product:** a self-hosted, low-latency remote desktop for the owner's own machines: desktop work, coding with managed remote terminals, gaming, unattended support and remote power-on, built on darkraise-framework with NativeAOT
 **Spec:** docs/dforge/specs/2026-11-24-doment-design.md
 **Non-goals:** enterprise fleet features, circumventing protected content or anti-cheat, phones and tablets as hosts, renting or provisioning cloud machines

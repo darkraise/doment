@@ -640,9 +640,9 @@ the test stream of `Doment.Core.TestStream`, and only `--yes` is left to simulat
   presentation in `MediaPath`): one StreamRequest record on the control stream after the handshake; a Keepalive when
   it has sent nothing else for 500 ms; frames assembled in a 64-frame window; one Bye on the control stream on
   StreamEnd, or on a stall of 3 s, `--timeout` or SIGINT after the start, and the session is over when the host
-  acknowledged it or after 1 s; one JSON summary line on standard output, of nineteen fields: the skeleton's
+  acknowledged it or after 1 s; one JSON summary line on standard output, of 21 fields: the skeleton's
   thirteen, then `transport`, `keyFrames`, `recoveryFrames`, `fecRecoveredFrames`, `referenceLost` and
-  `congestionSkips`.
+  `congestionSkips`, then Media sources' `sink` and `firstRefusal`.
 - **Commands.** `doment-agent listen --port <n> [--bind <ipv4>]`: prints `listening <addr>:<port>`, stops on SIGINT or
   SIGTERM with a StreamEnd of reason `stopped` within 1 s; exit 0, 1 on a bind failure, 2 on bad usage, 3 on a state
   error (M2). `doment connect <ipv4>:<port> --frames <n> [--fps <n>] [--size <w>x<h>] [--timeout <s>]`, with 1 to
@@ -922,7 +922,7 @@ section records the shape.
   `pull_request_target`, `workflow_run`, `issue_comment`, `merge_group` or `schedule`.
 - **Scope:** the run step sets `DOMENT_CI_SCOPE` to `full` for a push to master, a pull request and
   `workflow_dispatch`, and to `quick` for any other push. A quick run leaves out the two repository-build suites and
-  the fixture scripts, printing a `::notice::` for each, so a branch push runs the check job and four suites.
+  the fixture scripts, printing a `::notice::` for each, so a branch push runs the check job and six suites.
 - **Token:** `permissions: contents: read`, nothing else.
 - **Concurrency:** a newer push to the same branch cancels that branch's run in progress; every master run has a group
   of its own, so no master run is cancelled.
@@ -1031,6 +1031,9 @@ variable.
 - The latency and sharpness measures SM1 to SM4 are named in the file as applying from M7; they are not gates.
 
 ## Rules handed to later epics
+
+A later epic is a part of the roadmap in `docs/dforge/work/2026-12-22-0328-doment-roadmap/design.md`.
+Its plan reads its subsection here first.
 
 ### M7 measurement gates
 
@@ -1159,4 +1162,4 @@ variable.
 
 This file is the living record. A later epic that changes a decision recorded here (a process, a project or its
 references, a seam, the framework arrangement, the register or the gate) edits this file in the same change, and its
-spec says so. The 2026-11-24 spec is not edited afterwards; it stays the record of why the first decisions were made.
+plan says so. The 2026-11-24 spec is not edited afterwards; it stays the record of why the first decisions were made.

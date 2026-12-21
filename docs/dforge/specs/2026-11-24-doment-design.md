@@ -583,7 +583,8 @@ Each requirement is a statement a test or a demonstration can check, and belongs
 
 ## 7. Epics
 
-An epic is one spec, one or more plans, and can be demonstrated on its own.
+An epic can be demonstrated on its own. Each is one part of the roadmap in
+`docs/dforge/work/2026-12-22-0328-doment-roadmap/design.md`, with one plan; that file also says which are built.
 
 | Milestone | Epic | Requirements |
 |---|---|---|
@@ -672,7 +673,9 @@ An epic is one spec, one or more plans, and can be demonstrated on its own.
 
 ## 8. Milestones
 
-Milestones M0 to M11 make release 1.0. M1 to M6 are built and verified on Linux; Windows-bound work starts at M7. Later milestones are 1.x releases in the order below.
+Milestones M0 to M11 make release 1.0; M0 and M1 are closed, and `docs/dforge/work/2026-12-22-0328-doment-roadmap/design.md`
+holds what is left. M1 to M6 are built and verified on Linux; Windows-bound work starts at M7. Later milestones are
+1.x releases in the order below.
 
 | M | Name | Release | Exit criteria |
 |---|---|---|---|
@@ -725,7 +728,8 @@ Each row is a documented failure from the research and the epic that answers it.
 
 ## 10. Architecture direction
 
-Known so far; each open decision is settled inside its epic through dforge:selecting-approaches.
+Known so far; each open decision is settled in the plan of its epic (dforge:planning), or before it with
+dforge:brainstorming.
 
 - **Processes.** A host service (SYSTEM) that is the only network endpoint and supervises a per-session agent; the
   session agent owns everything that needs the interactive session, and captures, encodes, injects input and captures

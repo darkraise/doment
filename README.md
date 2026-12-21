@@ -14,4 +14,6 @@
   publishes the NativeAOT executables and runs the tests; with no argument it runs all four steps.
 - `build/gate.sh` checks every tracked project, tool and binary against `docs/third-party-exceptions.md`.
 
-`docs/architecture.md` records how the repository and its build work.
+`docs/architecture.md` records how the repository and its build work,
+`docs/dforge/specs/2026-11-24-doment-design.md` what doment has to do, and
+`docs/dforge/work/2026-12-22-0328-doment-roadmap/design.md` what is built and what comes next.
