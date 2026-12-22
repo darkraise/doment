@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using Doment.Core.Seams;
 using Doment.Core.Security;
@@ -47,6 +48,7 @@ public sealed class HostEndpoint
     private readonly IMediaThreadScheduling? _scheduling;
     private readonly IStreamListener? _listener;
     private readonly IReadinessWait? _readiness;
+    private readonly LineLimit _acceptFailures;
     private readonly List<IStreamConnection> _streamConnections = [];
     private readonly StreamAdmission _streams;
     private readonly long[] _secureRejected = new long[(int)SecureRejection.Reason + 1];
@@ -92,6 +94,7 @@ public sealed class HostEndpoint
         _scheduling = scheduling;
         _listener = listener;
         _readiness = readiness;
+        _acceptFailures = new LineLimit(clock.Frequency);
         _socket = socket;
         _links = links;
         _clock = clock;
@@ -199,6 +202,12 @@ public sealed class HostEndpoint
 
             connection.SetTrafficClass(Dscp);
             _streamConnections.Add(connection);
+        }
+
+        SocketError failure = _listener.TakeFailure();
+        if (failure != SocketError.Success && _acceptFailures.Take(_clock.Now, out long heldBack))
+        {
+            _log.WriteLine($"tcp accept failed {failure}{LineLimit.Suffix(heldBack)}");
         }
     }
 
@@ -1356,12 +1365,8 @@ public sealed class HostEndpoint
             return;
         }
 
-        string held = heldBack > 0 ? string.Create(CultureInfo.InvariantCulture, $" ({heldBack} held back)") : "";
         _log.WriteLine(
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"handshake {KindText(kind)} peer {HostSession.Format(from)} device {device} reason {reason}{held}"
-            )
+            $"handshake {KindText(kind)} peer {HostSession.Format(from)} device {device} reason {reason}{LineLimit.Suffix(heldBack)}"
         );
     }
 

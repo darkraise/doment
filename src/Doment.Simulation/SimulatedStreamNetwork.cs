@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Doment.Core.Seams;
 using Doment.Core.Transport;
 using Doment.Protocol.Media;
@@ -389,6 +390,8 @@ public sealed class SimulatedStreamNetwork
             connection = null;
             return false;
         }
+
+        public SocketError TakeFailure() => SocketError.Success;
 
         public TrafficClassStatus SetTrafficClass(int dscp) => network.Marking;
 

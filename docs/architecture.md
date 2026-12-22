@@ -27,7 +27,9 @@ Rules:
   and `IStreamListener` and `IStreamConnection` for the TCP fallback (Media transport). `UdpDatagramSocket` treats
   `ConnectionReset` on receive as no datagram, so an ICMP port-unreachable never ends a receive loop. The host
   listens for TCP on the port number of its UDP socket, and its receive thread blocks in one readiness wait
-  (`IReadinessWait`) over the UDP socket, the listener and every TCP connection; it does not poll each socket.
+  (`IReadinessWait`) over the UDP socket, the listener and every TCP connection; it does not poll each socket. When
+  accepting itself fails, as at the open-file limit, the wait leaves the listener out for 100 ms, so the loop does not
+  spin and UDP goes on; `tcp accept failed <error>` is logged at most once a second.
 - **Policy in one place.** Only the host service holds the device key and authorises (R18). Workers (the session
   agent and the terminal host) accept a link only from the host service, checked by the operating system (socket
   peer credentials, pipe access control), and trust what it sends. The host service reaches them only through the

@@ -51,7 +51,7 @@ Delivers: asked 2 (I57, I48) · Changes: `HostPairing.cs`, `PairingResponder.cs`
 - Build D2. A changed PairHello from the bound address gets PairRefused 2, as section 5 says.
 - Check: `HostPairingTests` and the Host and Core `a10_` tests pass
 
-### Phase 3: TCP accepts that keep failing
+### Phase 3: TCP accepts that keep failing (done)
 Delivers: asked 2 (T21) · Changes: `TcpStreamTransport.cs`, `StreamTransport.cs`, `HandshakeAdmission.cs`, `HostEndpoint.cs` (`Accept`), the simulated listener, the test listeners in `StreamEndpointTests.cs` and `TransportRaceTests.cs`, `TcpStreamTests.cs` · about 55 KB to read
 - Write `evidence/accept-limit.sh` in this plan's folder first: it publishes the agent, lowers its open-file limit while it runs, and measures as above. It fails today.
 - Test first, with a listening socket that was shut down: every accept fails with `InvalidArgument`, and the wait wakes at most 20 times in a second. Of ten datagrams, each sent just after a rest begins, at least one is received within 20 ms: a sleeping receive thread fails all ten, one late wake under load fails none.
@@ -124,3 +124,5 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, phase 1: the branch was made from `master` at 9982ec9, because `master` is the default branch.
 - Owner's files: docs/dforge/work/2026-12-22-0334-m1-m2-follow-ups/design.md
 - 2026-12-22, phase 2: `RefusalsAddNothing(HostsOwnKey)` is gone, since the row of `InvalidHellosLeaveTheWindowOpen` replaces it; the Host `a10_` own-key test has a new name that says what A10 now asks.
+- 2026-12-22, phase 3: `TryAccept` also returns nothing while the listener rests, because the endpoint calls it after every wake, so UDP traffic would otherwise repeat the failing accept. An error .NET has no name for counts as the listener's.
+- 2026-12-22, phase 3: before the change the evidence script measured 300 CPU ticks in 3 s at the limit (14 idle), no TCP line and 150 control lines; after it, 15 ticks and 3 TCP lines. `accept-limit.sh tcp` or `control` measures one half, and `AGENT=<path>` reuses a published agent.

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using Doment.Core;
@@ -545,6 +546,8 @@ public sealed partial class TransportRaceTests
             connection = observed;
             return true;
         }
+
+        public SocketError TakeFailure() => inner.TakeFailure();
 
         public TrafficClassStatus SetTrafficClass(int dscp) => inner.SetTrafficClass(dscp);
 

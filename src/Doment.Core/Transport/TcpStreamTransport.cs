@@ -8,8 +8,11 @@ namespace Doment.Core.Transport;
 public sealed class TcpStreamListener : IStreamListener
 {
     private const int Backlog = 64;
+    private const int RestMilliseconds = 100;
 
     private readonly Socket _socket;
+    private SocketError _failure;
+    private long _restUntil = long.MinValue;
     private volatile bool _disposed;
 
     private TcpStreamListener(Socket socket) => _socket = socket;
@@ -17,6 +20,10 @@ public sealed class TcpStreamListener : IStreamListener
     internal Socket Socket => _socket;
 
     internal bool Disposed => _disposed;
+
+    // After a failed accept the connection still waits, so the socket stays readable and a wait on it would return at
+    // once. The listener is left alone for a moment instead, and the receive thread goes on with everything else.
+    internal bool Resting => Stopwatch.GetTimestamp() < _restUntil;
 
     public SocketAddress LocalAddress => (_socket.LocalEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.Any, 0)).Serialize();
 
@@ -49,7 +56,7 @@ public sealed class TcpStreamListener : IStreamListener
     public bool TryAccept(out IStreamConnection? connection)
     {
         connection = null;
-        if (_disposed)
+        if (_disposed || Resting)
         {
             return false;
         }
@@ -62,7 +69,17 @@ public sealed class TcpStreamListener : IStreamListener
                 return false;
             }
 
-            accepted = _socket.Accept();
+            try
+            {
+                accepted = _socket.Accept();
+            }
+            catch (SocketException e) when (IsListenerFault(e.SocketErrorCode))
+            {
+                _failure = e.SocketErrorCode;
+                _restUntil = Stopwatch.GetTimestamp() + (RestMilliseconds * Stopwatch.Frequency / 1000);
+                return false;
+            }
+
             if (accepted.RemoteEndPoint is IPEndPoint peer)
             {
                 connection = new TcpStreamConnection(accepted, peer.Serialize());
@@ -78,6 +95,13 @@ public sealed class TcpStreamListener : IStreamListener
         return false;
     }
 
+    public SocketError TakeFailure()
+    {
+        SocketError failure = _failure;
+        _failure = SocketError.Success;
+        return failure;
+    }
+
     public TrafficClassStatus SetTrafficClass(int dscp) => TrafficClass.Mark(_socket, dscp);
 
     public void Dispose()
@@ -85,6 +109,22 @@ public sealed class TcpStreamListener : IStreamListener
         _disposed = true;
         _socket.Dispose();
     }
+
+    // The others come from the peer or its network, or from a call to make again: accept(2) names the network errors
+    // Linux passes on from the new connection.
+    private static bool IsListenerFault(SocketError error) =>
+        error
+            is not (
+                SocketError.WouldBlock
+                or SocketError.ConnectionAborted
+                or SocketError.Interrupted
+                or SocketError.NetworkDown
+                or SocketError.ProtocolOption
+                or SocketError.HostDown
+                or SocketError.HostUnreachable
+                or SocketError.OperationNotSupported
+                or SocketError.NetworkUnreachable
+            );
 }
 
 public sealed class TcpStreamConnection : IStreamConnection
@@ -367,7 +407,7 @@ public sealed class SocketReadiness : IReadinessWait
             _read.Clear();
             _write.Clear();
             _read.Add(_udp.Socket);
-            if (_listener is { Disposed: false })
+            if (_listener is { Disposed: false, Resting: false })
             {
                 _read.Add(_listener.Socket);
             }

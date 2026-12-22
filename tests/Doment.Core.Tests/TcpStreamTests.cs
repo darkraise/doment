@@ -310,6 +310,62 @@ public sealed class TcpStreamTests
     }
 
     [Fact]
+    public void FailingAcceptsRest()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux fails every accept of a shut down listening socket");
+        using var udp = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+        using var peer = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));
+        using TcpStreamListener listener = Listen();
+        var readiness = new SocketReadiness(udp, listener, () => []);
+        Assert.False(listener.TryAccept(out _));
+        Assert.Equal(SocketError.Success, listener.TakeFailure());
+        SocketOf(listener).Shutdown(SocketShutdown.Both);
+
+        int wakes = 0;
+        int failures = 0;
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < TimeSpan.FromSeconds(1))
+        {
+            wakes += readiness.Wait(TimeSpan.FromMilliseconds(100), CancellationToken.None) ? 1 : 0;
+            failures += AcceptFails() ? 1 : 0;
+        }
+        Assert.InRange(wakes, 1, 20);
+        Assert.InRange(failures, 1, 20);
+
+        // A rest that held up the thread would delay every datagram sent as it begins; a late wake delays one.
+        int prompt = 0;
+        var from = new SocketAddress(AddressFamily.InterNetwork);
+        for (int i = 0; i < 10; i++)
+        {
+            watch.Restart();
+            while (!AcceptFails())
+            {
+                Assert.True(watch.Elapsed < Generous, "no accept failed");
+                readiness.Wait(TimeSpan.FromMilliseconds(100), CancellationToken.None);
+            }
+
+            watch.Restart();
+            peer.Send(new byte[100], udp.LocalAddress);
+            while (!udp.TryReceive(new byte[1500], from, TimeSpan.Zero, out _))
+            {
+                Assert.True(watch.Elapsed < Generous, "the datagram did not arrive");
+                readiness.Wait(Generous, CancellationToken.None);
+                AcceptFails();
+            }
+            prompt += watch.ElapsedMilliseconds < 20 ? 1 : 0;
+        }
+        Assert.True(prompt > 0, "every datagram waited 20 ms or more");
+
+        bool AcceptFails()
+        {
+            Assert.False(listener.TryAccept(out _));
+            SocketError failure = listener.TakeFailure();
+            Assert.True(failure is SocketError.Success or SocketError.InvalidArgument, $"accept failed {failure}");
+            return failure != SocketError.Success;
+        }
+    }
+
+    [Fact]
     public void ClosedSocketsEndTheWait()
     {
         var udp = UdpDatagramSocket.Open(new IPEndPoint(IPAddress.Loopback, 0));

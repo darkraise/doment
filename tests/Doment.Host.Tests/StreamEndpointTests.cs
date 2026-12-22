@@ -305,6 +305,27 @@ public sealed class StreamEndpointTests
     }
 
     [Fact]
+    public void AcceptFailureLinesAreRateLimited()
+    {
+        var clock = new ManualClock();
+        using var rig = new Rig(clock: clock);
+
+        rig.Listener.Failures = 5;
+        // Asked again, the endpoint has written or held back the line of the last failure.
+        Assert.True(Wait(() => rig.Listener.Failures == 0, Generous), "the endpoint does not ask for failures");
+        int asked = rig.Listener.Asked;
+        Assert.True(Wait(() => rig.Listener.Asked > asked, Generous), "the endpoint stopped asking");
+        clock.WaitUntil(clock.Now + clock.Frequency, CancellationToken.None);
+        rig.Listener.Failures = 1;
+        rig.Host.Log.WaitLine(l => l.EndsWith(" held back)", StringComparison.Ordinal), Generous);
+
+        Assert.Equal(
+            ["tcp accept failed TooManyOpenSockets", "tcp accept failed TooManyOpenSockets (4 held back)"],
+            rig.Host.Log.Texts().Where(l => l.StartsWith("tcp accept ", StringComparison.Ordinal))
+        );
+    }
+
+    [Fact]
     public void SkipsOnFullBuffer()
     {
         using var rig = new Rig(clients: 2);
@@ -612,6 +633,19 @@ public sealed class StreamEndpointTests
     // Records the connections a listener hands out.
     private sealed class RecordingListener(IStreamListener inner, List<RecordedConnection> accepted) : IStreamListener
     {
+        private int _failures;
+        private int _asked;
+
+        // Failures not taken yet.
+        public int Failures
+        {
+            get => Volatile.Read(ref _failures);
+            set => Volatile.Write(ref _failures, value);
+        }
+
+        // How often the endpoint asked for a failure.
+        public int Asked => Volatile.Read(ref _asked);
+
         public SocketAddress LocalAddress => inner.LocalAddress;
 
         public bool TryAccept(out IStreamConnection? connection)
@@ -630,6 +664,18 @@ public sealed class StreamEndpointTests
 
             connection = recorded;
             return true;
+        }
+
+        public SocketError TakeFailure()
+        {
+            Interlocked.Increment(ref _asked);
+            if (Failures == 0)
+            {
+                return inner.TakeFailure();
+            }
+
+            Failures--;
+            return SocketError.TooManyOpenSockets;
         }
 
         public TrafficClassStatus SetTrafficClass(int dscp) => inner.SetTrafficClass(dscp);
@@ -666,12 +712,13 @@ public sealed class StreamEndpointTests
             }
 
             _socket = Datagrams.Open(HostAddress);
+            Listener = new RecordingListener(Streams.Listen(HostAddress), _accepted);
             Host = new MediaHost(
                 _socket,
                 new HostSecurity(_hostKey, DeviceName.FromText("host"), devices, null),
                 clock ?? SystemClock.Instance,
                 null,
-                new RecordingListener(Streams.Listen(HostAddress), _accepted),
+                Listener,
                 Datagrams.Readiness(_socket),
                 wrap
             );
@@ -682,6 +729,8 @@ public sealed class StreamEndpointTests
         public SimulatedStreamNetwork Streams { get; }
 
         public MediaHost Host { get; }
+
+        public RecordingListener Listener { get; }
 
         // The host ends of the connections the endpoint accepted, in order.
         public IReadOnlyList<RecordedConnection> Accepted

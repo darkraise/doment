@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Doment.Protocol.Media;
 
 namespace Doment.Core.Transport;
@@ -22,6 +23,10 @@ public interface IStreamListener : IDisposable
     SocketAddress LocalAddress { get; }
 
     bool TryAccept(out IStreamConnection? connection);
+
+    // Why accepting itself failed since the last call, as when no more files can be opened; Success when it did not.
+    // A connection that its peer gave up is not a failure of the listener.
+    SocketError TakeFailure();
 
     TrafficClassStatus SetTrafficClass(int dscp);
 }

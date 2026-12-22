@@ -57,9 +57,7 @@ internal sealed class HandshakeAdmission
     private readonly IMonotonicClock _clock;
     private readonly RetryTokens _tokens;
     private readonly HandshakeStartBucket _starts;
-    private readonly long[] _lineAt = new long[(int)HandshakeLine.Expired + 1];
-    private readonly long[] _heldBack = new long[(int)HandshakeLine.Expired + 1];
-    private readonly bool[] _lineWritten = new bool[(int)HandshakeLine.Expired + 1];
+    private readonly LineLimit[] _lines;
     private long _droppedWritten;
     private long _droppedLineAt;
 
@@ -68,6 +66,7 @@ internal sealed class HandshakeAdmission
         _clock = clock;
         _tokens = new RetryTokens(clock);
         _starts = new HandshakeStartBucket(clock.Frequency, clock.Now);
+        _lines = [new LineLimit(clock.Frequency), new LineLimit(clock.Frequency), new LineLimit(clock.Frequency)];
     }
 
     // A Retry takes no start from the bucket and no pending slot.
@@ -93,24 +92,7 @@ internal sealed class HandshakeAdmission
         return SecureWriter.WriteRetry(datagram, token);
     }
 
-    // At most one line per second per kind; heldBack is the number of lines of that kind held since the last one.
-    public bool TakeLine(HandshakeLine kind, out long heldBack)
-    {
-        int k = (int)kind;
-        long now = _clock.Now;
-        if (_lineWritten[k] && now - _lineAt[k] < _clock.Frequency)
-        {
-            _heldBack[k]++;
-            heldBack = 0;
-            return false;
-        }
-
-        heldBack = _heldBack[k];
-        _heldBack[k] = 0;
-        _lineWritten[k] = true;
-        _lineAt[k] = now;
-        return true;
-    }
+    public bool TakeLine(HandshakeLine kind, out long heldBack) => _lines[(int)kind].Take(_clock.Now, out heldBack);
 
     // True at most once per second, and only when the count has risen since the last line.
     public bool TakeDroppedLine(long dropped)
