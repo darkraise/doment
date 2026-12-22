@@ -511,7 +511,7 @@ C5_GROUP="ci-\${{ github.event_name }}-\${{ github.ref }}\${{ github.ref == 'ref
 C5_MATRIX='        suite: [check, acceptance-repo, acceptance-fixtures]
         include:
           - suite: check
-            runner: [self-hosted, doment-linux]
+            runner: [self-hosted, linux, x64]
           - suite: acceptance-repo
             runner: ubuntu-24.04
           - suite: acceptance-fixtures

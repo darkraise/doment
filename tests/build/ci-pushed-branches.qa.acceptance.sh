@@ -165,7 +165,7 @@ elif mode == 'runs-on-uses':
             runners = {e.get('suite'): e.get('runner') for e in matrix.get('include') or []}
             if sorted(runners) != sorted(matrix.get('suite') or []): fail('%s: job %s has runners for %r' % (name, jn, sorted(runners)))
             for suite, ro in runners.items():
-                want = ['self-hosted', 'doment-linux'] if suite == 'check' else 'ubuntu-24.04'
+                want = ['self-hosted', 'linux', 'x64'] if suite == 'check' else 'ubuntu-24.04'
                 if ro != want: fail('%s: %s runs on %r, expected %r' % (name, suite, ro, want))
         n = 0
         for k, v in walk(w):
@@ -392,8 +392,8 @@ t_A1() {
     checked=$((checked + 1))
     n=$(jq -r 'length' <<<"$jobs")
     layout_is "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "jobs of push run $id"
-    # Runs from before the acceptance jobs moved to GitHub's machines have every job on the pool.
-    eq "$(jq -r 'map(select((.labels | index("self-hosted")) and (.labels | index("doment-linux")) or
+    # Runs from before the acceptance jobs moved to GitHub's machines have every job on the pool, by its old label.
+    eq "$(jq -r 'map(select((.labels == ["self-hosted", "linux", "x64"]) or (.labels == ["self-hosted", "doment-linux"]) or
       (.name != "check" and (.labels | index("ubuntu-24.04"))))) | length' <<<"$jobs")" "$n" "jobs of run $id on their runners"
     eq "$(jq -r 'map(select(.runner_name != null and .runner_name != "")) | length' <<<"$jobs")" "$n" "jobs of run $id that a runner took"
   done
@@ -939,7 +939,7 @@ EOF
 # ---------------------------------------------------------------------------
 
 declare -A DESC=(
-  [A1]="a push of any branch runs check on doment-linux and the acceptance jobs on doment-linux or ubuntu-24.04" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
+  [A1]="a push of any branch runs check on the ghr pool and the acceptance jobs on the pool or ubuntu-24.04" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
   [A3]="framework checked out at the pin without LFS objects, strict pin" [A4]="ci.sh acceptance runs the ten scripts, each, and fails when any failed"
   [A5]="DOMENT_GATE_PIN_ON_MASTER=1 makes the gate check ancestry on any branch or detached HEAD" [A6]="DOMENT_CI_PIN_ON_MASTER for master pushes and pull requests only"
   [A7]="on: allowlist and the fork pull request condition" [A8]="one runner per matrix entry, every action at a full SHA"

@@ -974,8 +974,11 @@ section records the shape.
 
 ### Runners
 
-The matrix names each entry's runner, so moving a job is one line. `check` runs on `[self-hosted, doment-linux]`, a
-ghr pool on the owner's hosts: it holds the tests with real-time bounds, and its timing step reports on those hosts.
+The matrix names each entry's runner, so moving a job is one line. `check` runs on `[self-hosted, linux, x64]`, the
+labels every ghr runner has, on the owner's hosts: it holds the tests with real-time bounds, and its timing step reports
+on those hosts. No label of doment's own is used, because ghr would need it set for the repository, and it skips a job
+whose labels it does not all have without a log line. ghr registers its runners for one repository each, so these labels
+still reach only doment's.
 `acceptance-repo` and `acceptance-fixtures` run on GitHub's `ubuntu-24.04`, which is free for a public repository. A
 full `acceptance-repo` run repeats the whole build and test suite, so the code is tested on both kinds of runner.
 

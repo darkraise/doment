@@ -8,7 +8,8 @@
 1. **Where the jobs run.** Asked: the ghr homelab pool with doment added, GitHub-hosted `ubuntu-latest`, or ghr with
    a hosted fallback. Answer: **"Ghr pool, label doment-linux"**. Changed by the owner on 2026-12-22, with the
    repository public: both kinds. `check` stays on the pool; the two acceptance jobs run on GitHub's `ubuntu-24.04`,
-   where a workflow step installs `ffmpeg` and `zlib1g-dev` and allows unprivileged user namespaces.
+   where a workflow step installs `ffmpeg` and `zlib1g-dev` and allows unprivileged user namespaces. The same day the
+   owner dropped the label `doment-linux`: `check` asks for `self-hosted`, `linux` and `x64`, which every ghr runner has.
 2. **Credential for the private framework.** Asked: a deploy key, a fine-grained personal access token, or a GitHub
    App token. Answer: **"Deploy key (Recommended)"**.
 3. **Triggers.** Asked: push plus same-repository pull requests, or push only. Answer: **"push + same-repo PRs
@@ -87,7 +88,7 @@ The job's `if:` is
 `github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`. It skips
 a fork's pull request only while the fork leaves the workflow file alone: a `pull_request` run uses the workflow from
 the pull request's merge commit, so a fork can remove the condition or add a workflow of its own for
-`[self-hosted, doment-linux]`. Two independent controls outside the workflow keep fork code off the homelab host:
+`[self-hosted, linux, x64]`. Two independent controls outside the workflow keep fork code off the homelab host:
 ghr's job-started hook refuses every `pull_request`, `pull_request_review`, `pull_request_review_comment`,
 `pull_request_target` and `workflow_run` job whose head repository is not the served one, killing the runner's worker
 before any step and failing closed on an unreadable payload (`ghr/hooks/job-started.sh`; it has no switch); and the
@@ -203,7 +204,7 @@ main only), so local runs on feature branches behave as today.
 
 Each is a one-time step done by the owner, or by the session with the owner's consent at the spec review:
 
-1. ghr: serve `darkraise/doment` with `allow_public` set, in a pool labelled `doment-linux` of at least three concurrent
+1. ghr: serve `darkraise/doment` with `allow_public` set, with no label of its own (amended 2026-12-22, decision 1) and at least three concurrent
    runners (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md), with `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `util-linux` and `openssh-client` in its managed apt packages.
 2. Deploy key: an ed25519 key pair generated into a temporary directory; the public half added to
    `darkraise-framework` as a read-only deploy key, the private half piped into
@@ -248,14 +249,14 @@ Each is a one-time step done by the owner, or by the session with the owner's co
 
 ## Acceptance
 
-A1. [test, high] A push of any branch to `darkraise/doment` starts the `CI` workflow, with `check` on a runner labelled `self-hosted` and `doment-linux`, and `acceptance-repo` and `acceptance-fixtures` on `ubuntu-24.04` (amended 2026-12-22, decision 1); a push to master runs every acceptance script and a push to another branch the quick scope (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
+A1. [test, high] A push of any branch to `darkraise/doment` starts the `CI` workflow, with `check` on a runner labelled `self-hosted`, `linux` and `x64`, and `acceptance-repo` and `acceptance-fixtures` on `ubuntu-24.04` (amended 2026-12-22, decision 1); a push to master runs every acceptance script and a push to another branch the quick scope (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A2. [test, high] The `check` job runs with the SDK `global.json` names (`dotnet --version` prints 10.0.404), restores the local tools, runs all four steps of `build/check.sh` and then `build/gate.sh`, and fails when either exits non-zero.
 A3. [test, high] Both jobs check out the framework at the commit in `build/darkraise-framework.pin` into `external/darkraise-framework`, with no LFS object under its `.git/lfs/objects`, and the build runs with `FrameworkPinStrict=true`.
 A4. [test, high] `build/ci.sh acceptance` runs the eight scripts `repository-build.acceptance.sh`, `repository-build-nativeaot.acceptance.sh`, `run.sh`, `architecture-decisions.acceptance.sh`, `ci-pushed-branches.acceptance.sh`, `gates-declared.acceptance.sh`, `walking-skeleton.acceptance.sh` and `measurement-harness.acceptance.sh` under `tests/build/`, runs each even when an earlier one failed (shown locally with failing stand-in suites), and fails when any failed (amended by docs/dforge/specs/2026-12-01-ci-acceptance-speed-design.md).
 A5. [test, neg, high] With `DOMENT_GATE_PIN_ON_MASTER=1`, the gate fails with DOMENT005 on a pin that is not an ancestor of the framework's `origin/master`, on a feature branch and on a detached HEAD; without it, on a branch other than master or main, the same pin does not fail the gate.
 A6. [test, high] The workflow passes `DOMENT_CI_PIN_ON_MASTER=1` exactly for a push to master and a pull request into master, and the `check` log prints `ci: gate DOMENT_GATE_PIN_ON_MASTER=<value>`.
 A7. [test, neg, high] Every workflow's `on:` declares only `push`, `pull_request` and `workflow_dispatch`, and a pull request from a fork that leaves the workflow unchanged has its job skipped by the job condition.
-A8. [test, neg, high] Every matrix entry names its runner, `[self-hosted, doment-linux]` for `check` and `ubuntu-24.04` for the other two (amended 2026-12-22, decision 1), and every `uses:` names an `actions/*` action at a full 40-character commit SHA.
+A8. [test, neg, high] Every matrix entry names its runner, `[self-hosted, linux, x64]` for `check` and `ubuntu-24.04` for the other two (amended 2026-12-22, decision 1), and every `uses:` names an `actions/*` action at a full 40-character commit SHA.
 A9. [test, neg, high] The secret `DARKRAISE_FRAMEWORK_DEPLOY_KEY` is referenced by the framework checkout step only; after that step `build/ci.sh verify` finds no `core.sshCommand` and no private key under `RUNNER_TEMP` (and fails on a stand-in that has either); the workflow grants `contents: read` and nothing else.
 A10. [test, high] A pushed branch whose pin is not in the framework's remote fails at the framework checkout, with an error annotation naming the pin and saying to push the framework commit, check the secret or check outbound SSH.
 A11. [test, high] `build/ci.sh verify` fails, before any build, with an error annotation naming the package, when `clang`, `zlib.h`, `jq`, `file`, `ps` or `pgrep` is missing (shown locally with stand-in `PATH` and include directory).
