@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.Cryptography;
 using Doment.Core.Security;
 using Doment.Protocol.Secure;
@@ -36,6 +37,24 @@ public sealed class RecordLayerTests
         direction.Discard();
 
         Assert.Throws<ObjectDisposedException>(() => direction.NewSealer());
+    }
+
+    // Two threads that share a sealer can hand it their packet numbers in the wrong order around an epoch's end.
+    [Fact]
+    public void SealerRefusesAnEarlierEpoch()
+    {
+        RecordDirection direction = RecordDirection.Create(Secret, EpochPackets);
+        using RecordSealer sealer = direction.NewSealer();
+        var datagram = new byte[HeaderBytes + 5 + TagBytes];
+        sealer.Seal(7, "hello"u8, datagram);
+        FieldInfo last = typeof(RecordDirection).GetField("lastTaken", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        last.SetValue(direction, EpochPackets - 2);
+        var refused = new byte[datagram.Length];
+
+        Assert.Throws<InvalidOperationException>(() => sealer.Seal(7, "hello"u8, refused));
+
+        Assert.All(refused, b => Assert.Equal(0, b));
+        Assert.Equal(datagram.Length, sealer.Seal(7, "hello"u8, datagram));
     }
 
     [Fact]

@@ -54,6 +54,29 @@ public sealed class PairedListFileTests : IDisposable
         Assert.Empty(OpenOk(AgentList, AgentLock, null).Entries);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThrowingSyncIsNotDurable(bool ioFailure)
+    {
+        SkipOnWindows();
+        string path = Path.Combine(StateDir, AgentList);
+        PairedListFile list = OpenOk(
+            AgentList,
+            AgentLock,
+            _ => throw (ioFailure ? new IOException("scripted") : new InvalidOperationException("scripted"))
+        );
+        PairedEntry laptop = Entry("laptop", null);
+
+        Assert.Equal(new KeyStoreResult(KeyStoreStatus.Ok, path, "scripted"), list.Put(laptop));
+        AssertEntries([laptop], list.Entries);
+        AssertEntries([laptop], OpenOk(AgentList, AgentLock, null).Entries);
+
+        Assert.Equal(new KeyStoreResult(KeyStoreStatus.Failed, path, "scripted"), list.Remove(laptop.Id));
+        Assert.Empty(list.Entries);
+        Assert.Empty(OpenOk(AgentList, AgentLock, null).Entries);
+    }
+
     [Fact]
     public void PutRefusesAnEntryOpenWouldRefuse()
     {

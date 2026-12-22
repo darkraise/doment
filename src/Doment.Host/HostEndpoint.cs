@@ -16,6 +16,11 @@ namespace Doment.Host;
 
 // Every session runs over a sealed connection: the receive thread answers handshakes, opens each
 // sealed datagram, has the router authorise its plaintext and dispatches what the router handled.
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Design",
+    "CA1001",
+    Justification = "Run disposes the admission, and with it the retry key, before it returns."
+)]
 public sealed class HostEndpoint
 {
     // How often the receive loop wakes with no datagram, to apply the session's timed rules.
@@ -162,6 +167,7 @@ public sealed class HostEndpoint
         }
         finally
         {
+            _admission.Dispose();
             DisposeStreams();
             _socket.Dispose();
         }

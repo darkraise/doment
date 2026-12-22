@@ -6,11 +6,12 @@ using Doment.Protocol.Secure;
 
 namespace Doment.Core.Security;
 
-public sealed class RetryTokens(IMonotonicClock clock)
+public sealed class RetryTokens(IMonotonicClock clock) : IDisposable
 {
     private const int IntervalSeconds = 10;
 
     private readonly byte[] key = RandomNumberGenerator.GetBytes(HMACSHA256.HashSizeInBytes);
+    private bool disposed;
 
     public void Write(SocketAddress from, Span<byte> token)
     {
@@ -36,10 +37,17 @@ public sealed class RetryTokens(IMonotonicClock clock)
         return current | previous;
     }
 
+    public void Dispose()
+    {
+        disposed = true;
+        CryptographicOperations.ZeroMemory(key);
+    }
+
     private long Interval() => clock.Now / (IntervalSeconds * clock.Frequency);
 
     private void Compute(SocketAddress from, long interval, Span<byte> token)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         ReadOnlySpan<byte> address = from.Buffer.Span[..from.Size];
         Span<byte> data = stackalloc byte[address.Length + sizeof(long)];
         address.CopyTo(data);

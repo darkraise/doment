@@ -86,9 +86,15 @@ public sealed class RecordSealer : IDisposable
         CryptographicOperations.ZeroMemory(secret);
     }
 
-    // One sealer serves one thread, whose packet numbers only grow, so its epoch never moves back.
+    // One sealer serves one thread, whose packet numbers only grow. An earlier epoch means that two threads share the
+    // sealer, and the key of that epoch is gone.
     private void MoveTo(ulong packetEpoch)
     {
+        if (packetEpoch < epoch)
+        {
+            throw new InvalidOperationException("the packet number is of an earlier epoch than the sealer's");
+        }
+
         while (epoch < packetEpoch)
         {
             KeySchedule.NextEpoch(secret);

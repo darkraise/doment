@@ -30,6 +30,8 @@ public sealed class HostHandshake : IDisposable
     private readonly HandshakeSecrets secrets;
     private SessionKeys? keys;
     private bool finished;
+    private bool refused;
+    private bool disposed;
 
     private HostHandshake(uint connectionId, byte[] clientHello, byte[] hostHello, HandshakeSecrets secrets)
     {
@@ -170,8 +172,16 @@ public sealed class HostHandshake : IDisposable
         return HandshakeStatus.Ok;
     }
 
+    // Once per handshake: every refusal has the same key and nonce.
     public int WriteRefused(byte reason, Span<byte> datagram)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (refused)
+        {
+            throw new InvalidOperationException("the refusal was already written");
+        }
+
+        refused = true;
         int head = SecureWriter.WriteConnectionHead(datagram, SecureType.HandshakeRefused, connectionId);
         Span<byte> plaintext = [reason];
         int length = head + 1 + SecureLimits.TagBytes;
@@ -188,6 +198,7 @@ public sealed class HostHandshake : IDisposable
 
     public void Dispose()
     {
+        disposed = true;
         secrets.Dispose();
         keys?.Dispose();
     }

@@ -156,7 +156,7 @@ public sealed class PairedListFile : IPairedDeviceStore
             Write(temporary, next);
             File.Move(temporary, path, overwrite: true);
             entries = next;
-            return renamed?.Invoke(directory) is { } notDurable
+            return NotDurable() is { } notDurable
                 ? new(failUnsynced ? KeyStoreStatus.Failed : KeyStoreStatus.Ok, path, notDurable)
                 : new(KeyStoreStatus.Ok, null, null);
         }
@@ -168,6 +168,21 @@ public sealed class PairedListFile : IPairedDeviceStore
         finally
         {
             held?.Dispose();
+        }
+    }
+
+    // The list is already in place, so a callback that throws is one more cause for the change not to be durable.
+    private string? NotDurable()
+    {
+        try
+        {
+            return renamed?.Invoke(directory);
+        }
+#pragma warning disable CA1031 // Whatever the callback throws, the change is made.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            return e.Message;
         }
     }
 

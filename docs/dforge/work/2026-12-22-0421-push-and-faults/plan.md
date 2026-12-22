@@ -71,7 +71,7 @@ Delivers: asked 2 (W6) · Changes: `MediaWorker.cs`, `InProcessWorkerLink.cs`, `
 - `ClientSessionTests` gets a StreamEnd with reason 6, reported as `failed`; reason 9 stays rejected.
 - Check: `MediaWorkerTests`, `HostEndpointTests`, `ClientSessionTests` and all of `Doment.Protocol.Tests` pass
 
-### Phase 6: State directory, key file and guards
+### Phase 6: State directory, key file and guards (done)
 Delivers: asked 2 (I40, I42, I43, I44, I45, I47, I51, I52, I69; I60) · Changes: `StateDirectory.cs`, `EcdsaDeviceKey.cs`, `RecordDirection.cs`, `HostHandshake.cs`, `RetryTokens.cs`, `HandshakeAdmission.cs`, `HostEndpoint.cs` (its stop), `PairedListFile.cs`, `PolicyDecisionPoint.cs`, `ClientSession.cs`, their tests, the four callers of `Resolve`, the state directory text in the identity spec and `docs/architecture.md` · about 60 KB to read
 - `Prepare` always creates, then always checks the mode; an internal overload takes the create step, so a test can let another process win. That test and the sealer's reach internal members by reflection, as `TcpStreamTests` does, because no project under `src/` opens its internals to tests. A key file holds only the key block and white space.
 - `Resolve` ignores a relative `XDG_DATA_HOME`, and the command says so on standard error: a host that used one would otherwise get a new identity without a word. The "neither is set" messages say "no absolute XDG_DATA_HOME".
@@ -129,3 +129,5 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, phase 4: a refused attempt met a closed socket only on some runs, so `FifthConnection` now makes one while all four connections are open; without `TrySend` it failed three times of three.
 - 2026-12-22, phase 4: a connection joins the list once its thread has started, so a failing start leaves nothing to take off it.
 - 2026-12-22, phase 5: a disposal that throws ends the stream as `failed` even when every frame was sent, so a defect there is not hidden behind `done`. The host's line is `worker failed <exception with its stack, on one line>`, for a failed start as well.
+- 2026-12-22, phase 6: `StateDirectory.Resolve` takes the standard error writer and writes both of its lines itself, so the four commands no longer repeat the message. The mode of a new directory is checked too, so a file system that cannot hold mode 0700 is refused at the first run and not at the second.
+- 2026-12-22, phase 6: `HostEndpoint` suppresses CA1001 as `MediaClient` does, because `Run` disposes the admission that holds the retry key.

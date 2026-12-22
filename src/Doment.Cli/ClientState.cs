@@ -27,10 +27,9 @@ internal sealed class ClientState : IDisposable
     public static int Open(string? option, bool withKey, TextWriter stderr, out ClientState? state)
     {
         state = null;
-        string? directory = StateDirectory.Resolve(option, "client", Environment.GetEnvironmentVariable);
+        string? directory = StateDirectory.Resolve(option, "client", Environment.GetEnvironmentVariable, stderr);
         if (directory is null)
         {
-            stderr.Write("state directory: neither XDG_DATA_HOME nor HOME is set; pass --state-dir\n");
             return StateError;
         }
 

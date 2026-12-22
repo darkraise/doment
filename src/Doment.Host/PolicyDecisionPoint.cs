@@ -24,7 +24,9 @@ public enum Decision
 // The host's only authorisation. Used only from the receive thread.
 public sealed class PolicyDecisionPoint(Func<DeviceId, Channel, bool> capabilities, IEnumerable<DeviceId> paired)
 {
-    private readonly HashSet<DeviceId> paired = [.. paired];
+    private readonly Func<DeviceId, Channel, bool> capabilities =
+        capabilities ?? throw new ArgumentNullException(nameof(capabilities));
+    private readonly HashSet<DeviceId> paired = [.. paired ?? throw new ArgumentNullException(nameof(paired))];
 
     public static Func<DeviceId, Channel, bool> AllChannels { get; } = static (_, _) => true;
 

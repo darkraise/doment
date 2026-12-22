@@ -48,7 +48,7 @@ internal sealed class HandshakeStartBucket(long frequency, long now)
 
 // The receive thread's limits on new handshakes, and the rate of the handshake log lines. "Source" is the address with
 // its port.
-internal sealed class HandshakeAdmission
+internal sealed class HandshakeAdmission : IDisposable
 {
     private const int MaxPending = 64;
     private const int MaxPendingPerSource = 4;
@@ -107,4 +107,7 @@ internal sealed class HandshakeAdmission
         _droppedLineAt = now;
         return true;
     }
+
+    // Clears the retry key.
+    public void Dispose() => _tokens.Dispose();
 }

@@ -51,7 +51,12 @@ public sealed class EcdsaDeviceKey : IDeviceKey
     public static KeyStoreStatus FromPem(ReadOnlySpan<char> pem, out EcdsaDeviceKey? key)
     {
         key = null;
-        if (!PemEncoding.TryFind(pem, out PemFields fields) || !pem[fields.Label].SequenceEqual(PemLabel))
+        if (
+            !PemEncoding.TryFind(pem, out PemFields fields)
+            || !pem[fields.Label].SequenceEqual(PemLabel)
+            || !pem[..fields.Location.Start].IsWhiteSpace()
+            || !pem[fields.Location.End..].IsWhiteSpace()
+        )
         {
             return KeyStoreStatus.Corrupt;
         }

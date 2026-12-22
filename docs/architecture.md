@@ -762,8 +762,9 @@ Its commands run in release builds since Media transport, `--yes` excepted.
   first 16 in groups of four. `KeyFileStore` keeps `device-key.pem` (PKCS#8, mode 0600, written to a temporary file
   and moved into place) in a 0700 state directory, refuses (`Exposed`) a directory or key with any group or other
   permission bit and never replaces a corrupt or exposed key; secrets live in arrays that are cleared, never in a
-  `string`. The state directory is `--state-dir`, else `$XDG_DATA_HOME/doment/agent` or `.../client`, with
-  `$HOME/.local/share` when `XDG_DATA_HOME` is unset; agent and client have separate identities.
+  `string`. The key file holds only the key block and white space; anything else is `Corrupt`. The state directory is
+  `--state-dir`, else `$XDG_DATA_HOME/doment/agent` or `.../client`, with `$HOME/.local/share` when `XDG_DATA_HOME` is
+  unset or relative, the latter with a line on standard error; agent and client have separate identities.
 - **Pairing** (R15, types 30 to 36). Numeric comparison with a commitment: the host commits to its nonce before it
   sees the client's, so a man in the middle matches the two codes with probability 10^-6 per attempt. Ephemeral P-256
   key agreement, signatures over the transcript sealed under pairing keys, every host reply cached and resent for a

@@ -30,6 +30,7 @@ public sealed class ClientSession(
     ClientSecurity security
 )
 {
+    private readonly ClientSecurity _security = security ?? throw new ArgumentNullException(nameof(security));
     private readonly MediaPath _media = new(requested, sink, decoders, presenters, present, clock);
     private MediaClient? _mediaClient;
 
@@ -62,13 +63,15 @@ public sealed class ClientSession(
     // Read after Run returns: HostHellos that did not open or came after the accepted one.
     public long HostHellosDropped => _mediaClient?.HostHellosDropped ?? 0;
 
-    // Read after Run returns: datagrams after the handshake that did not open, were replayed or were not Sealed.
+    // Read after Run returns: datagrams after the handshake that did not open, were replayed or were not Sealed, and
+    // opened ones whose message a host does not send or the client ignores, such as a Denied for a channel other than
+    // video.
     public long SealedDropped => _mediaClient?.SealedDropped ?? 0;
 
     // The socket stays open: it belongs to the caller.
     public ClientResult Run(CancellationToken interrupt)
     {
-        var client = new MediaClient(socket, host, requested, _media, present, clock, timeout, security)
+        var client = new MediaClient(socket, host, requested, _media, present, clock, timeout, _security)
         {
             Transport = Transport,
             OpenTcp = OpenTcp,

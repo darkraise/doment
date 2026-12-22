@@ -47,6 +47,30 @@ public sealed class EcdsaDeviceKeyTests
         Assert.Null(other);
     }
 
+    [Theory]
+    [InlineData("", "", KeyStoreStatus.Ok)]
+    [InlineData(" \r\n\t", "\n\n ", KeyStoreStatus.Ok)]
+    [InlineData("a note\n", "", KeyStoreStatus.Corrupt)]
+    [InlineData("", "\na note", KeyStoreStatus.Corrupt)]
+    [InlineData("", "\n\0", KeyStoreStatus.Corrupt)]
+    public void OnlyTheKeyBlock(string before, string after, KeyStoreStatus expected)
+    {
+        using EcdsaDeviceKey key = EcdsaDeviceKey.Generate();
+        var pem = new char[1024];
+        Assert.True(key.TryWritePem(pem, out int written));
+        string block = new(pem, 0, written);
+
+        Assert.Equal(expected, EcdsaDeviceKey.FromPem(before + block + after, out EcdsaDeviceKey? read));
+
+        using (read)
+        {
+            Assert.Equal(expected == KeyStoreStatus.Ok ? key.Id : null, read?.Id);
+        }
+
+        Assert.Equal(KeyStoreStatus.Corrupt, EcdsaDeviceKey.FromPem(block + "\n" + block, out EcdsaDeviceKey? second));
+        Assert.Null(second);
+    }
+
     [Fact]
     public void ScalarJustBelowTheOrderIsAKey()
     {

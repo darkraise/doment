@@ -368,6 +368,31 @@ public sealed class ClientSessionTests
     }
 
     [Fact]
+    public void NullSecurityThrows()
+    {
+        var media = new SimulatedMedia(Three);
+        var network = new SimulatedDatagramNetwork();
+        using IDatagramSocket socket = network.Open(new IPEndPoint(IPAddress.Parse("10.0.0.9"), 40000));
+
+        ArgumentNullException thrown = Assert.Throws<ArgumentNullException>(() =>
+            new ClientSession(
+                socket,
+                new IPEndPoint(IPAddress.Parse("10.0.0.1"), 7000),
+                Three,
+                new VerifyingSink(SinkChecks.Integrity),
+                media.Decoder,
+                media.Presenter,
+                media.Options,
+                SystemClock.Instance,
+                Generous,
+                null!
+            )
+        );
+
+        Assert.Equal("security", thrown.ParamName);
+    }
+
+    [Fact]
     public void FailedEndIsReported()
     {
         using var pair = new ScriptedPair(Three);

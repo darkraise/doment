@@ -87,6 +87,24 @@ public sealed partial class AgentStateProcessTests(SimulationBuild build) : IDis
         Assert.Equal(before, Snapshot(state));
     }
 
+    // A host that used the relative path would get a new identity in every directory it is started from.
+    [Fact]
+    public void RelativeDataHomeIsReported()
+    {
+        string relative = "doment-relative-" + Path.GetFileName(_root);
+
+        ProcessResult result = SimulationBuild.Run(
+            "env",
+            ["XDG_DATA_HOME=" + relative, "HOME=" + _root, "doment-agent", "devices"],
+            Generous
+        );
+
+        Assert.True(result.ExitCode == 0, $"exit {result.ExitCode}: {result.Error}");
+        Assert.Equal($"state directory: ignored XDG_DATA_HOME, which is not an absolute path: {relative}\n", result.Error);
+        Assert.True(Directory.Exists(Path.Combine(_root, ".local", "share", "doment", "agent")), "no directory under HOME");
+        Assert.False(Directory.Exists(relative), "the relative directory was made");
+    }
+
     // pair and devices trust what listens on control.sock, so they refuse a directory where others could plant it.
     [Theory]
     [InlineData("pair")]

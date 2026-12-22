@@ -23,10 +23,9 @@ internal static class DevicesCommand
             return 2;
         }
 
-        string? directory = StateDirectory.Resolve(stateOption, "agent", Environment.GetEnvironmentVariable);
+        string? directory = StateDirectory.Resolve(stateOption, "agent", Environment.GetEnvironmentVariable, stderr);
         if (directory is null)
         {
-            stderr.Write("state directory: neither XDG_DATA_HOME nor HOME is set; pass --state-dir\n");
             return StateError;
         }
 

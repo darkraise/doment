@@ -215,6 +215,30 @@ public sealed class HandshakeTests
         }
     }
 
+    // The refusal key has one nonce, so a second refusal would use it twice.
+    [Fact]
+    public void RefusalIsWrittenOnce()
+    {
+        IDeviceKey hostKey = Key(1);
+        using var client = new ClientHandshake(Key(2), hostKey.PublicKey);
+        byte[] hello = WriteHello(client, default);
+        var refused = new byte[Buffer];
+
+        StartHost(hostKey, hello, 9, out HostHandshake host);
+        using (host)
+        {
+            Assert.Equal(25, host.WriteRefused(1, refused));
+            Array.Clear(refused);
+            Assert.Throws<InvalidOperationException>(() => host.WriteRefused(2, refused));
+        }
+
+        StartHost(hostKey, hello, 10, out HostHandshake disposed);
+        disposed.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => disposed.WriteRefused(1, refused));
+
+        Assert.All(refused, b => Assert.Equal(0, b));
+    }
+
     [Fact]
     public void TokenVariantsShareKeys()
     {

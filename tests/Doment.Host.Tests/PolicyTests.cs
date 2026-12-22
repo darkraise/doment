@@ -13,6 +13,19 @@ public sealed class PolicyTests
     public static TheoryData<Channel> RoutedChannels =>
         [.. MessageRouter.EntryPoints.Values.Concat(MessageRouter.RecordEntryPoints.Values).Distinct().Order()];
 
+    [Fact]
+    public void NullCapabilitiesThrow()
+    {
+        Assert.Equal(
+            "capabilities",
+            Assert.Throws<ArgumentNullException>(() => new PolicyDecisionPoint(null!, [Device])).ParamName
+        );
+        Assert.Equal(
+            "paired",
+            Assert.Throws<ArgumentNullException>(() => new PolicyDecisionPoint(PolicyDecisionPoint.AllChannels, null!)).ParamName
+        );
+    }
+
     [Theory]
     [MemberData(nameof(RoutedChannels))]
     public void RefusedChannelIsNotHandled(Channel refused)

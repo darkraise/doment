@@ -169,16 +169,19 @@ case.
   agent fsyncs the state directory after creating the key file (`DirectorySync`), so a power loss after a first
   pairing cannot change the host's identity.
 - An existing `device-key.pem` with any group or other permission bit gives `Exposed`; one that is not a PEM P-256
-  private key gives `Corrupt`. A corrupt or exposed key is never replaced: the message says that deleting the file
-  creates a new identity, after which every paired device must pair again.
+  private key, or holds anything but white space around the key block, gives `Corrupt`. A corrupt or exposed key is
+  never replaced: the message says that deleting the file creates a new identity, after which every paired device must
+  pair again.
 - File ownership is not checked: .NET has no portable API that reports a file's owner, so the 0700 directory is the
   guard. In this epic every command runs as the invoking user; the M4 epic that fixes the Linux service account adds
   an owner check through `Doment.Platform.Linux` (section 14).
 
 **State directory.** Each command takes `--state-dir <dir>`. The default is `$XDG_DATA_HOME/doment/agent` for the
-agent and `$XDG_DATA_HOME/doment/client` for the client, with `$HOME/.local/share` when `XDG_DATA_HOME` is unset; with
-neither set the command fails with the state error of its command and says to pass `--state-dir`. The agent and the
-client on one machine have separate identities. The M4 systemd unit passes its own directory. Every test, bench
+agent and `$XDG_DATA_HOME/doment/client` for the client, with `$HOME/.local/share` when `XDG_DATA_HOME` is unset or not
+an absolute path; a relative value is ignored with a line on standard error. With no absolute `XDG_DATA_HOME` and no
+`HOME` the command fails with the state error of its command and says to pass `--state-dir`. The mode of the directory
+is checked after its creation too, so one that another process made meanwhile with wider access is refused. The agent
+and the client on one machine have separate identities. The M4 systemd unit passes its own directory. Every test, bench
 scenario and harness node passes a `--state-dir` of its own (section 12), so no test reads or writes the defaults.
 
 **Simulated store.** `SimulatedKeyStore` keeps the key in memory, can be seeded for repeatable keys, can be told to

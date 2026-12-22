@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using Doment.Core.Seams;
 
 namespace Doment.Core.Security;
@@ -16,9 +17,10 @@ public static class StateDirectory
 
     private static readonly TimeSpan LockInterval = TimeSpan.FromMilliseconds(50);
 
-    public static string? Resolve(string? option, string leaf, Func<string, string?> environment)
+    public static string? Resolve(string? option, string leaf, Func<string, string?> environment, TextWriter stderr)
     {
         ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(stderr);
         if (option is not null)
         {
             return option;
@@ -27,28 +29,37 @@ public static class StateDirectory
         string? data = environment("XDG_DATA_HOME");
         if (!string.IsNullOrEmpty(data))
         {
-            return Path.Combine(data, "doment", leaf);
+            if (Path.IsPathFullyQualified(data))
+            {
+                return Path.Combine(data, "doment", leaf);
+            }
+
+            // The XDG base directory specification has a relative value ignored.
+            stderr.Write($"state directory: ignored XDG_DATA_HOME, which is not an absolute path: {data}\n");
         }
 
         string? home = environment("HOME");
-        return string.IsNullOrEmpty(home) ? null : Path.Combine(home, ".local", "share", "doment", leaf);
-    }
-
-    public static KeyStoreResult Prepare(string directory)
-    {
-        if (OperatingSystem.IsWindows())
+        if (string.IsNullOrEmpty(home))
         {
-            return new(KeyStoreStatus.Unavailable, directory, "the state directory needs Unix file modes");
+            stderr.Write("state directory: no absolute XDG_DATA_HOME and no HOME; pass --state-dir\n");
+            return null;
         }
 
+        return Path.Combine(home, ".local", "share", "doment", leaf);
+    }
+
+    public static KeyStoreResult Prepare(string directory) =>
+        OperatingSystem.IsWindows()
+            ? new(KeyStoreStatus.Unavailable, directory, "the state directory needs Unix file modes")
+            : Prepare(directory, Create);
+
+    // create leaves a directory that exists as it is, so the mode is checked whoever made it.
+    [UnsupportedOSPlatform("windows")]
+    internal static KeyStoreResult Prepare(string directory, Action<string> create)
+    {
         try
         {
-            if (!Directory.Exists(directory))
-            {
-                Directory.CreateDirectory(directory, OwnerOnly);
-                return new(KeyStoreStatus.Ok, null, null);
-            }
-
+            create(directory);
             if ((File.GetUnixFileMode(directory) & GroupOrOther) != 0)
             {
                 return new(
@@ -65,6 +76,9 @@ public static class StateDirectory
             return new(KeyStoreStatus.Failed, directory, e.Message);
         }
     }
+
+    [UnsupportedOSPlatform("windows")]
+    private static void Create(string directory) => Directory.CreateDirectory(directory, OwnerOnly);
 
     // .NET reports a failed non-blocking flock as an IOException whose HResult is the raw EWOULDBLOCK
     // errno on Unix (11 on Linux, 35 on macOS) and ERROR_SHARING_VIOLATION on Windows. Every other

@@ -35,10 +35,9 @@ internal sealed class AgentState : IDisposable
     public static int Open(string? option, TextWriter stderr, out AgentState? state)
     {
         state = null;
-        string? directory = StateDirectory.Resolve(option, "agent", Environment.GetEnvironmentVariable);
+        string? directory = StateDirectory.Resolve(option, "agent", Environment.GetEnvironmentVariable, stderr);
         if (directory is null)
         {
-            stderr.Write("state directory: neither XDG_DATA_HOME nor HOME is set; pass --state-dir\n");
             return StateError;
         }
 
