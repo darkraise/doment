@@ -375,7 +375,7 @@ public sealed class DeviceIdentitySessionsHostAcceptance
     }
 
     [Fact]
-    public void a10_a_pairing_whose_client_identity_key_equals_the_hosts_own_key_fails_and_adds_nothing()
+    public void a10_a_pair_hello_with_the_hosts_own_identity_key_gets_pair_refused_4_and_leaves_the_window_open()
     {
         var network = new SimulatedDatagramNetwork();
         var devices = new SimulatedPairedDevices();
@@ -386,9 +386,19 @@ public sealed class DeviceIdentitySessionsHostAcceptance
 
         pairer.Hello();
 
-        Assert.Equal(PairingOutcome.Failed, window.WaitOutcome(Generous));
-        Assert.Empty(devices.Entries);
+        byte[]? refused = pairer.Expect(SecureType.PairRefused, Generous);
+        Assert.NotNull(refused);
+        Assert.Equal(4, ReasonOf(refused));
         Assert.Null(pairer.Expect(SecureType.PairCommit, Quiet));
+        Assert.Empty(window.Outcomes());
+        Assert.Empty(devices.Entries);
+
+        using IDeviceKey clientKey = KeyOf(13);
+        using var client = new RawPairer(network, ClientB, clientKey);
+        client.ToReveal();
+        client.Confirm();
+        Assert.Equal(PairingOutcome.Paired, window.WaitOutcome(Generous));
+        Assert.Equal(clientKey.Id, Assert.Single(devices.Entries).Id);
     }
 
     [Fact]

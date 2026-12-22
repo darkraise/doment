@@ -18,15 +18,22 @@ public enum WindowRule
     AfterPaired,
     Expired,
     ClosedByObserver,
+    ChangedHello,
 }
 
 public enum Refusal
 {
     DeclinedHere,
     DeclinedThere,
-    HostsOwnKey,
     BadConfirm,
     NoAnswer,
+}
+
+public enum InvalidHello
+{
+    HostsOwnKey,
+    IdentityOffCurve,
+    EphemeralOffCurve,
 }
 
 [Collection(HostGroup.Name)]
@@ -87,6 +94,7 @@ public sealed class HostPairingTests
     [InlineData(WindowRule.AfterPaired)]
     [InlineData(WindowRule.Expired)]
     [InlineData(WindowRule.ClosedByObserver)]
+    [InlineData(WindowRule.ChangedHello)]
     public void WindowRules(WindowRule rule)
     {
         var clock = new ManualClock();
@@ -164,6 +172,17 @@ public sealed class HostPairingTests
                 second.SendHello();
                 Assert.Equal(1, second.ExpectRefused());
                 break;
+
+            case WindowRule.ChangedHello:
+                requests.OpenPairing(Window, observer);
+                observer.Wait<WaitingSeen>(Generous);
+                byte[] hello = client.SendHello();
+                byte[] commit = client.Expect(SecureType.PairCommit);
+                client.SendRaw(Invalid(hello, InvalidHello.EphemeralOffCurve));
+                Assert.Equal(2, client.ExpectRefused());
+                client.SendRaw(hello);
+                Assert.Equal(commit, client.Expect(SecureType.PairCommit));
+                break;
         }
 
         if (rule != WindowRule.AfterPaired)
@@ -175,7 +194,6 @@ public sealed class HostPairingTests
     [Theory]
     [InlineData(Refusal.DeclinedHere)]
     [InlineData(Refusal.DeclinedThere)]
-    [InlineData(Refusal.HostsOwnKey)]
     [InlineData(Refusal.BadConfirm)]
     [InlineData(Refusal.NoAnswer)]
     public void RefusalsAddNothing(Refusal refusal)
@@ -185,11 +203,7 @@ public sealed class HostPairingTests
         using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
         var devices = new SimulatedPairedDevices();
         var observer = new RecordingObserver();
-        using var client = new PairingRawClient(
-            network.Open(ClientA),
-            HostAddress,
-            refusal == Refusal.HostsOwnKey ? hostKey : null
-        );
+        using var client = new PairingRawClient(network.Open(ClientA), HostAddress);
         using var host = new HostHarness(
             HostHarness.Simulated(),
             network: network,
@@ -218,12 +232,6 @@ public sealed class HostPairingTests
                 expected = PairingOutcome.DeclinedThere;
                 break;
 
-            case Refusal.HostsOwnKey:
-                client.SendHello();
-                Assert.Equal(4, client.ExpectRefused());
-                expected = PairingOutcome.Failed;
-                break;
-
             case Refusal.BadConfirm:
                 client.ToCode();
                 observer.Wait<RequestSeen>(Generous);
@@ -249,6 +257,85 @@ public sealed class HostPairingTests
         Assert.Equal(new ResultSeen(expected, null, null), observer.Wait<ResultSeen>(Generous));
         Assert.Empty(devices.Entries);
         Assert.DoesNotContain(host.Log.Texts(), l => l.StartsWith("paired ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(InvalidHello.HostsOwnKey)]
+    [InlineData(InvalidHello.IdentityOffCurve)]
+    [InlineData(InvalidHello.EphemeralOffCurve)]
+    public void InvalidHellosLeaveTheWindowOpen(InvalidHello kind)
+    {
+        var network = new SimulatedDatagramNetwork();
+        using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
+        var devices = new SimulatedPairedDevices();
+        var observer = new RecordingObserver();
+        using var stranger = new PairingRawClient(
+            network.Open(ClientB),
+            HostAddress,
+            kind == InvalidHello.HostsOwnKey ? hostKey : null
+        );
+        using var client = new PairingRawClient(network.Open(ClientA), HostAddress);
+        using var host = new HostHarness(HostHarness.Simulated(), network: network, security: Security(hostKey, devices));
+        HostRequests requests = host.Endpoint.Requests;
+        requests.OpenPairing(Window, observer);
+        observer.Wait<WaitingSeen>(Generous);
+
+        stranger.SendRaw(Invalid(stranger.Hello(), kind));
+        Assert.Equal(4, stranger.ExpectRefused());
+        Assert.Empty(observer.All<ResultSeen>());
+
+        client.ToCode();
+        Assert.Equal(client.Key.Id, observer.Wait<RequestSeen>(Generous).Peer.Id);
+        requests.AnswerPairing(observer, accept: true);
+        client.Confirm();
+        client.Expect(SecureType.PairDone);
+        Assert.Equal(PairingOutcome.Paired, observer.Wait<ResultSeen>(Generous).Outcome);
+        Assert.Equal(client.Key.Id, Assert.Single(devices.Entries).Id);
+    }
+
+    [Fact]
+    public void InvalidHellosAreLimited()
+    {
+        var clock = new ManualClock();
+        var network = new SimulatedDatagramNetwork();
+        using EcdsaDeviceKey hostKey = EcdsaDeviceKey.Generate();
+        var observer = new RecordingObserver();
+        using var stranger = new PairingRawClient(network.Open(ClientA), HostAddress);
+        using var marker = new SecureRawClient(network.Open(ClientB), HostAddress, hostKey.PublicKey);
+        using var host = new HostHarness(
+            HostHarness.Simulated(),
+            network: network,
+            security: Security(hostKey, new SimulatedPairedDevices()),
+            clock: clock
+        );
+        host.Endpoint.Requests.OpenPairing(Window, observer);
+        observer.Wait<WaitingSeen>(Generous);
+        byte[] invalid = Invalid(stranger.Hello(), InvalidHello.EphemeralOffCurve);
+
+        Assert.Equal(64, Answered());
+        clock.WaitUntil(clock.Now + clock.Frequency, CancellationToken.None);
+        Assert.Equal(64, Answered());
+        Assert.Empty(observer.All<ResultSeen>());
+
+        // The host answers in arrival order, so once it answers the ClientHello it has handled every PairHello.
+        int Answered()
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                stranger.SendRaw(invalid);
+            }
+
+            marker.SendClientHello();
+            Assert.True(marker.TryReceiveRaw(Generous, out _), "no HostHello");
+            int refused = 0;
+            while (stranger.Receive(Quiet) is { } answer)
+            {
+                Assert.True(IsType(answer, SecureType.PairRefused));
+                refused++;
+            }
+
+            return refused;
+        }
     }
 
     [Fact]
@@ -410,6 +497,28 @@ public sealed class HostPairingTests
     internal static HostSecurity Security(IDeviceKey key, SimulatedPairedDevices devices) =>
         new(key, DeviceName.FromText("host"), devices);
 
+    // One changed bit in a point's last byte leaves the curve.
+    private static byte[] Invalid(byte[] hello, InvalidHello kind)
+    {
+        byte[] changed = [.. hello];
+        int identityEnd = SecureLimits.HeaderBytes + SecureLimits.PairingIdBytes + SecureLimits.IdentityKeyBytes;
+        switch (kind)
+        {
+            case InvalidHello.IdentityOffCurve:
+                changed[identityEnd - 1] ^= 0x01;
+                break;
+
+            case InvalidHello.EphemeralOffCurve:
+                changed[identityEnd + SecureLimits.EphemeralKeyBytes - 1] ^= 0x01;
+                break;
+
+            default:
+                break;
+        }
+
+        return changed;
+    }
+
     internal static bool IsType(ReadOnlySpan<byte> datagram, SecureType type) =>
         SecureParser.Parse(datagram, out SecureMessage message) == SecureRejection.None && message.Type == type;
 }
@@ -516,10 +625,16 @@ internal sealed class PairingRawClient : IDisposable
 
     public PairingInitiator Initiator { get; }
 
-    public byte[] SendHello()
+    public byte[] Hello()
     {
         var hello = new byte[SecureLimits.PaddedBytes];
         Initiator.WriteHello(hello);
+        return hello;
+    }
+
+    public byte[] SendHello()
+    {
+        byte[] hello = Hello();
         SendRaw(hello);
         return hello;
     }
@@ -548,11 +663,9 @@ internal sealed class PairingRawClient : IDisposable
     public void SendRefused(byte reason)
     {
         var refused = new byte[SecureLimits.MaxDatagram];
-        var hello = new byte[SecureLimits.PaddedBytes];
-        Initiator.WriteHello(hello);
         int length = SecureWriter.WritePairRefused(
             refused,
-            hello.AsSpan(SecureLimits.HeaderBytes, SecureLimits.PairingIdBytes),
+            Hello().AsSpan(SecureLimits.HeaderBytes, SecureLimits.PairingIdBytes),
             reason
         );
         SendRaw(refused.AsSpan(0, length));

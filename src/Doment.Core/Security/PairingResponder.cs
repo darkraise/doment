@@ -56,6 +56,15 @@ public sealed class PairingResponder : IDisposable
 
     public PairedPeer? Client { get; private set; }
 
+    // Whether the keys of a parsed PairHello are valid, before a pairing is made for it.
+    public static bool Accepts(in SecureMessage hello, IDeviceKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return P256.IsIdentityKey(hello.IdentityKey)
+            && !hello.IdentityKey.SequenceEqual(key.PublicKey.Span)
+            && P256.IsPoint(hello.EphemeralKey);
+    }
+
     // The first valid PairHello binds the pairing; any other PairHello leaves it as it is (the caller refuses it).
     public PairStep OnHello(ReadOnlySpan<byte> datagram, Span<byte> commit, out int length)
     {
@@ -86,11 +95,7 @@ public sealed class PairingResponder : IDisposable
             return PairStep.Repeat;
         }
 
-        if (
-            !P256.IsIdentityKey(message.IdentityKey)
-            || message.IdentityKey.SequenceEqual(key.PublicKey.Span)
-            || !P256.IsPoint(message.EphemeralKey)
-        )
+        if (!Accepts(message, key))
         {
             return Fail();
         }

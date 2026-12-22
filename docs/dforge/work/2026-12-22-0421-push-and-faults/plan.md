@@ -45,7 +45,7 @@ Delivers: asked 1 · Changes: `build/darkraise-framework.pin`, "The pin" in `doc
 - Check: `DOMENT_GATE_PIN_ON_MASTER=1 bash build/gate.sh` ends with `0 violations`
 - Stop: on each runner host run `ffmpeg -encoders | grep libx264`, and `ghr package install ffmpeg` where it finds nothing; then `git push -u origin <branch>` and `gh workflow run ci.yml --ref <branch>`, once the phase is committed and the handoff note written
 
-### Phase 2: The pairing window
+### Phase 2: The pairing window (done)
 Delivers: asked 2 (I57, I48) · Changes: `HostPairing.cs`, `PairingResponder.cs`, `HostPairingTests.cs`, the Host `a10_` own-key test, section 5 and A10 of the identity spec, the pairing text in `docs/architecture.md` · about 50 KB to read
 - Test first: own key, off-curve identity and off-curve ephemeral key each get PairRefused 4, then a real client pairs in the same window. On a `ManualClock`, of 200 bad hellos exactly 64 are answered while the clock stands, and 64 more after one second.
 - Build D2. A changed PairHello from the bound address gets PairRefused 2, as section 5 says.
@@ -123,3 +123,4 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, planning: decision 1 is carried out, and this folder, the design's status and its roadmap row were written at the approval, so phase 1 no longer lists them.
 - 2026-12-22, phase 1: the branch was made from `master` at 9982ec9, because `master` is the default branch.
 - Owner's files: docs/dforge/work/2026-12-22-0334-m1-m2-follow-ups/design.md
+- 2026-12-22, phase 2: `RefusalsAddNothing(HostsOwnKey)` is gone, since the row of `InvalidHellosLeaveTheWindowOpen` replaces it; the Host `a10_` own-key test has a new name that says what A10 now asks.

@@ -217,7 +217,8 @@ A name is 1 to 64 bytes of valid UTF-8 with no C0 or C1 control character, no DE
 output line that carries a name puts it last. A name that fails these rules is cut nowhere: the parser rejects it.
 An identity key is accepted only when its first 26 bytes equal the constant P-256 SubjectPublicKeyInfo prefix and
 byte 27 is 0x04, so the device id is a function of the point alone and no DER reader sees a peer's bytes; an
-ephemeral or identity key that is not a point on P-256 fails the pairing.
+ephemeral or identity key that is not a point on P-256 fails the pairing on the client, and on the host makes the
+PairHello invalid (Exchange, step 2).
 
 **Values.** `T1` = SHA-256 of PairHello. Commitment = SHA-256(`"doment v1 pair commit"` ‖ `T1` ‖ host identity key ‖
 host ephemeral key ‖ host nonce). `T` = SHA-256(PairHello ‖ PairCommit ‖ PairNonce ‖ PairReveal). Code = the first 4
@@ -235,7 +236,10 @@ its content with SHA-256 itself, here and in section 6).
 2. The host answers only while a pairing window is open (below). The first valid PairHello binds the window to its
    pairing id and source address; the host draws its nonce once and caches PairCommit, and answers a repeat of that
    PairHello with the cached bytes. Any other PairHello gets PairRefused 2 while the window is bound, PairRefused 1
-   while no window is open. A PairHello whose client identity key equals the host's own fails the pairing.
+   while no window is open. A PairHello whose client identity key equals the host's own, or whose identity or
+   ephemeral key is not a point on P-256, is not valid: it gets PairRefused 4 and the window stays open and unbound,
+   with nothing shown to the operator. While the window is unbound the host checks at most 64 PairHellos a second,
+   valid ones included, and drops the rest unanswered.
 3. The client takes the first PairCommit that parses for its pairing id; after that, a PairCommit with other bytes
    fails the pairing, so the commitment it acts on is the one fixed before its nonce was sent. It draws one client
    nonce only and sends PairNonce every 200 ms until PairReveal; the host caches PairReveal and resends it for a
@@ -621,7 +625,7 @@ A6. [test, neg, high] When either user declines, neither side adds the other: th
 A7. [test, neg, high] In 1,000 seeded runs of a simulated man in the middle that substitutes its own identity and ephemeral keys in both directions, the two codes shown never match; a host nonce that does not match its commitment fails the pairing on the client; and a man in the middle that sends the client a second PairCommit after seeing its PairNonce fails the pairing on the client. An identical PairCommit delivered twice still pairs.
 A8. [test, neg, high] A replay of every datagram of a captured completed pairing to the host, with a pairing window open, pairs nothing.
 A9. [test, neg, high] A PairHello sent while no pairing window is open gets PairRefused 1 and adds nothing; a second client's PairHello while a window is bound gets PairRefused 2; after any outcome the window is closed.
-A10. [test, neg, high] A pairing whose client identity key equals the host's own key, or whose PairConfirm signature does not verify, fails and adds nothing.
+A10. [test, neg, high] A PairHello whose client identity key equals the host's own key gets PairRefused 4, adds nothing and leaves the window open for another client; a pairing whose PairConfirm signature does not verify fails and adds nothing.
 A11. [test, neg, high] A name with a control character, a Unicode format character or invalid UTF-8, a name over 64 bytes, an identity key without the P-256 SubjectPublicKeyInfo prefix, and an ephemeral key that is not a point on P-256 are each refused in pairing, and an invalid point or identity key in ClientHello, HostHello or ClientFinish fails that handshake, each without an exception escaping; a `--name` that breaks the rules is a usage error.
 A12. [test, high] Every parser of `Doment.Protocol.Secure` and `Doment.Protocol.Control` returns a rejection identifier, never throws, on a seeded run of 1,000,000 random and mutated inputs per parser, and accepts every message its writer produces.
 A13. [test, high] After a paired client connects, every datagram either side sends, captured on the network, is a ClientHello, HostHello, ClientFinish or Sealed datagram; no wire-format-0 message type appears in the clear.

@@ -27,6 +27,9 @@ internal sealed class HostPairing(
 
     private readonly byte[] _buffer = new byte[SecureLimits.MaxDatagram];
     private readonly List<Finished> _finished = [];
+
+    // An invalid PairHello leaves the window open, so without a limit a flood of them would hold the receive thread.
+    private readonly HandshakeStartBucket _checks = new(clock.Frequency, clock.Now);
     private Window? _window;
 
     public void Open(TimeSpan duration, IPairingObserver observer)
@@ -180,12 +183,13 @@ internal sealed class HostPairing(
 
         if (window.Responder is { } bound)
         {
-            if (from.Equals(window.From) && message.PairingId.SequenceEqual(window.PairingId))
+            if (
+                from.Equals(window.From)
+                && message.PairingId.SequenceEqual(window.PairingId)
+                && bound.OnHello(datagram, _buffer, out int repeat) == PairStep.Repeat
+            )
             {
-                if (bound.OnHello(datagram, _buffer, out int repeat) == PairStep.Repeat)
-                {
-                    socket.Send(_buffer.AsSpan(0, repeat), from);
-                }
+                socket.Send(_buffer.AsSpan(0, repeat), from);
             }
             else
             {
@@ -195,17 +199,23 @@ internal sealed class HostPairing(
             return;
         }
 
+        if (!_checks.Take(clock.Now))
+        {
+            return;
+        }
+
+        if (!PairingResponder.Accepts(message, security.Key))
+        {
+            Refuse(message.PairingId, Failed, from);
+            return;
+        }
+
         var responder = new PairingResponder(security.Key, security.Name);
         window.Responder = responder;
         window.PairingId = message.PairingId.ToArray();
         window.From = HostEndpoint.Copy(from);
         window.BoundAt = clock.Now;
-        if (responder.OnHello(datagram, _buffer, out int length) != PairStep.Continue)
-        {
-            End(window, PairingOutcome.Failed, Failed);
-            return;
-        }
-
+        responder.OnHello(datagram, _buffer, out int length);
         socket.Send(_buffer.AsSpan(0, length), from);
     }
 

@@ -763,7 +763,9 @@ Its commands run in release builds since Media transport, `--yes` excepted.
   sees the client's, so a man in the middle matches the two codes with probability 10^-6 per attempt. Ephemeral P-256
   key agreement, signatures over the transcript sealed under pairing keys, every host reply cached and resent for a
   repeated request. The host answers only while `doment-agent pair` holds a pairing window open (`--timeout` 10 to
-  600 s), bound to the first PairHello; both users have 60 s after the code is shown.
+  600 s), bound to the first valid PairHello; both users have 60 s after the code is shown. An invalid PairHello (the
+  host's own key, or a key off the curve) gets PairRefused 4 and leaves the window open; an unbound window checks at
+  most 64 PairHellos a second and drops the rest.
 - **Handshake** (R16, types 20 to 26). SIGMA-I: ClientHello (padded to 1,200 bytes, suite list, ephemeral key,
   optional Retry token), HostHello (connection id, chosen suite, ephemeral key; sealed host identity and signature),
   ClientFinish (sealed client identity and signature). Suite 1 is the only suite (P-256, ECDSA with SHA-256,

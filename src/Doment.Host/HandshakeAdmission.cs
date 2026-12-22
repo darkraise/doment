@@ -20,7 +20,7 @@ internal enum HandshakeLine
 }
 
 // Handshake starts of one transport: at most 64 a second, and 64 at once after a quiet second. UDP and TCP each have
-// one, so a flood on one transport leaves the other its starts.
+// one, so a flood on one transport leaves the other its starts; the key checks of pairing have one too.
 internal sealed class HandshakeStartBucket(long frequency, long now)
 {
     private const int StartsPerSecond = 64;
