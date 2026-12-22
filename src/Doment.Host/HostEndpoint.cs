@@ -949,7 +949,23 @@ public sealed class HostEndpoint
         // before the first Media packet.
         connection.Media = session;
         Flush(connection, stream);
-        session.Start();
+        try
+        {
+            session.Start();
+        }
+#pragma warning disable CA1031 // A sender thread the system refuses costs this stream, never the agent.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            connection.Media = null;
+            session.Dispose();
+            _log.WriteLine($"sender failed {e.ToString().ReplaceLineEndings(" ")}");
+            // The client already has its grant, after which it ignores a StreamBusy.
+            EnqueueEnd(stream, new StreamEnded(0, 0, 0, 0, EndReason.Failed));
+            Flush(connection, stream);
+            return;
+        }
+
         _media = session;
         Volatile.Write(ref _lastMedia, session);
         _log.WriteLine(
