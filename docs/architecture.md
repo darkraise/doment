@@ -39,6 +39,7 @@ Rules:
   directory. An accepted connection is kept only when its peer's uid (`SO_PEERCRED`, through
   `Doment.Platform.Linux.PeerCredentials`) is 0 or the agent's own effective uid; any other is closed before a frame
   is read. At most four control connections are open at once, and their frames are parsed in `Doment.Protocol.Control`.
+  A failure to take one connection closes that connection and is logged; the agent goes on accepting.
   The control socket is not a channel of a paired device: local access gates it, as the operator's window gates
   pairing.
 - **Terminals outlive the service.** A restart, crash, update or rollback of the host service leaves the terminal

@@ -35,6 +35,7 @@ public sealed class HostControl(
     private readonly TextWriter _log = log;
     private readonly Lock _gate = new();
     private readonly List<Connection> _connections = [];
+    private readonly LineLimit _acceptFailures = new(Stopwatch.Frequency);
     private Socket? _listener;
     private Thread? _acceptThread;
     private volatile bool _stopping;
@@ -179,7 +180,11 @@ public sealed class HostControl(
                     return;
                 }
 
-                _log.WriteLine($"control accept failed {e.SocketErrorCode}");
+                if (_acceptFailures.Take(Stopwatch.GetTimestamp(), out long heldBack))
+                {
+                    _log.WriteLine($"control accept failed {e.SocketErrorCode}{LineLimit.Suffix(heldBack)}");
+                }
+
                 Thread.Sleep(TickMicroseconds / 1000);
                 continue;
             }
@@ -188,29 +193,41 @@ public sealed class HostControl(
         }
     }
 
+#pragma warning disable CA1031 // Any failure to take one connection costs that connection, never the agent.
     private void Admit(Socket accepted)
     {
-        if (!admit(accepted))
+        try
         {
-            accepted.Dispose();
-            _log.WriteLine("control connection refused");
-            return;
-        }
-
-        lock (_gate)
-        {
-            if (!_stopping && _connections.Count < MaxConnections)
+            if (!admit(accepted))
             {
-                var connection = new Connection(this, accepted);
-                _connections.Add(connection);
-                connection.Thread.Start();
+                accepted.Dispose();
+                _log.WriteLine("control connection refused");
                 return;
             }
-        }
 
-        accepted.Dispose();
-        _log.WriteLine($"control connection refused limit {MaxConnections}");
+            lock (_gate)
+            {
+                if (!_stopping && _connections.Count < MaxConnections)
+                {
+                    var connection = new Connection(this, accepted);
+                    // Listed only once it runs: Dispose joins every listed thread. One that ends at once waits for
+                    // the lock before it takes itself off the list.
+                    connection.Thread.Start();
+                    _connections.Add(connection);
+                    return;
+                }
+            }
+
+            accepted.Dispose();
+            _log.WriteLine($"control connection refused limit {MaxConnections}");
+        }
+        catch (Exception e)
+        {
+            accepted.Dispose();
+            _log.WriteLine($"control connection failed {e.GetType().Name}");
+        }
     }
+#pragma warning restore CA1031
 
     private void Closed(Connection connection)
     {

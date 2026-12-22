@@ -62,6 +62,32 @@ public sealed class HostControlTests
     }
 
     [Fact]
+    public void AdmitFailureKeepsListening()
+    {
+        SkipUnlessLinux();
+        using var scene = new ControlScene();
+        int calls = 0;
+        using var control = new HostControl(
+            scene.SocketPath,
+            scene.Host.Endpoint.Requests,
+            _ => Interlocked.Increment(ref calls) > 1 ? true : throw new InvalidOperationException("no credentials"),
+            OwnerOnly,
+            scene.Host.Log
+        );
+        Assert.Equal(ControlStart.Listening, control.Start());
+
+        using (var failed = new ControlTestClient(scene.SocketPath))
+        {
+            Assert.True(failed.ClosedByHost());
+        }
+
+        scene.Host.Log.WaitLine(l => l == "control connection failed InvalidOperationException", Generous);
+        using var next = new ControlTestClient(scene.SocketPath);
+        next.ListDevices();
+        Assert.Single(scene.Host.Log.Texts(), l => l.StartsWith("control ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ServesRequests()
     {
         SkipUnlessLinux();
@@ -192,6 +218,7 @@ public sealed class HostControlTests
                     }
 
                     scene.Host.Log.WaitLine(l => l == "control connection refused limit 4", Generous);
+                    Assert.False(scene.Connects(), "a fifth connection was served");
                     open[0].Dispose();
                     Assert.True(SpinWait.SpinUntil(scene.Connects, Generous), "no room after a connection closed");
                     foreach (ControlTestClient still in open.Skip(1))
@@ -333,10 +360,12 @@ internal sealed class ControlScene : IDisposable
         return prefix + new string('c', bytes - prefix.Length);
     }
 
+    // A refused connection turns readable when the host closes it, so after this wait its send always fails.
     public bool Connects()
     {
         using var client = new ControlTestClient(SocketPath);
-        client.Send(f => ControlWriter.WriteListDevices(f));
+        client.Socket.Poll(50_000, SelectMode.SelectRead);
+        client.TrySend(f => ControlWriter.WriteListDevices(f));
         return client.TryExpectListEnd();
     }
 

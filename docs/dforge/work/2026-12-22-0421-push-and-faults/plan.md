@@ -58,7 +58,7 @@ Delivers: asked 2 (T21) · Changes: `TcpStreamTransport.cs`, `StreamTransport.cs
 - Build D3, and D4 for TCP.
 - Check: `TcpStreamTests`, `StreamEndpointTests`, `AdmissionTests` and `TransportRaceTests` without its a18 (a listed timing test) pass, and the script's TCP half
 
-### Phase 4: The control socket
+### Phase 4: The control socket (done)
 Delivers: asked 2 (I58, I59), asked 1 (`FifthConnection`) · Changes: `HostControl.cs`, `HostControlTests.cs` · about 34 KB to read
 - An exception from the admit check or the thread start closes that connection, takes it off the list, logs one line, and accepting goes on.
 - Build D4 for the control socket.
@@ -126,3 +126,5 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, phase 2: `RefusalsAddNothing(HostsOwnKey)` is gone, since the row of `InvalidHellosLeaveTheWindowOpen` replaces it; the Host `a10_` own-key test has a new name that says what A10 now asks.
 - 2026-12-22, phase 3: `TryAccept` also returns nothing while the listener rests, because the endpoint calls it after every wake, so UDP traffic would otherwise repeat the failing accept. An error .NET has no name for counts as the listener's.
 - 2026-12-22, phase 3: before the change the evidence script measured 300 CPU ticks in 3 s at the limit (14 idle), no TCP line and 150 control lines; after it, 15 ticks and 3 TCP lines. `accept-limit.sh tcp` or `control` measures one half, and `AGENT=<path>` reuses a published agent.
+- 2026-12-22, phase 4: a refused attempt met a closed socket only on some runs, so `FifthConnection` now makes one while all four connections are open; without `TrySend` it failed three times of three.
+- 2026-12-22, phase 4: a connection joins the list once its thread has started, so a failing start leaves nothing to take off it.
