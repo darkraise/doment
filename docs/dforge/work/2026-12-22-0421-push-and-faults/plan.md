@@ -85,7 +85,7 @@ Delivers: asked 1 · Changes: what the failures need · size unknown until the r
 - Check: the tests that failed on CI pass here, where this host can show it
 - Stop: push the branch and dispatch CI again, with the commands of phase 1, once the phase is committed and the handoff note written
 
-### Phase 8: What the second CI run found
+### Phase 8: What the second CI run found (done)
 Delivers: asked 1 · Changes: what the failures need, none when the run is green · size unknown until the run is read
 - This is the first run with phases 2 to 6 in it. The rules of phase 7 hold.
 - Check: the run is green, or the tests that failed on it pass here
@@ -141,3 +141,6 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22 · phase 7 · Owner choice 3 (leave the framework fetch as is): limit the fetch that prints the private framework's branch names in public logs — because only names show, runs have already printed them, and the check of the pin against the framework's `master` needs that history; not a fetch of the pin and `master` alone; affects `.github/workflows/ci.yml`, which stays unchanged
 - 2026-12-22 · phase 7 · Owner choice 4 (close phase 7 without `check`): wait for a result of `check`, which has had no ghr runner since the push — because the next push replaces the queued job anyway, and phase 8 reads `check` in the second run; not holding phase 7 open; affects asked 1 and 3, A2, A11, phase 8
 - 2026-12-22, phase 7: its check passed at 43f9611. `measurement-harness` (A16), `media-transport` (a27 and a28 among 4) and `media-sources` (a13 and a14 among 8) pass on this host, which allows user namespaces. That the new step lifts the refusal on GitHub's machines, and that the bench meets its bounds there, only the next run shows.
+- 2026-12-22, phase 8: on the owner's word ("you do it") the session pushed the branch at 80859c7 and dispatched the full run 50989870021, which settles owner choice 1. The word was for this push; choice 2 stands. ghr is not on this host, so its pool is still the owner's to check.
+- 2026-12-22, phase 8: nothing to fix so far. The quick run 50989870215 of 80859c7 passed both acceptance jobs on GitHub's machines, `acceptance-repo` in 15 min with all six of its suites, so 43f9611 lifts the refusal and the harness scenarios met their bounds there once. Of the full run 50989870021 `acceptance-fixtures` passed (16 min); at 14:02 `acceptance-repo` was still running and `check` had no ghr runner.
+- 2026-12-22, phase 8: the owner said not to wait for CI ("no need to wait for CI, can continue"), so the phase closes before its check is met and Verify starts in the same session. The report gives A2 and A11 as the full run stands then.
