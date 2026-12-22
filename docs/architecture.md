@@ -586,7 +586,8 @@ device is read empty; the bench then stops the other nodes (SIGTERM, 2 s, SIGKIL
 Exit codes, in this order: 2 usage or scenario error, 4 missing prerequisite, 5 node setup failed, 3 stopped (INT or
 TERM to the outer bench) or `timeoutSeconds` passed, 1 a node exited non-zero, 0 otherwise; 6 from the outer bench
 when the inner bench ended by a signal, exited with a code outside 0 to 5 (7 when a node's device could not be read, or a
-delivery not written to it; no report is written then), or was killed `timeoutSeconds` plus 10 s after the launch.
+delivery not written to it; no report is written then), exited 1 without a report (a signal under util-linux 2.39, or a
+launch that failed), or was killed `timeoutSeconds` plus 10 s after the launch.
 
 ### Prerequisites
 

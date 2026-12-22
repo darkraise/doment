@@ -12,6 +12,7 @@ internal static class Launch
 {
     private const int KillAfterTimeoutSeconds = 10;
     private const string TestInnerVariable = "DOMENT_BENCH_TEST_INNER";
+    private const string ReportFileName = "report.json";
 
     /// <summary>The command that re-executes this bench.</summary>
     public static List<string> Self()
@@ -110,12 +111,13 @@ internal static class Launch
                 "--seed",
                 seed.ToString(CultureInfo.InvariantCulture),
             ]),
-            TimeSpan.FromSeconds(scenario.TimeoutSeconds + KillAfterTimeoutSeconds)
+            TimeSpan.FromSeconds(scenario.TimeoutSeconds + KillAfterTimeoutSeconds),
+            Path.Combine(output, ReportFileName)
         );
     }
 
     // Runs on the main thread: setpriv's parent-death signal fires when the thread that started it exits.
-    private static unsafe int Supervise(List<string> line, TimeSpan killAfter)
+    private static unsafe int Supervise(List<string> line, TimeSpan killAfter, string reportPath)
     {
         using var forwarder = new StopForwarder();
         int* fds = stackalloc int[2];
@@ -178,6 +180,13 @@ internal static class Launch
             Console.Error.WriteLine("doment-bench: inner bench exited " + code.ToString(CultureInfo.InvariantCulture));
             return 6;
         }
+        // The unshare of util-linux 2.39 (Ubuntu 24.04) exits 1 when SIGKILL ends its child, instead of dying by the
+        // signal itself. The inner bench writes its report before it exits 1.
+        if (code == 1 && !File.Exists(reportPath))
+        {
+            Console.Error.WriteLine("doment-bench: inner bench ended by a signal, or its launch failed: it left no report");
+            return 6;
+        }
         return code;
     }
 
@@ -219,7 +228,7 @@ internal static class Launch
 
         using var stop = new StopRequest();
         var report = new ReportBuilder();
-        string reportPath = Path.Combine(output, "report.json");
+        string reportPath = Path.Combine(output, ReportFileName);
         if (mode == "hang")
         {
             stop.Wait();

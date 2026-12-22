@@ -265,8 +265,10 @@ stops the other nodes, reads each node's counters through its held descriptor, a
 3. 3 when the run was stopped or `timeoutSeconds` passed, whatever the nodes exited with.
 4. 1 when any node exited non-zero before the run ended, waited or not; the report names each.
 5. 0 otherwise.
-6. 6 from the outer bench when the inner bench ended by a signal, ended with a code outside 0 to 5, or was killed
-   after `timeoutSeconds` plus 10 seconds. The outer bench prints which of the three happened.
+6. 6 from the outer bench when the inner bench ended by a signal, ended with a code outside 0 to 5, exited 1 without
+   a report, or was killed after `timeoutSeconds` plus 10 seconds. The outer bench prints which of the four happened.
+   The third is a signal too, or a launch that failed: the `unshare` of util-linux 2.39 (Ubuntu 24.04) exits 1 when
+   SIGKILL ends its child (amended 2026-12-22).
 
 ## 6. Fates, queues and repeatability
 
