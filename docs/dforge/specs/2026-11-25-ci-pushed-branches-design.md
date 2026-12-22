@@ -8,7 +8,7 @@
 1. **Where the jobs run.** Asked: the ghr homelab pool with doment added, GitHub-hosted `ubuntu-latest`, or ghr with
    a hosted fallback. Answer: **"Ghr pool, label doment-linux"**. Changed by the owner on 2026-12-22, with the
    repository public: both kinds. `check` stays on the pool; the two acceptance jobs run on GitHub's `ubuntu-24.04`,
-   where a workflow step installs `ffmpeg` and `zlib1g-dev`.
+   where a workflow step installs `ffmpeg` and `zlib1g-dev` and allows unprivileged user namespaces.
 2. **Credential for the private framework.** Asked: a deploy key, a fine-grained personal access token, or a GitHub
    App token. Answer: **"Deploy key (Recommended)"**.
 3. **Triggers.** Asked: push plus same-repository pull requests, or push only. Answer: **"push + same-repo PRs

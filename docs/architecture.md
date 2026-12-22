@@ -596,9 +596,10 @@ the whole launch line included, before any node starts, and exits 4 naming what 
 `clockOffsetSeconds`, the check also runs `unshare --time --monotonic 1 true` inside the launch namespaces and names
 `time namespaces (unshare --time --monotonic)` when it fails. A missing prerequisite fails the tests, except
 under `DOMENT_BENCH_SKIP_UNAVAILABLE=1`, which only `build/ci.sh` sets: there, a test that starts the bench is
-skipped with the exit-4 message, and the `check` job prints a warning with the skipped count. Both CI machines refuse
-unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns` 1), so on CI the bench's tests skip and
-only this host's gates run them (network test bench amendment A14).
+skipped with the exit-4 message, and the `check` job prints a warning with the skipped count (network test bench
+amendment A14). The hosts of the ghr pool allow unprivileged user namespaces (bench register row 36). GitHub's
+`ubuntu-24.04` refuses them (`kernel.apparmor_restrict_unprivileged_userns` 1), so the workflow sets that to 0 on its
+machines: the harness suites of `acceptance-repo` fail without them.
 
 ### Limits
 
@@ -946,7 +947,7 @@ section records the shape.
 - **Steps:** check out doment (`fetch-depth: 0`, `lfs: false`, `persist-credentials: false`); read the pin with bash
   alone, check that it is one 40-character hash and that `ssh` is present; check out the framework at the pin into
   `external/darkraise-framework` with the deploy key (same flags, plus `GIT_LFS_SKIP_SMUDGE=1`), with an annotation
-  naming the pin when that fails; on a GitHub-hosted runner only, the packages its image lacks; `build/ci.sh verify`;
+  naming the pin when that fails; on a GitHub-hosted runner only, its preparation (Runners); `build/ci.sh verify`;
   `actions/setup-dotnet` from `global.json` into `$RUNNER_TEMP/dotnet`; `dotnet --version`; `dotnet tool restore`, under
   `flock` on `$HOME/.nuget/doment-tool-restore.lock`, because two jobs restoring the same tool into the shared package
   folder at once fail; then `build/ci.sh <entry>`. The `check` entry alone has a last step, `Timing-bound tests
@@ -981,8 +982,8 @@ and 14 GB of disk guaranteed, so the free-space minimum of `build/ci.sh verify` 
 `zlib1g-dev`, `jq`, `file`, `procps`, `iproute2` (`ip`), `util-linux` (`flock`, `unshare`, `nsenter`, `setpriv`),
 `openssh-client` and `ffmpeg` with libx264 (`ffmpeg`, `ffprobe`; build-and-test-only B4). On ghr they come from its
 managed packages (a host-wide list, `ghr package install <name>`); on `ubuntu-24.04` the image has all but `zlib1g-dev`
-and `ffmpeg`, which a workflow step installs with apt. `build/ci.sh verify` names any that is missing and where to add
-it. The bench's tests also need `/dev/net/tun`, opened read-write.
+and `ffmpeg`, which the step `Prepare a GitHub-hosted runner` installs with apt. `build/ci.sh verify` names any that is
+missing and where to add it. The bench's tests also need `/dev/net/tun`, opened read-write.
 
 ### The secret
 

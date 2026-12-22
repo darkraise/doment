@@ -332,7 +332,7 @@ t_A11() {
   CI_ENV=()
   mv "$TREE/ffmpeg.off" "$TREE/stub/ffmpeg"
   rc_is 1
-  line_is "::error::ffmpeg is missing on the runner; add it to the packages step of .github/workflows/ci.yml"
+  line_is "::error::ffmpeg is missing on the runner; add it to the GitHub-hosted step of .github/workflows/ci.yml"
   count_is '^::error::' 1
   case_ "TUN device cannot be opened"
   CI_ENV=(DOMENT_CI_TUN=/nonexistent/tun)
@@ -565,11 +565,12 @@ t_A8() {
     count_is '^ *(- )?uses: ' "$(grep -Ec '^ *(- )?uses: actions/[a-z-]+@[0-9a-f]{40} # v[0-9]' <<<"$OUT")"
     count_is '^ *(- )?uses: actions/checkout@' 2
     count_is '^ *(- )?uses: actions/setup-dotnet@' 1
-    case_ "packages step of ${f##*/}"
+    case_ "GitHub-hosted step of ${f##*/}"
     OUT=$(step_with "$f" 'apt-get .*install')
     count_is '^%%$' 1
-    eq "$(value_of if "$OUT")" "runner.environment == 'github-hosted'" "packages step if"
+    eq "$(value_of if "$OUT")" "runner.environment == 'github-hosted'" "the step's if"
     has 'apt-get .*install .*ffmpeg zlib1g-dev$'
+    has '^ *sudo sysctl -w kernel\.apparmor_restrict_unprivileged_userns=0$'
   done
 }
 

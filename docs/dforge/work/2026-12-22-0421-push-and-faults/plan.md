@@ -78,7 +78,7 @@ Delivers: asked 2 (I40, I42, I43, I44, I45, I47, I51, I52, I69; I60) · Changes:
 - A sealer refuses an earlier epoch; a refusal is written once and never after Dispose; the retry key is cleared when the endpoint stops, after which its use throws; a throwing sync callback counts as "not durable"; null arguments fail in the constructor.
 - Check: the test classes of the changed files pass
 
-### Phase 7: What the first CI run found
+### Phase 7: What the first CI run found (building from 195491f)
 Delivers: asked 1 · Changes: what the failures need · size unknown until the run is read
 - A failure outside the design's ask 5 is fixed at its cause. A test named there is rerun once; if it fails again, its cause is found here. A test joins `build/timing-tests.txt` only under that file's own rule, and a job limit moves only on a measured run.
 - With more than five separate causes, or one not found within the session, stop and give the owner the list and a new plan for it.
@@ -133,3 +133,5 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, phase 6: `StateDirectory.Resolve` takes the standard error writer and writes both of its lines itself, so the four commands no longer repeat the message. The mode of a new directory is checked too, so a file system that cannot hold mode 0700 is refused at the first run and not at the second.
 - 2026-12-22, phase 6: `HostEndpoint` suppresses CA1001 as `MediaClient` does, because `Run` disposes the admission that holds the retry key.
 - 2026-12-22, before phase 7: the owner made the pool serve the repository again and asked for CI on both kinds of runner. `check` stays on ghr, because it holds the tests with real-time bounds; both acceptance jobs move to `ubuntu-24.04`, so a run needs one ghr slot and a full run tests the code on both. The job limits stay until a run on GitHub's machines is measured.
+- 2026-12-22, phase 7: on the owner's word the branch was pushed at 195491f and run 50968354457 dispatched; the queued runs of 3aceb0f were cancelled, so this is the first run with a result, and it holds phases 2 to 6 too.
+- 2026-12-22, phase 7: on GitHub's machines `acceptance-fixtures` passed (18 min 18 s) and `acceptance-repo` failed (40 min 50 s) with one cause: `ubuntu-24.04` refuses unprivileged user namespaces, so every `tools/harness.sh run` ended with the bench's exit 4 (`measurement-harness` A16, `media-transport` a27 and a28, `media-sources` a13 and a14). The step that prepares the machine now allows them. The other five suites passed, both repository-build suites among them. `check` had no ghr runner yet.

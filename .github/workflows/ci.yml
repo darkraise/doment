@@ -85,11 +85,12 @@ jobs:
         run: |
           echo "::error::cannot check out darkraise-framework at $PIN: push that framework commit to its origin, check the DARKRAISE_FRAMEWORK_DEPLOY_KEY secret, or check that outbound SSH to github.com is open"
 
-      # ghr's hosts have these from its managed packages.
-      - name: Install the packages a GitHub-hosted runner lacks
+      # ghr's hosts have the packages from its managed list, and allow the user namespaces of the network test bench.
+      - name: Prepare a GitHub-hosted runner
         if: runner.environment == 'github-hosted'
         timeout-minutes: 10
         run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg zlib1g-dev
 
