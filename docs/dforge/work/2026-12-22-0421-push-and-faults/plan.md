@@ -4,6 +4,7 @@
 **Asked:** 1. Make `master` pushable again, and see it pass on CI. 2. Close the faults that a peer, a local user or a failing system call can trigger. 3. (added by the owner on 2026-12-22, during the build) CI uses GitHub-hosted runners beside the self-hosted ones.
 **Panel:** requirements, design, feasibility, verification, risk; judge dforge:judge-opus; 18 confirmed and fixed, 1 refuted
 **Approved:** 2026-12-22
+**Landed:** 2026-12-22 120c4e5, from 120c4e5
 **Closed:** 2026-12-22 — landed on the owner's word
 
 ## What reading the code found
