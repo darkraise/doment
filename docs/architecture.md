@@ -640,7 +640,9 @@ the test stream of `Doment.Core.TestStream`, and only `--yes` is left to simulat
   3 s without an opened datagram from the client before the worker ends closes the session as `client-lost`; each
   session prints one open and one close line on standard error, the close line reading `session <id hex> close peer
   <addr:port> frames <sent> ringDrops <n> encodeFailed <n> recreated <n> rejected <n> end <...> worker <reason>`,
-  where the id is the connection id the host chose.
+  where the id is the connection id the host chose. A capture or an encoder that throws costs its stream, never the
+  agent: in its start the client gets StreamBusy 3, later StreamEnd reason 6 (`failed`), and the exception goes only
+  to the host's log, as one line `worker failed <exception>` (`IMediaLink.Failure`), because its text can hold paths.
 - **Client session rules** (`Doment.Client.ClientSession`; the media session in `MediaClient`, decode and
   presentation in `MediaPath`): one StreamRequest record on the control stream after the handshake; a Keepalive when
   it has sent nothing else for 500 ms; frames assembled in a 64-frame window; one Bye on the control stream on

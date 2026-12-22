@@ -65,7 +65,7 @@ Delivers: asked 2 (I58, I59), asked 1 (`FifthConnection`) · Changes: `HostContr
 - `Connects` first waits up to 50 ms for its socket to turn readable, so a refused connection is already closed when it sends: today's `Send` then fails every time, and `TrySend` fixes it.
 - Check: `HostControlTests` passes, and all of `evidence/accept-limit.sh`
 
-### Phase 5: Captures and encoders that throw
+### Phase 5: Captures and encoders that throw (done)
 Delivers: asked 2 (W6) · Changes: `MediaWorker.cs`, `InProcessWorkerLink.cs`, `IMediaLink.cs`, `StreamTypes.cs`, `HostSession.cs`, `HostEndpoint.cs` (`StreamRequest`), `MediaClient.cs` (its end-reason bound), their tests, the count in `media-transport.acceptance.cs` of the Protocol tests, the host session rules in `docs/architecture.md` · about 68 KB to read
 - Test first: a throw from the wait, the encode, the disposal and `Start`. The ring is always completed, even when a disposal throws, and an encoder that throws in `Start` leaves the capture disposed.
 - `ClientSessionTests` gets a StreamEnd with reason 6, reported as `failed`; reason 9 stays rejected.
@@ -128,3 +128,4 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, phase 3: before the change the evidence script measured 300 CPU ticks in 3 s at the limit (14 idle), no TCP line and 150 control lines; after it, 15 ticks and 3 TCP lines. `accept-limit.sh tcp` or `control` measures one half, and `AGENT=<path>` reuses a published agent.
 - 2026-12-22, phase 4: a refused attempt met a closed socket only on some runs, so `FifthConnection` now makes one while all four connections are open; without `TrySend` it failed three times of three.
 - 2026-12-22, phase 4: a connection joins the list once its thread has started, so a failing start leaves nothing to take off it.
+- 2026-12-22, phase 5: a disposal that throws ends the stream as `failed` even when every frame was sent, so a defect there is not hidden behind `done`. The host's line is `worker failed <exception with its stack, on one line>`, for a failed start as well.

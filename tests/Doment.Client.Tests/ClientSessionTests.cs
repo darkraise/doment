@@ -368,6 +368,22 @@ public sealed class ClientSessionTests
     }
 
     [Fact]
+    public void FailedEndIsReported()
+    {
+        using var pair = new ScriptedPair(Three);
+        pair.Host.WaitFor(RecordKind.StreamRequest, Generous);
+        pair.Host.Accept(Three);
+        pair.Host.Frame(0);
+        pair.Host.End(1, 0, EndReason.Failed);
+        ClientResult result = pair.Finish(Generous);
+
+        Assert.True(result.Ended);
+        Assert.Equal(EndReason.Failed, result.Report.WorkerEnd);
+        Assert.Equal("failed", EndReason.Failed.Identifier());
+        Assert.Empty(result.Rejected);
+    }
+
+    [Fact]
     public void EndWithoutAcceptEnds()
     {
         using var pair = new ScriptedPair(Three);

@@ -22,6 +22,8 @@ public sealed class InProcessWorkerLink(Func<IFrameCapture> captures, Func<IVide
 
     public long EncodeFailures => _worker?.EncodeFailures ?? 0;
 
+    public string? Failure => _worker?.Failure;
+
     public MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes)
     {
         if (_ring is not null)

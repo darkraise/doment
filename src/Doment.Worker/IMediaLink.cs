@@ -14,6 +14,9 @@ public interface IMediaLink : IDisposable
 
     long EncodeFailures { get; }
 
+    // The first exception a capture or an encoder threw, for the host's log alone: its text can hold paths.
+    string? Failure => null;
+
     // slotBytes: the largest encoded frame the stream can carry.
     MediaStartStatus Start(CaptureFormat format, uint frames, int slotBytes);
 

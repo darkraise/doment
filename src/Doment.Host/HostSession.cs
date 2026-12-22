@@ -191,7 +191,16 @@ internal sealed class HostSession : IDisposable
         _workerReported = true;
         if ((EndReason)reason != EndReason.Done)
         {
-            log.WriteLine("worker " + ((EndReason)reason).Identifier());
+            LogWorker((EndReason)reason, log);
+        }
+    }
+
+    // What a capture or an encoder threw in StartLink, when one did.
+    public void ReportStart(TextWriter log)
+    {
+        if (_link.Failure is not null)
+        {
+            LogWorker(EndReason.Failed, log);
         }
     }
 
@@ -290,6 +299,12 @@ internal sealed class HostSession : IDisposable
             plaintext.CopyTo(_postedBytes.AsSpan(slot * MediaLimits.MaxPlaintext));
             _postedCount++;
         }
+    }
+
+    private void LogWorker(EndReason reason, TextWriter log)
+    {
+        string failure = _link.Failure is { } text ? " " + text.ReplaceLineEndings(" ") : "";
+        log.WriteLine($"worker {reason.Identifier()}{failure}");
     }
 
     private StreamEnded Counts(EndReason reason) =>

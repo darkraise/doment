@@ -30,6 +30,7 @@ public enum HelloRule
     OutOfBoundsGetsBusy2,
     UnavailableGetsBusy3,
     UnsupportedGetsBusy2,
+    ThrowingStartGetsBusy3,
 }
 
 public enum EndingRule
@@ -42,6 +43,7 @@ public enum EndingRule
     StopMidStream,
     WorkerDeviceLost,
     WorkerCaptureStalled,
+    WorkerFailed,
 }
 
 [Collection(HostGroup.Name)]
@@ -189,6 +191,7 @@ public sealed class HostEndpointTests
     [InlineData(HelloRule.OutOfBoundsGetsBusy2)]
     [InlineData(HelloRule.UnavailableGetsBusy3)]
     [InlineData(HelloRule.UnsupportedGetsBusy2)]
+    [InlineData(HelloRule.ThrowingStartGetsBusy3)]
     public void HelloRules(HelloRule rule)
     {
         var fakes = new List<FakeMediaLink>();
@@ -196,6 +199,7 @@ public sealed class HostEndpointTests
         {
             HelloRule.UnavailableGetsBusy3 => Track(fakes, MediaStartStatus.Unavailable),
             HelloRule.UnsupportedGetsBusy2 => Track(fakes, MediaStartStatus.Unsupported),
+            HelloRule.ThrowingStartGetsBusy3 => FirstThrows(atFrame: null),
             _ => HostHarness.Simulated(),
         };
         using var host = new HostHarness(links);
@@ -253,6 +257,18 @@ public sealed class HostEndpointTests
                 Assert.True(Assert.Single(fakes).Disposed);
                 break;
 
+            case HelloRule.ThrowingStartGetsBusy3:
+            {
+                a.Hello(Short);
+                Assert.Equal(BusyReason.CaptureUnavailable, a.WaitFor(r => r.Kind == RecordKind.StreamBusy, Generous).Busy);
+                host.Log.WaitLine(l => l == "busy 3 peer 10.0.0.2:40000", Generous);
+                Assert.Single(host.Log.Texts(), IsScriptedFailure);
+
+                a.Hello(Short);
+                a.WaitFor(r => r.Kind == RecordKind.StreamAccept, Generous);
+                break;
+            }
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(rule), rule, null);
         }
@@ -267,12 +283,14 @@ public sealed class HostEndpointTests
     [InlineData(EndingRule.StopMidStream)]
     [InlineData(EndingRule.WorkerDeviceLost)]
     [InlineData(EndingRule.WorkerCaptureStalled)]
+    [InlineData(EndingRule.WorkerFailed)]
     public void EndingRules(EndingRule rule)
     {
         Func<IMediaLink> links = rule switch
         {
             EndingRule.WorkerDeviceLost => () => new FakeMediaLink(publish: 5, end: EndReason.DeviceLost),
             EndingRule.WorkerCaptureStalled => () => new FakeMediaLink(publish: 5, end: EndReason.CaptureStalled),
+            EndingRule.WorkerFailed => FirstThrows(atFrame: 5),
             _ => HostHarness.Simulated(),
         };
         using var host = new HostHarness(links);
@@ -393,6 +411,20 @@ public sealed class HostEndpointTests
                 List<string> lines = host.Log.Texts();
                 int worker = lines.IndexOf($"worker {reason.Identifier()}");
                 Assert.InRange(worker, 0, lines.IndexOf(close.Text) - 1);
+                break;
+            }
+
+            case EndingRule.WorkerFailed:
+            {
+                using var a = host.Client(ClientA, keepalive: true);
+                a.Hello(Short);
+                Assert.Equal(EndReason.Failed, a.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous).End);
+                Assert.EndsWith("end bye worker failed", CloseLine(host).Text, StringComparison.Ordinal);
+                Assert.Single(host.Log.Texts(), IsScriptedFailure);
+
+                using var b = host.Client(ClientB, keepalive: true);
+                b.Hello(Short);
+                Assert.Equal(EndReason.Done, b.WaitFor(r => r.Kind == RecordKind.StreamEnd, Generous).End);
                 break;
             }
 
@@ -520,6 +552,29 @@ public sealed class HostEndpointTests
             return fake;
         };
 
+    // The first link's capture throws, in Start or when it is asked for frame `atFrame`; the later ones work.
+    private static Func<IMediaLink> FirstThrows(int? atFrame)
+    {
+        int made = 0;
+        return () =>
+        {
+            if (made++ > 0)
+            {
+                return HostHarness.Simulated()();
+            }
+
+            var screen = new SimulatedScreen(SystemClock.Instance);
+            return new InProcessWorkerLink(
+                () => new ThrowingCapture(new SimulatedCapture(screen), atFrame),
+                () => new SimulatedEncoder(screen.Clock, TimeSpan.Zero),
+                screen.Clock
+            );
+        };
+    }
+
+    private static bool IsScriptedFailure(string line) =>
+        line.StartsWith("worker failed System.InvalidOperationException: scripted capture failure ", StringComparison.Ordinal);
+
     private static TimedLine CloseLine(HostHarness host) =>
         host.Log.WaitLine(l => l.Contains(" close ", StringComparison.Ordinal), TimeSpan.FromSeconds(20));
 
@@ -542,6 +597,26 @@ public sealed class HostEndpointTests
         int at = Array.IndexOf(words, name);
         Assert.True(at >= 0 && at + 1 < words.Length, $"no {name} in {close.Text}");
         return long.Parse(words[at + 1], System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private sealed class ThrowingCapture(IFrameCapture inner, int? atFrame) : IFrameCapture
+    {
+        private int _asked;
+
+        public CaptureCapabilities Capabilities => inner.Capabilities;
+
+        public CaptureStatus Start(CaptureFormat format) => atFrame is null ? throw Scripted() : inner.Start(format);
+
+        public CaptureStatus WaitFrame(TimeSpan timeout, CancellationToken stop, out CapturedFrame frame) =>
+            _asked++ == atFrame ? throw Scripted() : inner.WaitFrame(timeout, stop, out frame);
+
+        public void Release(in CapturedFrame frame) => inner.Release(frame);
+
+        public void Stop() => inner.Stop();
+
+        public void Dispose() => inner.Dispose();
+
+        private static InvalidOperationException Scripted() => new("scripted capture failure");
     }
 }
 

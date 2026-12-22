@@ -7,6 +7,7 @@ public enum EndReason : byte
     DeviceLost,
     CaptureStalled,
     ControlTimeout,
+    Failed,
 }
 
 public enum BusyReason : byte
@@ -46,6 +47,7 @@ public static class MediaIdentifiers
             EndReason.DeviceLost => "device-lost",
             EndReason.CaptureStalled => "capture-stalled",
             EndReason.ControlTimeout => "control-timeout",
+            EndReason.Failed => "failed",
             _ => throw new ArgumentOutOfRangeException(nameof(r), r, null),
         };
 }

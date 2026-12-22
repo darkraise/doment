@@ -27,10 +27,13 @@ public sealed class MediaWorker(
     private int _recreations;
     private long _encodeFailures;
     private long _steadyAllocatedBytes = -1;
+    private string? _failure;
 
     public int Recreations => Volatile.Read(ref _recreations);
 
     public long EncodeFailures => Interlocked.Read(ref _encodeFailures);
+
+    public string? Failure => Volatile.Read(ref _failure);
 
     public long? SteadyAllocatedBytes => Volatile.Read(ref _steadyAllocatedBytes) is >= 0 and var bytes ? bytes : null;
 
@@ -41,26 +44,25 @@ public sealed class MediaWorker(
             throw new InvalidOperationException("the worker was already started");
         }
 
-        CaptureStatus captureStatus = OpenCapture(out IFrameCapture? capture);
-        if (captureStatus != CaptureStatus.Ok)
+        MediaStartStatus status;
+        try
         {
-            return captureStatus == CaptureStatus.Unsupported ? MediaStartStatus.Unsupported : MediaStartStatus.Unavailable;
+            status = Open();
+        }
+#pragma warning disable CA1031 // A capture or an encoder that throws costs its stream, never the agent.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            Fail(e);
+            status = MediaStartStatus.Unavailable;
         }
 
-        CodecStatus encoderStatus = OpenEncoder(out IVideoEncoder? encoder);
-        if (encoderStatus != CodecStatus.Ok)
+        if (status != MediaStartStatus.Ok)
         {
-            capture!.Dispose();
-            return encoderStatus is CodecStatus.Unsupported or CodecStatus.InvalidData
-                ? MediaStartStatus.Unsupported
-                : MediaStartStatus.Unavailable;
+            Close();
         }
 
-        _capture = capture;
-        _encoder = encoder;
-        _thread = new Thread(Run) { IsBackground = true, Name = "doment-media-worker" };
-        _thread.Start();
-        return MediaStartStatus.Ok;
+        return status;
     }
 
     // Returns once the worker thread has ended the stream; the ring then holds its end reason.
@@ -87,48 +89,84 @@ public sealed class MediaWorker(
         _stop.Dispose();
     }
 
-    private CaptureStatus OpenCapture(out IFrameCapture? capture)
+    private MediaStartStatus Open()
     {
-        capture = captures();
-        CaptureStatus status = capture.Start(format);
-        if (status != CaptureStatus.Ok)
+        CaptureStatus captureStatus = OpenCapture();
+        if (captureStatus != CaptureStatus.Ok)
         {
-            capture.Dispose();
-            capture = null;
+            return captureStatus == CaptureStatus.Unsupported ? MediaStartStatus.Unsupported : MediaStartStatus.Unavailable;
         }
 
-        return status;
+        CodecStatus encoderStatus = OpenEncoder();
+        if (encoderStatus != CodecStatus.Ok)
+        {
+            return encoderStatus is CodecStatus.Unsupported or CodecStatus.InvalidData
+                ? MediaStartStatus.Unsupported
+                : MediaStartStatus.Unavailable;
+        }
+
+        var thread = new Thread(Run) { IsBackground = true, Name = "doment-media-worker" };
+        thread.Start();
+        _thread = thread;
+        return MediaStartStatus.Ok;
     }
 
-    private CodecStatus OpenEncoder(out IVideoEncoder? encoder)
+    // The field holds the instance before its Start, so that Close disposes one that refused or threw.
+    private CaptureStatus OpenCapture()
     {
-        encoder = encoders();
-        CodecStatus status = encoder.Start(new VideoFormat(format.Width, format.Height, format.FramesPerSecond));
-        if (status != CodecStatus.Ok)
-        {
-            encoder.Dispose();
-            encoder = null;
-        }
+        _capture = captures();
+        return _capture.Start(format);
+    }
 
-        return status;
+    private CodecStatus OpenEncoder()
+    {
+        _encoder = encoders();
+        return _encoder.Start(new VideoFormat(format.Width, format.Height, format.FramesPerSecond));
+    }
+
+    // False when either threw; both are disposed all the same.
+    private bool Close()
+    {
+        bool encoderClosed = Close(_encoder);
+        _encoder = null;
+        bool captureClosed = Close(_capture);
+        _capture = null;
+        return encoderClosed && captureClosed;
+    }
+
+#pragma warning disable CA1031 // A capture or an encoder that throws costs its stream, never the agent.
+    private bool Close(IDisposable? seam)
+    {
+        try
+        {
+            seam?.Dispose();
+            return true;
+        }
+        catch (Exception e)
+        {
+            Fail(e);
+            return false;
+        }
     }
 
     private void Run()
     {
-        EndReason reason = EndReason.Stopped;
+        EndReason reason;
         try
         {
             reason = Stream();
         }
-        finally
+        catch (Exception e)
         {
-            _encoder?.Dispose();
-            _encoder = null;
-            _capture?.Dispose();
-            _capture = null;
-            ring.Complete(reason);
+            Fail(e);
+            reason = EndReason.Failed;
         }
+
+        ring.Complete(Close() ? reason : EndReason.Failed);
     }
+#pragma warning restore CA1031
+
+    private void Fail(Exception e) => Interlocked.CompareExchange(ref _failure, e.ToString(), null);
 
     private EndReason Stream()
     {
@@ -265,12 +303,11 @@ public sealed class MediaWorker(
                     capture.Dispose();
                     _capture = null;
                     Interlocked.Increment(ref _recreations);
-                    if (OpenCapture(out IFrameCapture? recreated) != CaptureStatus.Ok)
+                    if (OpenCapture() != CaptureStatus.Ok)
                     {
                         return EndReason.DeviceLost;
                     }
 
-                    _capture = recreated;
                     break;
             }
         }
@@ -281,12 +318,6 @@ public sealed class MediaWorker(
         _encoder!.Dispose();
         _encoder = null;
         Interlocked.Increment(ref _recreations);
-        if (OpenEncoder(out IVideoEncoder? recreated) != CodecStatus.Ok)
-        {
-            return false;
-        }
-
-        _encoder = recreated;
-        return true;
+        return OpenEncoder() == CodecStatus.Ok;
     }
 }

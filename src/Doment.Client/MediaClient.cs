@@ -1175,7 +1175,7 @@ internal sealed class MediaClient(
                 break;
 
             case RecordKind.StreamEnd:
-                if (record.End is < EndReason.Done or > EndReason.ControlTimeout)
+                if (record.End is < EndReason.Done or > EndReason.Failed)
                 {
                     _endReason++;
                     break;

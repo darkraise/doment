@@ -920,6 +920,7 @@ public sealed class HostEndpoint
 
         if (status != MediaStartStatus.Ok)
         {
+            session.ReportStart(_log);
             session.Dispose();
             StreamBusy(
                 status == MediaStartStatus.Unsupported ? BusyReason.OutOfRange : BusyReason.CaptureUnavailable,

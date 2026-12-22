@@ -89,6 +89,11 @@ public sealed class MediaWorkerTests
     [InlineData("TimeoutOnly")]
     [InlineData("StopMidStream")]
     [InlineData("StartUnavailable")]
+    [InlineData("WaitThrows")]
+    [InlineData("EncodeThrows")]
+    [InlineData("RestartThrows")]
+    [InlineData("CaptureDisposeThrows")]
+    [InlineData("EncoderDisposeThrows")]
     public void EndReasons(string fault)
     {
         using var ring = new MediaRing(8, SmallBytes);
@@ -174,6 +179,39 @@ public sealed class MediaWorkerTests
                 break;
             }
 
+            case "WaitThrows":
+            case "EncodeThrows":
+            case "RestartThrows":
+            case "CaptureDisposeThrows":
+            case "EncoderDisposeThrows":
+            {
+                (string member, int call, int frames) = fault switch
+                {
+                    "WaitThrows" => ("capture.WaitFrame", 6, 5),
+                    "EncodeThrows" => ("encoder.Encode", 6, 5),
+                    "RestartThrows" => ("capture.Start", 2, 3),
+                    "CaptureDisposeThrows" => ("capture.Dispose", 1, 8),
+                    _ => ("encoder.Dispose", 1, 8),
+                };
+                var seams = new ThrowingSeams(member, call);
+                ScreenFaults? faults = fault == "RestartThrows" ? new ScreenFaults(LoseDeviceOnceAt: 3) : null;
+                var screen = new SimulatedScreen(new ManualClock(), faults);
+                using var worker = new MediaWorker(
+                    () => seams.Capture(new SimulatedCapture(screen)),
+                    () => seams.Encoder(new SimulatedEncoder(screen.Clock, TimeSpan.Zero)),
+                    screen.Clock,
+                    ring,
+                    Small,
+                    8
+                );
+                Assert.Equal(MediaStartStatus.Ok, worker.Start());
+                Assert.Equal(Enumerable.Range(0, frames).Select(n => (uint)n), Drain(ring, Small));
+                Assert.Equal(EndReason.Failed, ring.Ended);
+                Assert.Contains("scripted " + member, worker.Failure, StringComparison.Ordinal);
+                Assert.Equal(0, seams.Undisposed);
+                break;
+            }
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(fault), fault, null);
         }
@@ -230,6 +268,29 @@ public sealed class MediaWorkerTests
         );
 
         Assert.Equal(expected, link.Start(Small, 30, SmallBytes));
+    }
+
+    [Theory]
+    [InlineData("capture.Create")]
+    [InlineData("capture.Start")]
+    [InlineData("encoder.Create")]
+    [InlineData("encoder.Start")]
+    [InlineData("capture.Dispose")]
+    public void ThrowingStartIsUnavailable(string member)
+    {
+        var seams = new ThrowingSeams(member);
+        var screen = new SimulatedScreen(new ManualClock());
+        // Only a start that is refused disposes the capture.
+        CodecFaults? faults = member == "capture.Dispose" ? new CodecFaults { StartStatus = CodecStatus.Unavailable } : null;
+        using var link = new InProcessWorkerLink(
+            () => seams.Capture(new SimulatedCapture(screen)),
+            () => seams.Encoder(new SimulatedEncoder(screen.Clock, TimeSpan.Zero, faults)),
+            screen.Clock
+        );
+
+        Assert.Equal(MediaStartStatus.Unavailable, link.Start(Small, 30, SmallBytes));
+        Assert.Contains("scripted " + member, link.Failure, StringComparison.Ordinal);
+        Assert.Equal(0, seams.Undisposed);
     }
 
     [Theory]
@@ -768,6 +829,93 @@ public sealed class MediaWorkerTests
         public void Stop() => inner.Stop();
 
         public void Dispose() => inner.Dispose();
+    }
+
+    // Wraps captures and encoders so that one member throws, on its `call`th call over all the instances.
+    private sealed class ThrowingSeams(string member, int call = 1)
+    {
+        private readonly HashSet<object> _undisposed = [];
+        private int _calls;
+
+        public int Undisposed => _undisposed.Count;
+
+        public IFrameCapture Capture(IFrameCapture inner)
+        {
+            Called("capture.Create");
+            var capture = new ThrowingCapture(inner, this);
+            _undisposed.Add(capture);
+            return capture;
+        }
+
+        public IVideoEncoder Encoder(IVideoEncoder inner)
+        {
+            Called("encoder.Create");
+            var encoder = new ThrowingEncoder(inner, this);
+            _undisposed.Add(encoder);
+            return encoder;
+        }
+
+        private void Called(string name)
+        {
+            if (name == member && ++_calls == call)
+            {
+                throw new InvalidOperationException("scripted " + member);
+            }
+        }
+
+        private sealed class ThrowingCapture(IFrameCapture inner, ThrowingSeams seams) : IFrameCapture
+        {
+            public CaptureCapabilities Capabilities => inner.Capabilities;
+
+            public CaptureStatus Start(CaptureFormat format)
+            {
+                seams.Called("capture.Start");
+                return inner.Start(format);
+            }
+
+            public CaptureStatus WaitFrame(TimeSpan timeout, CancellationToken stop, out CapturedFrame frame)
+            {
+                seams.Called("capture.WaitFrame");
+                return inner.WaitFrame(timeout, stop, out frame);
+            }
+
+            public void Release(in CapturedFrame frame) => inner.Release(frame);
+
+            public void Stop() => inner.Stop();
+
+            public void Dispose()
+            {
+                seams._undisposed.Remove(this);
+                inner.Dispose();
+                seams.Called("capture.Dispose");
+            }
+        }
+
+        private sealed class ThrowingEncoder(IVideoEncoder inner, ThrowingSeams seams) : IVideoEncoder
+        {
+            public EncoderCapabilities Capabilities => inner.Capabilities;
+
+            public CodecStatus Start(VideoFormat format)
+            {
+                seams.Called("encoder.Start");
+                return inner.Start(format);
+            }
+
+            public CodecStatus Encode(in CapturedFrame frame, Span<byte> destination, out int written)
+            {
+                seams.Called("encoder.Encode");
+                return inner.Encode(frame, destination, out written);
+            }
+
+            public void Stop() => inner.Stop();
+
+            public void Dispose()
+            {
+                seams._undisposed.Remove(this);
+                inner.Dispose();
+                seams.Called("encoder.Dispose");
+            }
+        }
     }
 
     // Every encoder after the first is a recreation, so it starts with the faults' restart status.

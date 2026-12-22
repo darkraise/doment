@@ -249,6 +249,6 @@ public sealed class MediaTransportProtocolAcceptance
 
         Assert.Equal("control-timeout", EndReason.ControlTimeout.Identifier());
         Assert.Contains(Enum.GetNames<EndReason>(), n => n == "ControlTimeout");
-        Assert.Equal(5, Enum.GetValues<EndReason>().Length);
+        Assert.Equal(6, Enum.GetValues<EndReason>().Length);
     }
 }
