@@ -23,7 +23,14 @@ jobs:
       fail-fast: false
       matrix:
         suite: [check, acceptance-repo, acceptance-fixtures]
-    runs-on: [self-hosted, doment-linux]
+        include:
+          - suite: check
+            runner: [self-hosted, doment-linux]
+          - suite: acceptance-repo
+            runner: ubuntu-24.04
+          - suite: acceptance-fixtures
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.suite == 'acceptance-repo' && 105 || matrix.suite == 'check' && 65 || 60 }}
     env:
       MSBUILDDISABLENODEREUSE: 1
@@ -78,8 +85,19 @@ jobs:
         run: |
           echo "::error::cannot check out darkraise-framework at $PIN: push that framework commit to its origin, check the DARKRAISE_FRAMEWORK_DEPLOY_KEY secret, or check that outbound SSH to github.com is open"
 
+      # ghr's hosts have these from its managed packages.
+      - name: Install the packages a GitHub-hosted runner lacks
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg zlib1g-dev
+
+      # GitHub guarantees 14 GB of disk on its machines.
       - name: Verify the runner and the checkouts
         id: verify
+        env:
+          DOMENT_CI_MIN_FREE_GB: ${{ runner.environment == 'github-hosted' && '10' || '20' }}
         run: bash build/ci.sh verify
 
       - name: Set up the .NET SDK

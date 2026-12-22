@@ -69,18 +69,19 @@ verify() {
     fi
   fi
 
-  local tool pkg
+  local tool pkg where="ghr's managed packages on the runner host"
+  [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] && where="the packages step of .github/workflows/ci.yml"
   for tool in clang:clang jq:jq file:file ps:procps pgrep:procps flock:util-linux ip:iproute2 unshare:util-linux \
     nsenter:util-linux setpriv:util-linux ffmpeg:ffmpeg ffprobe:ffmpeg; do
     pkg=${tool#*:}
     tool=${tool%%:*}
     if ! command -v "$tool" > /dev/null 2>&1; then
-      echo "::error::$pkg is missing on the runner; add it to ghr's managed packages on the runner host"
+      echo "::error::$pkg is missing on the runner; add it to $where"
       failed=1
     fi
   done
   if [[ ! -f $zlib/zlib.h ]]; then
-    echo "::error::zlib1g-dev is missing on the runner; add it to ghr's managed packages on the runner host"
+    echo "::error::zlib1g-dev is missing on the runner; add it to $where"
     failed=1
   fi
 

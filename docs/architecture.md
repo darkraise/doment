@@ -359,9 +359,9 @@ contributions: the audio codec (M3), the video surface control (M7), the termina
    access.
 5. **No merge queue while ghr serves doment.** ghr does not refuse `merge_group` jobs, and a merge queue runs a fork
    pull request's code as base-repository code.
-6. **The key is readable on the runner host during the framework checkout.** It is in that step's process
+6. **The key is readable on a ghr host during the framework checkout.** It is in that step's process
    environment, which another job running on the ghr host as the same user can read. That is inside ghr's trust
-   domain: every repository it serves is the owner's.
+   domain: every repository it serves is the owner's. A GitHub-hosted runner serves one job and is then discarded.
 
 ## Third-party register and gate
 
@@ -938,20 +938,21 @@ section records the shape.
   of its own, so no master run is cancelled.
 - **Timeouts:** 65 minutes for `check`, 105 for `acceptance-repo` and 60 for `acceptance-fixtures`, each about twice
   its longest duration in three consecutive green full runs (32 min 42 s, 51 min 26 s and 28 min 49 s; runs
-  46857360177, 46868814080 and 46878259096, 2026-12-02). A job waiting for a runner does not use its timeout.
-- **Host load:** each host of the pool runs at most two doment jobs at once (ghr's `max` for the repository, set on
-  the host). `primary` has 8 CPUs and the secondary 6, and with four 3-CPU jobs at once on `primary` a different
-  test with a real-time bound failed in each run (bench register row 36).
+  46857360177, 46868814080 and 46878259096, 2026-12-02), all of them on ghr; the acceptance jobs have not been measured
+  on GitHub's machines yet. A job waiting for a runner does not use its timeout.
+- **Host load:** a run puts one job, `check`, on the pool, and each host of it runs at most two doment jobs at once
+  (ghr's `max` for the repository, set on the host). `primary` has 8 CPUs and the secondary 6, and with four 3-CPU jobs
+  at once on `primary` a different test with a real-time bound failed in each run (bench register row 36).
 - **Steps:** check out doment (`fetch-depth: 0`, `lfs: false`, `persist-credentials: false`); read the pin with bash
   alone, check that it is one 40-character hash and that `ssh` is present; check out the framework at the pin into
   `external/darkraise-framework` with the deploy key (same flags, plus `GIT_LFS_SKIP_SMUDGE=1`), with an annotation
-  naming the pin when that fails; `build/ci.sh verify`; `actions/setup-dotnet` from `global.json` into
-  `$RUNNER_TEMP/dotnet`; `dotnet --version`; `dotnet tool restore`, under `flock` on
-  `$HOME/.nuget/doment-tool-restore.lock`, because two jobs restoring the same tool into the shared package folder at
-  once fail; then `build/ci.sh <entry>`. The `check` entry alone has a last step, `Timing-bound tests (reported, not
-  gating)`: `build/ci.sh timing` with `continue-on-error: true` and a 20-minute limit, so its failure shows on the
-  step and as a warning while the job stays green. It runs only when the `build/ci.sh verify` step succeeded: after a
-  failed verify the deploy key may still be on disk, and no tree code runs then.
+  naming the pin when that fails; on a GitHub-hosted runner only, the packages its image lacks; `build/ci.sh verify`;
+  `actions/setup-dotnet` from `global.json` into `$RUNNER_TEMP/dotnet`; `dotnet --version`; `dotnet tool restore`, under
+  `flock` on `$HOME/.nuget/doment-tool-restore.lock`, because two jobs restoring the same tool into the shared package
+  folder at once fail; then `build/ci.sh <entry>`. The `check` entry alone has a last step, `Timing-bound tests
+  (reported, not gating)`: `build/ci.sh timing` with `continue-on-error: true` and a 20-minute limit, so its failure
+  shows on the step and as a warning while the job stays green. It runs only when the `build/ci.sh verify` step
+  succeeded: after a failed verify the deploy key may still be on disk, and no tree code runs then.
 - **Invariants:** no step before the framework checkout runs a file from the checked-out tree, since such a file could
   write `GITHUB_ENV` and capture the key; every `uses:` is an `actions/*` action at a full commit SHA (the repository
   also requires SHA pinning); the job environment disables node reuse, the MSBuild server and the shared compiler, and
@@ -962,19 +963,26 @@ section records the shape.
 
 - **The job condition** runs a `pull_request` job only when the head repository is doment itself, so a fork's pull
   request that leaves the workflow alone shows as skipped. It does not stop a fork that edits the workflow.
-- **ghr's job-started hook** ends the runner's worker for any job whose event comes from a fork.
+- **ghr's job-started hook** ends the runner's worker for any job whose event comes from a fork. On a GitHub-hosted
+  runner such a job reaches nothing of doment's: GitHub withholds the deploy key from a fork's `pull_request` run.
 - **The repository's approval setting** requires the owner's approval before any external contributor's workflow
   runs (`fork-pr-contributor-approval`: `all_external_contributors`).
 
 ### Runners
 
-Jobs run only on `[self-hosted, doment-linux]`, a ghr pool on the owner's host; no workflow names a GitHub-hosted
-label. ghr registers a runner only while a job is queued. Every runner is the user `ghrunner` with one `HOME`, so jobs
-share `~/.nuget/packages`. The jobs need `clang`, `zlib1g-dev`, `jq`, `file`, `procps`, `iproute2` (`ip`),
-`util-linux` (`flock`, `unshare`, `nsenter`, `setpriv`), `openssh-client` and `ffmpeg` with libx264 (`ffmpeg`,
-`ffprobe`; build-and-test-only B4), which come from ghr's managed packages
-(a host-wide list, `ghr package install <name>`); `build/ci.sh verify` names any that is missing. The bench's tests
-also need `/dev/net/tun`, opened read-write.
+The matrix names each entry's runner, so moving a job is one line. `check` runs on `[self-hosted, doment-linux]`, a
+ghr pool on the owner's hosts: it holds the tests with real-time bounds, and its timing step reports on those hosts.
+`acceptance-repo` and `acceptance-fixtures` run on GitHub's `ubuntu-24.04`, which is free for a public repository. A
+full `acceptance-repo` run repeats the whole build and test suite, so the code is tested on both kinds of runner.
+
+ghr registers a runner only while a job is queued. Every ghr runner is the user `ghrunner` with one `HOME`, so its jobs
+share `~/.nuget/packages`. A GitHub-hosted runner is a new virtual machine for each job, with 4 CPUs, no package cache
+and 14 GB of disk guaranteed, so the free-space minimum of `build/ci.sh verify` is 10 GB there. The jobs need `clang`,
+`zlib1g-dev`, `jq`, `file`, `procps`, `iproute2` (`ip`), `util-linux` (`flock`, `unshare`, `nsenter`, `setpriv`),
+`openssh-client` and `ffmpeg` with libx264 (`ffmpeg`, `ffprobe`; build-and-test-only B4). On ghr they come from its
+managed packages (a host-wide list, `ghr package install <name>`); on `ubuntu-24.04` the image has all but `zlib1g-dev`
+and `ffmpeg`, which a workflow step installs with apt. `build/ci.sh verify` names any that is missing and where to add
+it. The bench's tests also need `/dev/net/tun`, opened read-write.
 
 ### The secret
 

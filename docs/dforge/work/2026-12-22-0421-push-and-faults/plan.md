@@ -1,7 +1,7 @@
 # M1 and M2 follow-ups, part 1: a pushable master, and the faults that can be triggered
 
 **Design:** docs/dforge/work/2026-12-22-0334-m1-m2-follow-ups/design.md · part 1 of 3
-**Asked:** 1. Make `master` pushable again, and see it pass on CI. 2. Close the faults that a peer, a local user or a failing system call can trigger.
+**Asked:** 1. Make `master` pushable again, and see it pass on CI. 2. Close the faults that a peer, a local user or a failing system call can trigger. 3. (added by the owner on 2026-12-22, during the build) CI uses GitHub-hosted runners beside the self-hosted ones.
 **Panel:** requirements, design, feasibility, verification, risk; judge dforge:judge-opus; 18 confirmed and fixed, 1 refuted
 **Approved:** 2026-12-22
 **Branch:** dforge/2026-12-22-0421-push-and-faults
@@ -106,6 +106,7 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - A8 (asked 2): a throwing capture or encoder gives the client `failed` and the host a line with the exception, and the next stream is served — new rows in `MediaWorkerTests.EndReasons`, `HostEndpointTests.EndingRules` and `ClientSessionTests`; `Start` gives StreamBusy 3
 - A9 (asked 2): a directory another process makes with wider access during creation is refused, a relative `XDG_DATA_HOME` is ignored with a line, text around the key is `Corrupt` — `StateDirectoryTests.PrepareChecksWhatItDidNotMake`, `StateDirectoryTests.Resolve`, `AgentStateProcessTests.RelativeDataHomeIsReported` for the line, `EcdsaDeviceKeyTests.OnlyTheKeyBlock`
 - A10 (asked 2): the guards of D6 — `RecordLayerTests.SealerRefusesAnEarlierEpoch`, `HandshakeTests.RefusalIsWrittenOnce`, `RetryTokenTests.DisposedTokensThrow`, `PairedListFileTests.ThrowingSyncIsNotDurable`, `PolicyTests.NullCapabilitiesThrow`, `ClientSessionTests.NullSecurityThrows`. Two things rest on the review alone: that the retry key's bytes are zeroed, and the failing thread start of phase 4
+- A11 (asked 3): in the dispatched run of A2, `check` ran on `doment-linux` and both acceptance jobs on `ubuntu-24.04` — `gh api repos/{owner}/{repo}/actions/runs/<id>/jobs --jq '.jobs[] | [.name, .labels]'`; the layout itself by `ci-pushed-branches.acceptance.sh`, A8 and A11
 
 ## Gates
 
@@ -131,3 +132,4 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, phase 5: a disposal that throws ends the stream as `failed` even when every frame was sent, so a defect there is not hidden behind `done`. The host's line is `worker failed <exception with its stack, on one line>`, for a failed start as well.
 - 2026-12-22, phase 6: `StateDirectory.Resolve` takes the standard error writer and writes both of its lines itself, so the four commands no longer repeat the message. The mode of a new directory is checked too, so a file system that cannot hold mode 0700 is refused at the first run and not at the second.
 - 2026-12-22, phase 6: `HostEndpoint` suppresses CA1001 as `MediaClient` does, because `Run` disposes the admission that holds the retry key.
+- 2026-12-22, before phase 7: the owner made the pool serve the repository again and asked for CI on both kinds of runner. `check` stays on ghr, because it holds the tests with real-time bounds; both acceptance jobs move to `ubuntu-24.04`, so a run needs one ghr slot and a full run tests the code on both. The job limits stay until a run on GitHub's machines is measured.

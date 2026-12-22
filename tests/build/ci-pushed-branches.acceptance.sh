@@ -12,7 +12,7 @@ export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPE
 unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
   DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
   GITHUB_ACTIONS DOMENT_CI_PIN_ON_MASTER DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB DOMENT_CI_FRAMEWORK RUNNER_TEMP \
-  DOMENT_CI_TUN DOMENT_CHECK_TEST_MODULES
+  DOMENT_CI_TUN DOMENT_CHECK_TEST_MODULES RUNNER_ENVIRONMENT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_LFS_SKIP_SMUDGE=1
 export GIT_AUTHOR_NAME=acceptance GIT_AUTHOR_EMAIL=acceptance@doment.invalid
 export GIT_COMMITTER_NAME=acceptance GIT_COMMITTER_EMAIL=acceptance@doment.invalid
@@ -325,6 +325,15 @@ t_A11() {
     count_is '^::error::' 1
     if [[ $t == zlib.h ]]; then : > "$TREE/zlib/zlib.h"; else mv "$TREE/$t.off" "$TREE/stub/$t"; fi
   done
+  case_ "a tool missing on a GitHub-hosted runner"
+  mv "$TREE/stub/ffmpeg" "$TREE/ffmpeg.off"
+  CI_ENV=(RUNNER_ENVIRONMENT=github-hosted)
+  ci verify
+  CI_ENV=()
+  mv "$TREE/ffmpeg.off" "$TREE/stub/ffmpeg"
+  rc_is 1
+  line_is "::error::ffmpeg is missing on the runner; add it to the packages step of .github/workflows/ci.yml"
+  count_is '^::error::' 1
   case_ "TUN device cannot be opened"
   CI_ENV=(DOMENT_CI_TUN=/nonexistent/tun)
   ci verify
@@ -499,6 +508,14 @@ t_usage() {
 WORKFLOWS=("$REPO_ROOT"/.github/workflows/*.yml)
 C5_IF="github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
 C5_GROUP="ci-\${{ github.event_name }}-\${{ github.ref }}\${{ github.ref == 'refs/heads/master' && format('-{0}', github.run_id) || '' }}"
+C5_MATRIX='        suite: [check, acceptance-repo, acceptance-fixtures]
+        include:
+          - suite: check
+            runner: [self-hosted, doment-linux]
+          - suite: acceptance-repo
+            runner: ubuntu-24.04
+          - suite: acceptance-fixtures
+            runner: ubuntu-24.04'
 C5_PIN="\${{ matrix.suite == 'check' && ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && '1' || '0' }}"
 
 top_block() { # top_block <file> <key>: the lines under a top-level key, up to the next top-level line
@@ -543,11 +560,16 @@ t_A8() {
   for f in "${WORKFLOWS[@]}"; do
     case_ "runners and actions of ${f##*/}"
     OUT=$(<"$f")
-    hasnt 'runs-on:.*(ubuntu|windows|macos)-'
-    eq "$(grep -E '^ *runs-on:' "$f")" "    runs-on: [self-hosted, doment-linux]" "runs-on"
+    eq "$(grep -E '^ *runs-on:' "$f")" "    runs-on: \${{ matrix.runner }}" "runs-on"
+    eq "$(awk '/^      matrix:$/ { f = 1; next } /^ {0,6}[^ ]/ { f = 0 } f' "$f")" "$C5_MATRIX" "matrix"
     count_is '^ *(- )?uses: ' "$(grep -Ec '^ *(- )?uses: actions/[a-z-]+@[0-9a-f]{40} # v[0-9]' <<<"$OUT")"
     count_is '^ *(- )?uses: actions/checkout@' 2
     count_is '^ *(- )?uses: actions/setup-dotnet@' 1
+    case_ "packages step of ${f##*/}"
+    OUT=$(step_with "$f" 'apt-get .*install')
+    count_is '^%%$' 1
+    eq "$(value_of if "$OUT")" "runner.environment == 'github-hosted'" "packages step if"
+    has 'apt-get .*install .*ffmpeg zlib1g-dev$'
   done
 }
 
@@ -652,7 +674,7 @@ declare -A DESC=(
   [A28]="the record is made once and lists left processes" [A29]="a failed record fails its readers"
   [A30]="a record without .left fails" [A31]="records_path without ACCEPT_CHECK_LOG"
   [A32]="timing mode, the skip export and the timing step" [usage]="ci.sh usage errors"
-  [A6s]="pin-on-master expression" [A7]="triggers and fork guard" [A8]="self-hosted runner, actions pinned to SHAs"
+  [A6s]="pin-on-master expression" [A7]="triggers and fork guard" [A8]="one runner per matrix entry, actions pinned to SHAs"
   [A9s]="secret used once, read-only token" [A12]="concurrency cancels older branch runs" [A16]="every tests/build runner unsets the pin switch" [A23]="no tree file runs before the key"
 )
 

@@ -14,7 +14,8 @@ export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompil
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 GIT_LFS_SKIP_SMUDGE=1
 unset DOMENT_CI_SCOPE DOMENT_CHECK_TEST_MODULES DOMENT_CHECK_TIMING_TESTS ACCEPT_CHECK_LOG \
   DARKRAISE_FRAMEWORK_PATH DARKRAISE_FRAMEWORK_REPO FrameworkPinStrict DOMENT_GATE_NO_FETCH DOMENT_GATE_PIN_ON_MASTER \
-  DOMENT_CI_PIN_ON_MASTER DOMENT_CI_FRAMEWORK DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB GITHUB_ACTIONS DOMENT_CI_TUN
+  DOMENT_CI_PIN_ON_MASTER DOMENT_CI_FRAMEWORK DOMENT_CI_ZLIB_INCLUDE DOMENT_CI_MIN_FREE_GB GITHUB_ACTIONS DOMENT_CI_TUN \
+  RUNNER_ENVIRONMENT
 export GIT_AUTHOR_NAME=qa GIT_AUTHOR_EMAIL=qa@doment.invalid GIT_COMMITTER_NAME=qa GIT_COMMITTER_EMAIL=qa@doment.invalid
 
 S=$(mktemp -d "${TMPDIR:-/tmp}/doment-ci-qa.XXXXXX")
@@ -159,15 +160,13 @@ if mode == 'on':
 elif mode == 'runs-on-uses':
     for name, w in wfs.items():
         for jn, j in (w.get('jobs') or {}).items():
-            ro = j.get('runs-on')
-            labels = ro if isinstance(ro, list) else [ro]
-            for l in labels:
-                if not isinstance(l, str): fail('%s: job %s runs-on has a non-string entry %r' % (name, jn, l)); continue
-                if re.match(r'^(ubuntu|windows|macos)-', l, re.I): fail('%s: job %s runs on GitHub-hosted %s' % (name, jn, l))
-                if '${{' in l: fail('%s: job %s runs-on is an expression: %s' % (name, jn, l))
-            if ro is None: fail('%s: job %s has no runs-on' % (name, jn))
-            elif 'self-hosted' not in labels or 'doment-linux' not in labels:
-                fail('%s: job %s runs-on %r lacks self-hosted or doment-linux' % (name, jn, ro))
+            if j.get('runs-on') != '${{ matrix.runner }}': fail('%s: job %s runs-on is %r' % (name, jn, j.get('runs-on')))
+            matrix = (j.get('strategy') or {}).get('matrix') or {}
+            runners = {e.get('suite'): e.get('runner') for e in matrix.get('include') or []}
+            if sorted(runners) != sorted(matrix.get('suite') or []): fail('%s: job %s has runners for %r' % (name, jn, sorted(runners)))
+            for suite, ro in runners.items():
+                want = ['self-hosted', 'doment-linux'] if suite == 'check' else 'ubuntu-24.04'
+                if ro != want: fail('%s: %s runs on %r, expected %r' % (name, suite, ro, want))
         n = 0
         for k, v in walk(w):
             if k != 'uses': continue
@@ -267,7 +266,8 @@ elif mode == 'shape':
     j = ci['jobs']
     if len(j) != 1: fail('expected one job, found %r' % list(j))
     b = next(iter(j.values()), {})
-    if (b.get('strategy') or {}).get('matrix') != {'suite': ['check', 'acceptance-repo', 'acceptance-fixtures']}: fail('matrix is %r' % ((b.get('strategy') or {}).get('matrix'),))
+    matrix = (b.get('strategy') or {}).get('matrix') or {}
+    if matrix.get('suite') != ['check', 'acceptance-repo', 'acceptance-fixtures'] or set(matrix) != {'suite', 'include'}: fail('matrix is %r' % (matrix,))
     if b.get('name') != '${{ matrix.suite }}': fail('job name is %r' % (b.get('name'),))
     if ci.get('name') != 'CI': fail('workflow name is %r' % (ci.get('name'),))
     steps = b.get('steps', [])
@@ -392,7 +392,9 @@ t_A1() {
     checked=$((checked + 1))
     n=$(jq -r 'length' <<<"$jobs")
     layout_is "$(jq -r 'map(.name) | sort | join(",")' <<<"$jobs")" "jobs of push run $id"
-    eq "$(jq -r 'map(select((.labels | index("self-hosted")) and (.labels | index("doment-linux")))) | length' <<<"$jobs")" "$n" "jobs of run $id on self-hosted and doment-linux"
+    # Runs from before the acceptance jobs moved to GitHub's machines have every job on the pool.
+    eq "$(jq -r 'map(select((.labels | index("self-hosted")) and (.labels | index("doment-linux")) or
+      (.name != "check" and (.labels | index("ubuntu-24.04"))))) | length' <<<"$jobs")" "$n" "jobs of run $id on their runners"
     eq "$(jq -r 'map(select(.runner_name != null and .runner_name != "")) | length' <<<"$jobs")" "$n" "jobs of run $id that a runner took"
   done
   [[ $checked -ge 2 ]] || note "only $checked push runs on non-master branches had readable jobs"
@@ -937,10 +939,10 @@ EOF
 # ---------------------------------------------------------------------------
 
 declare -A DESC=(
-  [A1]="a push of any branch runs every job on self-hosted doment-linux" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
+  [A1]="a push of any branch runs check on doment-linux and the acceptance jobs on doment-linux or ubuntu-24.04" [A2]="the check job restores tools, runs check.sh then the gate, fails on either"
   [A3]="framework checked out at the pin without LFS objects, strict pin" [A4]="ci.sh acceptance runs the ten scripts, each, and fails when any failed"
   [A5]="DOMENT_GATE_PIN_ON_MASTER=1 makes the gate check ancestry on any branch or detached HEAD" [A6]="DOMENT_CI_PIN_ON_MASTER for master pushes and pull requests only"
-  [A7]="on: allowlist and the fork pull request condition" [A8]="no GitHub-hosted runner, every action at a full SHA"
+  [A7]="on: allowlist and the fork pull request condition" [A8]="one runner per matrix entry, every action at a full SHA"
   [A9]="the secret in the framework checkout only, verify finds no key, contents: read" [A10]="a pin absent from the framework's remote fails at the checkout with an annotation"
   [A11]="verify names the missing package before any build" [A12]="concurrency cancels on a feature branch, never on master"
   [A13]="A17 and A20 of the native AOT suite pass from master and with another SDK" [A14]="the master push run passes every job"
