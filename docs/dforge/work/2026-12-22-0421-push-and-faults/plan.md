@@ -4,8 +4,7 @@
 **Asked:** 1. Make `master` pushable again, and see it pass on CI. 2. Close the faults that a peer, a local user or a failing system call can trigger. 3. (added by the owner on 2026-12-22, during the build) CI uses GitHub-hosted runners beside the self-hosted ones.
 **Panel:** requirements, design, feasibility, verification, risk; judge dforge:judge-opus; 18 confirmed and fixed, 1 refuted
 **Approved:** 2026-12-22
-**Branch:** dforge/2026-12-22-0421-push-and-faults
-**Closed:** -
+**Closed:** 2026-12-22 — landed on the owner's word
 
 ## What reading the code found
 
@@ -153,3 +152,4 @@ Session 1: phase 1 · Session 2: phases 2-4 · Session 3: phases 5-6 · Session 
 - 2026-12-22, Verify: ghr took `check` of both runs within 30 seconds of the push. Its runners for doment carry `self-hosted, linux, x64, docker, homelab`, so the missing label `doment-linux` was the cause, and ghr serves the repository.
 - 2026-12-22, Verify: the full run 51042990516 of 880b7ed is green in all three jobs, so A2 and A11 are met; only A3, the run of the push to `master`, is open. In the quick run 51042992992 `MediaClientTests.PlaysAStream` failed on `secondary` (591 of 600 frames, 9 skipped by the host). It is named under ask 5, so its job was rerun once, and passed.
 - 2026-12-22, Verify: the owner chose a27's floor on the figure "one of eight runs", which was wrong: only a27 itself applies the floor, once in each `acceptance-repo` job, so it was one of four then and is one of six now.
+- 2026-12-22, closing: the owner accepted the report with A3 open and gave the word to merge the branch into `master` and to push `master`. a27 keeps its floor with the corrected figure known.
